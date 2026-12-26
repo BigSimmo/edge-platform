@@ -1,4 +1,5 @@
 // Regression tests for the hub search, Needs-you list and daily library test. Made-up data only.
+import { LIBRARY_CORRECTED_KEY } from "../src/libraryHides.ts";
 import { withLibraryHides } from "./libraryHidesFixture.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -21,11 +22,11 @@ const kv = (seed: Record<string, string> = {}) => {
   const m = new Map(Object.entries(seed));
   return { get: async (k: string) => m.get(k) ?? null, put: async (k: string, v: string) => void m.set(k, v), delete: async (k: string) => void m.delete(k), list: async () => ({ keys: [], list_complete: true, cursor: "" }) };
 };
-const env = () => ({ OAUTH_KV: kv(), MAIL_MCP_URL: "https://pc.example.test", MAIL_MCP_TOKEN: "pc-test", NOTION_SEARCH_TOKEN: "notion-test", DRIVE_SEARCH_SA_KEY: SA_KEY }) as unknown as Env;
+const env = (seed?: Record<string, string>) => ({ OAUTH_KV: kv(seed), MAIL_MCP_URL: "https://pc.example.test", MAIL_MCP_TOKEN: "pc-test", NOTION_SEARCH_TOKEN: "notion-test", DRIVE_SEARCH_SA_KEY: SA_KEY }) as unknown as Env;
 const file = (name: string, extra: object = {}) => ({ id: `id-${name.length}`, name, parents: [ROOT], modifiedTime: "2026-12-20T00:00:00Z", webViewLink: "https://drive.google.com/file/d/x/view", mimeType: "text/plain", ...extra });
 
 type Reply = () => Response | Promise<Response>;
-async function search(w: { pc?: Reply; files?: Array<Record<string, any>>; page?: (token: string | null) => object }, sources = ["drive"]) {
+async function search(w: { pc?: Reply; files?: Array<Record<string, any>>; page?: (token: string | null) => object; kv?: Record<string, string> }, sources = ["drive"]) {
   const direct: string[] = [];
   const real = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -41,7 +42,7 @@ async function search(w: { pc?: Reply; files?: Array<Record<string, any>>; page?
     return Response.json({ files: (w.files ?? []).filter((f) => !q.includes(`mimeType != '${f.mimeType}'`)) });
   }) as typeof fetch;
   try {
-    const out = await runSearchEverywhere(env(), { query: "lithium", sources }, { client: "dot-search", audit: () => {}, ...buildCloudSearchAdapters(env()) });
+    const out = await runSearchEverywhere(env(w.kv), { query: "lithium", sources }, { client: "dot-search", audit: () => {}, ...buildCloudSearchAdapters(env(w.kv)) });
     return { out, direct, titles: out.results.map((r) => r.title) };
   } finally { globalThis.fetch = real; }
 }
@@ -108,8 +109,19 @@ describe("hub search, Needs-you and library: main faults", () => {
 
 describe("hub search, Needs-you and library: smaller faults", () => {
   it("a hidden flowchart stays hidden when the PC answers", async () => {
-    const pc = () => Response.json({ results: [{ source: "drive", title: "Depression_Algorithm.pdf", snippet: "made-up preview" }], sources: {} });
+    const pc = () => Response.json({ results: [{ source: "drive", title: "Depression_Algorithm.pdf", snippet: "made-up preview" }], sources: { drive: { status: "ok" } } });
     assert.deepEqual((await search({ pc })).titles, []);
+  });
+  it("once the library is corrected, its file shows again on both routes, but an old text copy of it does not", async () => {
+    const names = ["Depression_Algorithm.pdf", "2026-12-20_mdd-episode-algorithm.md", "Depression_Algorithm.mmd", "Depression_Algorithm tables.xlsx"];
+    const made = ["document_reader.pdf", "document_editable.docx"].map((title) => ({ source: "drive", title, path: `library/Depression_Algorithm/${title}`, snippet: "made-up preview" }));
+    const pc = () => Response.json({ results: [...made, ...names.map((title) => ({ source: "drive", title, snippet: "made-up preview" }))], sources: { drive: { status: "ok" } } });
+    const marked = { [LIBRARY_CORRECTED_KEY]: JSON.stringify({ covers: "none", version: "v" }) };
+    const shown = await search({ pc, kv: marked });
+    assert.deepEqual(shown.titles, [names[0]]);
+    assert.equal(shown.out.results[0]!.snippet, "");
+    assert.deepEqual((await search({ files: names.map((name) => file(name)), kv: marked })).titles, [names[0]]);
+    assert.deepEqual((await search({ pc, kv: { [LIBRARY_CORRECTED_KEY]: "{" } })).titles, []);
   });
   it("one failed library search is tried again before it pages", async () => {
     let calls = 0;

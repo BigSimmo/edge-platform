@@ -14,7 +14,7 @@
  *   dropped. Never the query text or any result.
  */
 import type { Env } from "./types";
-import { readLibraryHides, searchLibrary } from "./libraryHides";
+import { libraryIsCorrected, readLibraryHides, searchLibrary } from "./libraryHides";
 import { checkStoreSendPatientData, matchesClinicalPolicy, redactSecrets as redactGatewaySecrets, resolveSecret } from "./security";
 import { readEstopState } from "./estop";
 import { fetchTarget, resolveAccessAndBridgeAuth } from "./monitor";
@@ -561,6 +561,8 @@ export const PC_THEN_DIRECT_TIMEOUT_MS = 26000;
 /** Paperclip's issue search on its 4 GB server often takes longer than 8 s. */
 export const PAPERCLIP_TIMEOUT_MS = 20000;
 
+/** A copy that the library made from its own text, rather than the document itself. */
+const OLD_TEXT_COPY = /\.(?:md|markdown|txt|jsonl?|html?|mmd|csv|xlsx?)\s*$|(?:^|[/\\])document_(?:reader|editable|verbatim|plain)\b/i;
 /** Sources whose results are documents, so a hidden flowchart could be one of them. */
 const FILE_SOURCES: ReadonlySet<SearchSourceName> = new Set(["notion", "drive", "onedrive_personal", "pc_files", "zotero"]);
 
@@ -630,8 +632,20 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
   };
   /** PC first; the direct route only when the PC does not answer. Sources without a direct route keep the PC alone. */
   const pcFirst = (source: SearchSourceName, askPc: SearchAdapter): SearchAdapter => {
-    // Hidden flowcharts stay hidden on both routes: by name, path, id or link, never by wording.
-    const visible = (rows: RawSearchItem[]) => FILE_SOURCES.has(source) ? rows.filter((r) => !isWithheldChart([r.title, r.path, r.id, r.link])) : rows;
+    // Hidden flowcharts stay hidden on both routes: by name, path, id or link, never by wording. Once the
+    // library is corrected the documents show again, by name and link only, because a preview could be the old wrong text. A
+    // copy that the library made from its text before that still has the wrong steps, and stays out.
+    const visible = async (rows: RawSearchItem[]) => {
+      if (!FILE_SOURCES.has(source)) return rows;
+      const isHidden = (r: RawSearchItem) => isWithheldChart([r.title, r.path, r.id, r.link]);
+      if (!rows.some(isHidden)) return rows;
+      const corrected = await libraryIsCorrected(env);
+      return rows.flatMap((r) => {
+        if (!isHidden(r)) return [r];
+        const isCopy = [r.title, r.path, r.id, r.link].some((name) => OLD_TEXT_COPY.test(name ?? ""));
+        return corrected && !isCopy ? [{ ...r, snippet: "" }] : [];
+      });
+    };
     const viaPc: SearchAdapter = async (args) => visible(await askPc(args));
     const route = direct[source];
     if (!route) return Object.assign(viaPc, { timeoutMs: PC_BRIDGE_TIMEOUT_MS });
@@ -646,7 +660,7 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
           // The PC wait can be long, so ESTOP is read again before anything new is contacted.
           if (await isGatewayEstopOn(env)) throw new SourceUnavailableError("ESTOP is on");
           if (matchesClinicalPolicy(args.query)) throw new Error("query not sent: direct routes take no patient details");
-          const rows = visible(await route.search(args));
+          const rows = await visible(await route.search(args));
           // The direct Drive route sees only the agents' own folder, so finding nothing there is not "not in Drive".
           if (source === "drive" && !rows.length && !options.hubOwner) {
             throw new SourceUnavailableError("the PC did not answer, and the direct route covers only the agents' folder, where nothing matched");

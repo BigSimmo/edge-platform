@@ -1,6 +1,6 @@
 import type { Env } from "./types";
 import { withholdChartText } from "./libraryCharts";
-import { isWithheldChunk, stemOf, type HiddenDocuments } from "./withheldCharts";
+import { isNamedChunk, isWithheldChunk, stemOf, type HiddenDocuments } from "./withheldCharts";
 import { cleanChunks, namesOf, plain, withholdWrongReadings, type PassageRule } from "./withheldPassages";
 import { wrongReadings, type ReadingDocument, type WrongReadings } from "./withheldReadings";
 
@@ -13,9 +13,14 @@ import { wrongReadings, type ReadingDocument, type WrongReadings } from "./withh
  * still read the first.
  *
  * Without both lists read and checked, no library text is shown at all.
+ *
+ * Once the library itself has been put right and sent again, a marker in the same store takes every one of these hides
+ * away. Without a good marker they all stay, so this version is safe to run before then. Taking the marker out undoes it.
  */
 export const LIBRARY_HIDES_KEY = "library:hides:v1";
 export const LIBRARY_READINGS_KEY = "library:readings:v1";
+/** {"covers":"none","version":"<library version online>"}, the same two facts as the PC library's own marker. */
+export const LIBRARY_CORRECTED_KEY = "library:corrected:v1";
 /** A search reads the list this often at most, so a changed list is in use within a few minutes. */
 const CACHE_SECONDS = 60;
 /** How long the second, longer search may take before the first one's results are used as they are. */
@@ -173,7 +178,20 @@ function storedList<T>(key: string, name: string, parse: (raw: string) => T): (e
 const storedHides = storedList(LIBRARY_HIDES_KEY, "wrong pages", parseLibraryHides);
 const storedReadings = storedList(LIBRARY_READINGS_KEY, "wrong page readings", parseLibraryReadings);
 
-export async function readLibraryHides(env: Env): Promise<LibraryHides> {
+/** Whether the library online is the corrected one. Anything but a good marker, or no answer, counts as no. */
+export async function libraryIsCorrected(env: Env): Promise<boolean> {
+  try {
+    const marker: unknown = JSON.parse((await env.OAUTH_KV?.get(LIBRARY_CORRECTED_KEY, { cacheTtl: CACHE_SECONDS })) ?? "null");
+    return isRecord(marker) && hasOnly(marker, ["covers", "version"]) && marker.covers === "none"
+      && typeof marker.version === "string" && marker.version.trim() !== "";
+  } catch {
+    return false;
+  }
+}
+
+/** The hides in force, or null when the library is the corrected one and nothing is hidden. */
+export async function readLibraryHides(env: Env): Promise<LibraryHides | null> {
+  if (await libraryIsCorrected(env)) return null;
   const [hides, readings] = await Promise.all([storedHides(env), storedReadings(env)]);
   return { ...hides, readings };
 }
@@ -197,8 +215,9 @@ function cleaned(chunks: Chunk[], hides: LibraryHides): { chunks: Chunk[]; chang
 const chunksOf = (result: { chunks?: unknown } | null): Chunk[] => (Array.isArray(result?.chunks) ? (result.chunks as Chunk[]) : []);
 
 /** Passages with hidden documents taken out (`hidden` counts them) and wrong passages replaced by the notice. `complete` is false when anything was. */
-export function showLibraryChunks(hides: LibraryHides, stored: unknown): { chunks: Chunk[]; complete: boolean; hidden: number } {
+export function showLibraryChunks(hides: LibraryHides | null, stored: unknown): { chunks: Chunk[]; complete: boolean; hidden: number } {
   const all = Array.isArray(stored) ? (stored as Chunk[]) : [];
+  if (hides === null) return { chunks: all, complete: all.every((chunk) => typeof chunk.text === "string" && isNamedChunk(chunk)), hidden: 0 };
   const allowed = all.filter((chunk) => !isWithheldChunk(chunk, hides.documents));
   const clean = cleaned(allowed, hides);
   const hidden = all.length - allowed.length;
@@ -210,8 +229,9 @@ export function showLibraryChunks(hides: LibraryHides, stored: unknown): { chunk
  * One library search. A hidden document can fill most of the places and leave few for the others, so when one took any,
  * the search runs once more for a longer list and the best of the rest take them.
  */
-export async function searchLibrary(hides: LibraryHides, limit: number, search: LibrarySearch): Promise<Chunk[]> {
+export async function searchLibrary(hides: LibraryHides | null, limit: number, search: LibrarySearch): Promise<Chunk[]> {
   const first = chunksOf(await search(limit));
+  if (hides === null) return first;
   const visible = (chunks: Chunk[]) => chunks.filter((chunk) => !isWithheldChunk(chunk, hides.documents));
   let shown = visible(first);
   if (shown.length < first.length && limit < MOST_PASSAGES) {

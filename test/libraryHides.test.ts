@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { LIBRARY_HIDES_KEY, LIBRARY_READINGS_KEY, parseLibraryHides, parseLibraryReadings, readLibraryHides, searchLibrary, showLibraryChunks } from "../src/libraryHides.ts";
+import { LIBRARY_CORRECTED_KEY, LIBRARY_HIDES_KEY, LIBRARY_READINGS_KEY, parseLibraryHides, parseLibraryReadings, readLibraryHides, searchLibrary, showLibraryChunks } from "../src/libraryHides.ts";
 import { buildCloudSearchAdapters } from "../src/searchEverywhere.ts";
 import type { Env } from "../src/types.ts";
 import { PASSAGE_NOTICE } from "../src/withheldPassages.ts";
@@ -117,9 +117,9 @@ describe("the library's private list of wrong pages", () => {
   it("uses a changed list at once, and goes back to showing nothing when the list is taken away", async () => {
     let raw: string | null = RAW;
     const env = { OAUTH_KV: { get: async (key: string) => (key === LIBRARY_HIDES_KEY ? raw : key === LIBRARY_READINGS_KEY ? READINGS : null) } } as unknown as Env;
-    assert.equal((await readLibraryHides(env)).passages.length, 2);
+    assert.equal((await readLibraryHides(env))?.passages.length, 2);
     raw = JSON.stringify({ ...MADE_UP_LIST, passages: MADE_UP_LIST.passages.slice(0, 1), count: { ...MADE_UP_LIST.count, passages: 1 } });
-    assert.equal((await readLibraryHides(env)).passages.length, 1);
+    assert.equal((await readLibraryHides(env))?.passages.length, 1);
     raw = null;
     await assert.rejects(readLibraryHides(env), /is missing/);
   });
@@ -188,5 +188,35 @@ describe("the library's private list of wrong pages", () => {
   it("parses the readings once for as long as the stored list stays the same", async () => {
     const env = { OAUTH_KV: withLibraryHides(undefined) } as unknown as Env;
     assert.equal((await readLibraryHides(env)).readings, (await readLibraryHides(env)).readings);
+  });
+
+  it("hides nothing once the library is marked as corrected, and everything again when the marker goes or is wrong", async () => {
+    const wrong = { id: "w1", text: "Give 900 mg of eucalyptus.\n- **No**: go home", item: { key: "Wombat_Guide.md" } };
+    const search = async (marker: string | null | Error, lists = withLibraryHides<{ get: (key: string) => Promise<unknown> }>(undefined)) => {
+      const asked: number[] = [];
+      const OAUTH_KV = { get: async (key: string) => {
+        if (key !== LIBRARY_CORRECTED_KEY) return lists.get(key);
+        if (marker instanceof Error) throw marker;
+        return marker;
+      } };
+      const PUBLIC_RAG_SEARCH = { search: async (o: { ai_search_options: { retrieval: { max_num_results: number } } }) => {
+        asked.push(o.ai_search_options.retrieval.max_num_results);
+        return { chunks: [book(1), wrong] };
+      } };
+      const rows = await buildCloudSearchAdapters({ OAUTH_KV, PUBLIC_RAG_SEARCH } as unknown as Env).adapters.clinical_rag!({ query: "wombat care", limit: 5, since: null });
+      return { asked, text: rows.map((r) => r.snippet) };
+    };
+    const good = JSON.stringify({ covers: "none", version: "20270101T000000Z" });
+    assert.deepEqual(await search(good), { asked: [5], text: ["BOOK DOSE", wrong.text] });
+    // The lists are no longer needed.
+    assert.equal((await search(good, withLibraryHides(undefined, null, null))).text.length, 2);
+    for (const marker of [null, "", "{", "true", '{"covers":"none"}', '{"covers":"none","version":" "}', '{"covers":"some","version":"x"}', '{"covers":"none","version":"x","more":1}', new Error("made-up fault")]) {
+      const { text } = await search(marker);
+      assert.equal(text.length, 1, String(marker));
+      assert.doesNotMatch(text[0]!, /900 mg|go home/, String(marker));
+    }
+    assert.deepEqual(showLibraryChunks(null, [book(1), wrong]), { chunks: [book(1), wrong], complete: true, hidden: 0 });
+    // A written answer still needs sources that can be read and named.
+    for (const unclear of [{ id: "x", item: { key: "a.md" } }, { text: "No name." }]) assert.equal(showLibraryChunks(null, [unclear]).complete, false);
   });
 });

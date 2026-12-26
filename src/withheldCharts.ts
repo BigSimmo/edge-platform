@@ -70,10 +70,16 @@ export function identityOf(metadata: Record<string, unknown>): string[] {
   return Object.entries(metadata).flatMap(([name, value]) => (IDENTITY_FIELDS.has(name.toLowerCase()) && typeof value === "string" ? [value] : []));
 }
 
+/** Whether an AI Search result says which document it is from. */
+export function isNamedChunk(chunk: Record<string, unknown>): boolean {
+  const item = (chunk.item && typeof chunk.item === "object" ? chunk.item : {}) as Record<string, unknown>;
+  const metadata = item.metadata && typeof item.metadata === "object" ? (item.metadata as Record<string, unknown>) : undefined;
+  return [item.key, chunk.filename, metadata?.title, metadata?.doc_id].some((name) => typeof name === "string" && name.trim() !== "");
+}
+
 /** The same check for one AI Search result. A passage with no named source can't be checked, so it is hidden too. */
 export function isWithheldChunk(chunk: Record<string, unknown>, more?: HiddenDocuments): boolean {
   const item = (chunk.item && typeof chunk.item === "object" ? chunk.item : {}) as Record<string, unknown>;
   const metadata = item.metadata && typeof item.metadata === "object" ? (item.metadata as Record<string, unknown>) : undefined;
-  const named = [item.key, chunk.filename, metadata?.title, metadata?.doc_id].some((name) => typeof name === "string" && name.trim() !== "");
-  return !named || isWithheldChart([item.key, chunk.filename, chunk.id, item.id, metadata?.chunk_id, metadata?.passage_id], metadata, more);
+  return !isNamedChunk(chunk) || isWithheldChart([item.key, chunk.filename, chunk.id, item.id, metadata?.chunk_id, metadata?.passage_id], metadata, more);
 }
