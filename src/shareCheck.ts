@@ -1,6 +1,6 @@
 /**
- * Patient-detail warning for PDF and Word files shared by hub link. It only warns: the link is made either way, and a
- * file that cannot be read in full also gets a warning. The warning is fixed wording, never text from the file.
+ * Patient-detail check for PDF and Word files shared by hub link. When patient details are found, shares.ts refuses to
+ * make the link. A file that cannot be read in full, or that has pictures, still gets its link with a warning. The warning is fixed wording, never text from the file.
  * Word files are unzipped here, headers, footers and comments included. PDFs are read by Cloudflare's own converter
  * (env.AI.toMarkdown, free for PDFs). Pictures are never read, so a file that has any says so. Two gaps stay silent:
  * tiny pictures drawn inside a PDF page's own code, and comments added to a PDF.
@@ -9,7 +9,7 @@ import type { Env } from "./types";
 import { matchesClinicalPolicy } from "./security";
 
 export const SHARE_WARNING_FOUND =
-  "This file may contain patient details. The link still works: check the file, and revoke the link if it does.";
+  "This file may contain patient details, so no link was made. Check the file, take them out, then share it again.";
 export const SHARE_WARNING_UNREAD =
   "Some or all of this file couldn't be read, so it wasn't fully checked for patient details. The link still works: check the file yourself.";
 export const SHARE_WARNING_PICTURES =

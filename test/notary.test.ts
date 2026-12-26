@@ -123,7 +123,7 @@ it("signs one record for the owner's reply to an open ask, and the hub verifies 
   } finally { n.restore(); }
 });
 
-it("calls only api.telegram.org for allowlisted bots, rejects unknown bots with 403, and enforces a 1 MiB body cap", async () => {
+it("calls only api.telegram.org for allowlisted bots, rejects unknown bots with 403, and caps text calls at 1 MiB but not uploads", async () => {
   const n = setup({});
   try {
     const { body, res } = await n.call("sendMessage", { ok: true, result: {} });
@@ -192,6 +192,18 @@ it("calls only api.telegram.org for allowlisted bots, rejects unknown bots with 
     );
     assert.equal(exactLimit.status, 200);
     assert.equal(known.calls.length, callsBeforeOversized + 1);
+    // A photo, voice note or document over the text cap still goes through.
+    const upload = await worker.fetch(
+      new Request(`https://notary.example/bot${TOKEN}/sendDocument`, {
+        method: "POST",
+        headers: { "content-type": "multipart/form-data; boundary=x", "content-length": String(3 * 1024 * 1024) },
+        body: new Uint8Array(3 * 1024 * 1024),
+      }),
+      known.env,
+      noopCtx,
+    );
+    assert.equal(upload.status, 200);
+    assert.equal(known.calls.length, callsBeforeOversized + 2);
     const bad = await worker.fetch(new Request("https://notary.example/other"), known.env, noopCtx);
     assert.equal(bad.status, 404);
   } finally { known.restore(); }

@@ -36,7 +36,8 @@ const TELEGRAM_API = "https://api.telegram.org";
 const ASK_TTL_MS = 24 * 3600_000;
 const PURGE_AFTER_MS = 30 * 24 * 3600_000;
 const MAX_PARSE_BYTES = 4 * 1024 * 1024;
-const MAX_REQUEST_BYTES = 1024 * 1024; // 1 MiB request body cap
+// Cap for the text calls the notary reads. Uploads (photos, voice, documents) stream through; Telegram limits those itself.
+const MAX_REQUEST_BYTES = 1024 * 1024;
 const BOT_PATH = /^\/(file\/)?bot(\d{3,20}):([A-Za-z0-9_-]{20,80})(\/[A-Za-z0-9_./-]*)?$/;
 // getUpdates (owner replies) and the bot's own text sends and edits (asks).
 const WATCHED = /^(getupdates|sendmessage|editmessagetext)$/;
@@ -602,7 +603,11 @@ export default {
     const headers = new Headers(request.headers);
     for (const name of [...headers.keys()]) if (name === "host" || name.startsWith("cf-") || name.startsWith("x-forwarded")) headers.delete(name);
     const init: RequestInit = { method: request.method, headers, redirect: "manual" };
-    if (request.method !== "GET" && request.method !== "HEAD") {
+    const method = rest.replace(/^\//, "").split("/")[0];
+    const watched = !isFile && WATCHED.test(method.toLowerCase());
+    if (request.method !== "GET" && request.method !== "HEAD" && !watched) {
+      init.body = request.body;
+    } else if (request.method !== "GET" && request.method !== "HEAD") {
       const contentLength = request.headers.get("content-length");
       if (contentLength !== null) {
         const declared = Number(contentLength);
@@ -625,9 +630,8 @@ export default {
       }
     }
     const response = await fetch(upstream.toString(), init);
-    const method = rest.replace(/^\//, "").split("/")[0];
     const type = response.headers.get("content-type") || "";
-    if (isFile || !type.includes("application/json") || !WATCHED.test(method.toLowerCase())) return response;
+    if (!watched || !type.includes("application/json")) return response;
     const body = await response.text();
     // Sent straight to Telegram, not back through this Worker, so a notice is never read as an ask.
     const tell: TellOwner = async (chatId, replyTo, text) => {

@@ -205,7 +205,7 @@ keys. An absent or empty map rejects intake and returns no live records.
 `src/notaryWorker.ts` is a separate Worker, `josh-approval-notary` (`notary/wrangler.jsonc`), and the only holder of
 the owner-approval signing key (`NOTARY_SIGNING_KEY`, base64 raw 32-byte Ed25519 seed, set once by piping into
 `wrangler secret put`; never written to disk). Agents keep their own Telegram bots and set the Bot API base URL to
-`https://tg-notary.joshsimpson.me/bot` (Hermes: `platforms.telegram.extra.base_url`). Every call passes through to
+`https://tg-notary.joshsimpson.me/bot` (Hermes: `platforms.telegram.extra.base_url`). Every allowed call passes through to
 the fixed upstream `api.telegram.org` unchanged. The notary reads the responses:
 
 - An ask is a bot text message to the owner's private chat with one line `Approval ref: target=<target> step=<step>`
@@ -227,7 +227,7 @@ the fixed upstream `api.telegram.org` unchanged. The notary reads the responses:
   is never used; only a hash of the ask text is stored, and the hub's SQL tool cannot read the notary tables.
 - Agents read records with `GET /api/approvals?target=&step=`. Add the notary's public key to `APPROVAL_PUBLIC_KEYS`
   and to each verifier's `OWNER_APPROVAL_PUBKEYS_PATH` file. Bots are listed in `NOTARY_BOTS` (`{bot id: agent}`);
-  unlisted bots pass through untouched. Decline codes (no message text) go to `notary_events`.
+  unlisted bots are refused (403) and never reach Telegram. Text calls over 1 MiB are refused (413); photo, voice and document uploads stream through. Decline codes (no message text) go to `notary_events`.
 - Limits: typed replies only (button taps are not signed yet); polling bots only (webhook mode bypasses it); a bot
   that talks to `api.telegram.org` directly is not seen, which only means no record.
 - **Switch-on precondition.** Anyone who can edit, deploy or tail this Worker can change what it signs or read bot
@@ -322,7 +322,7 @@ Keys live in the Worker secret `HUB_ASK_KEYS`, JSON `{"<agent>":"<lowercase hex 
 
 ## Alerts and lights (24 Dec 2026)
 
-- **Shared PDF and Word files** (`src/shareCheck.ts`): the link is always made. The reply carries a `warning` when the text may hold patient details, or when some of the file couldn't be read (a scan, a password, an old `.doc`, more than 400,000 characters). Pictures and embedded items are never read, so a file that has any gets its own warning, letterhead logos included. Not noticed: comments added to a PDF, and tiny pictures drawn inside a PDF page's own code. Text files are still refused as before.
+- **Shared PDF and Word files** (`src/shareCheck.ts`): no link is made (422) when the text may hold patient details. The link is made, with a `warning`, when some of the file couldn't be read (a scan, a password, an old `.doc`, more than 400,000 characters). Pictures and embedded items are never read, so a file that has any gets its own warning, letterhead logos included. Not noticed: comments added to a PDF, and tiny pictures drawn inside a PDF page's own code. Text files are still refused as before.
 - **Finished-task copy** (`src/finishedTaskCopy.ts`): once a day the hub compares Paperclip's finished tasks with `data/tasks.jsonl` in system-ledger. A task finished more than two days ago and still missing raises one Paperclip task for hermes-cloud, whether the cause is a pull request left open, a failed run or no run. A day with nothing new is quiet. Needs the same read-only key as the Ledger page.
 - **One message per outage** (`src/outageGroup.ts`, `src/pcLink.ts`): two or more PC services down together, or a service and its own tools check, share one "down" and one "back" Telegram message. The "back" message names anything still down. Unrelated faults keep their own.
 - **Tickets close themselves**: with `HUB_ALERT_AUTOCLOSE=on` the hub closes its own outage tickets after 20 clear minutes. Backlog, queue and backup tickets still need a person or agent.
