@@ -290,6 +290,22 @@ describe("B3 shared case parity: hub core check and stricter store_send egress",
     assert.match(String(colabPatientNamed("Patient: Jane Citizen\nUMRN: 1234567")), /line 2/);
   });
 
+  it("keeps colabNames linear on 150 KB repeated-name input while preserving staff exclusions and patient catches (H6)", async () => {
+    const { colabPatientNamed } = await import("../src/vendor/patient-filter.mjs");
+    const bigNames = "Abc Def, ".repeat(17_000) + "\nUMRN: 1234567";
+    colabPatientNamed("Abc Def, Abc Def, \nUMRN: 1234567");
+    let res: string | null = null;
+    const dt = bestOf(3, () => { res = colabPatientNamed(bigNames); });
+    assert.match(String(res), /line 2/);
+    assert.ok(dt < 50, `colabPatientNamed took ${dt.toFixed(2)} ms on ${bigNames.length} chars`);
+
+    assert.equal(colabPatientNamed("Dr. Jane Smith\nUMRN: 1234567"), null);
+    assert.equal(colabPatientNamed("Psychiatrist: Dr. Jane Smith\nUMRN: 1234567"), null);
+    assert.match(String(colabPatientNamed("Patient: Jane Smith\nUMRN: 1234567")), /line 2/);
+    // A slice boundary at s - 80 inside a longer word must not fabricate a \b before a staff keyword like "Dr".
+    assert.match(String(colabPatientNamed("myDr" + " ".repeat(78) + "Jane Smith\nUMRN: 1234567")), /line 2/);
+  });
+
   it("fails closed when object nesting depth exceeds 64 while inspecting depth 64 cleanly (D2)", async () => {
     const { checkObjectCoreContent, redactObjectPatientData } = await import("../src/vendor/patient-filter.mjs");
     const spec = JSON.parse(readFileSync(new URL("../src/vendor/sensitive-patterns.json", import.meta.url), "utf8")).patient_filter;

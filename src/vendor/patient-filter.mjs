@@ -1686,7 +1686,10 @@ function colabNames(line) {
       if (run.length >= 2) {
         const s = run[0][1];
         const e = run.at(-1)[2];
-        const before = line.slice(0, s);
+        const beforeStart = Math.max(0, s - 80);
+        const before = beforeStart > 0 && /\w/.test(line[beforeStart - 1])
+          ? line.slice(beforeStart, s).replace(/^\w+/, '')
+          : line.slice(beforeStart, s);
         if (!(COLAB_STAFF_BEFORE_RE.test(before) && !COLAB_PATIENT_LINE_TEST_RE.test(before.slice(-40)))) found.push([s, e]);
       }
       run = [];
