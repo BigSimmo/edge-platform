@@ -469,7 +469,7 @@ const LN=s=>s?s[0].toUpperCase()+s.slice(1):'System';
 const CAP=s=>String(s).replace(/_/g,' ').replace(/^./,c=>c.toUpperCase());
 const NC=[
 ['cal','Calendars','Calendar',L.cal,'Personal','Personal and project calendar detail (shown live, never stored). Work calendar titles and shift times.'],
-['mail','Mail','Mail',L.gmail,'Personal','Personal and project mail (shown live, never stored). WA Health mail never appears on this dashboard.'],
+['mail','Mail','Mail',L.gmail,'Personal','Personal and WA Health mail headings are read live for the signed-in owner.'],
 ['todoist','Todoist to-dos','To-dos',L.todo,'Personal','Today and upcoming to-dos.'],
 ['suggested','Suggested tasks','Tasks',L.pc,'System','Tasks agents suggest, for you to accept, defer or dismiss.'],
 ['deferred','Deferred tasks','Tasks',L.pc,'System','Deferred tasks and their revisit dates.'],
@@ -525,7 +525,7 @@ const libDailyAt=libDaily&&(libDaily.last_seen_at||libDaily.as_of);
 const libAge=libDailyAt?ageOf(libDailyAt,ref):libMon&&(libMon.last_checked_at||libMon.as_of)?ageOf(libMon.last_checked_at||libMon.as_of,ref):9999;
 add('library',{title:'Library search',kind:'Library status',lane:'Projects',status:libSt,gray:libSt==='off',age:libAge,link:L.cf,facts:[['Public search binding',lib?(lib.binding_configured?'Configured':'Not configured'):'Not reported'],['Written answers',lib?(lib.written_answers_off?'Off (passages only)':'Enabled or not overridden'):'Not reported'],['Edge monitor (clinical-rag)',libMonSt||'no data'],['Daily library test',libDaily?(libDaySt+(libDaily.note?' · '+libDaily.note:'')+(libDailyAt?' · '+perthStamp(libDailyAt):'')):'no check-in yet']],nx:libSt==='bad'?'Check clinical-rag and the daily library test check-in.':libSt==='warn'?'Check the library monitor or daily test note.':'Public library status is read-only. Written answers stay off until approved.',kw:'library clinical rag search'});
 add('board',{title:'Agent talk',kind:'Paperclip comments',lane:'System',status:'info',gray:false,age:0,link:L.pc,facts:[['View','Open Agent talk (#talk) to load recent non-private Paperclip comments'],['Access','Read-only via /hub-api/agent-talk; requires scoped PAPERCLIP_FEED_READ_KEY'],['Caching','Never cached; private issues and comments are filtered out']],nx:'Open the Agent talk view to read recent comments.',kw:'agent talk comments board paperclip'});
-[['priv-phi','Patient-detail (PHI) guard','Patient details never leave clinical repos or reach this dashboard.'],['priv-secrets','No secrets in Git or on screen','Keys and tokens stay in Cloudflare Secrets.'],['priv-live','Mail and calendar open in their own apps','Personal and project mail and calendar detail may be shown; nothing is saved. Work calendar titles and shift times may be shown.'],['priv-wa','WA Health mail never appears here','Excluded from every view, count and popup.']].forEach(p=>add(p[0],{title:p[1],kind:'Privacy rule',age:0,task:'done',facts:[['Rule',p[2]],['Dashboard','Read-only: no action buttons']],nx:'Set by Josh on 19 Dec 2026.'}));
+[['priv-phi','Patient-detail (PHI) guard','Patient details never leave clinical repos or reach this dashboard.'],['priv-secrets','No secrets in Git or on screen','Keys and tokens stay in Cloudflare Secrets.'],['priv-live','Mail and calendar open in their own apps','Personal and project mail and calendar detail may be shown; nothing is saved. Work calendar titles and shift times may be shown.'],['priv-wa','WA Health mail is owner-only','Read-only headings from Outlook on the PC.']].forEach(p=>add(p[0],{title:p[1],kind:'Privacy rule',age:0,task:'done',facts:[['Rule',p[2]],['Dashboard','Read-only: no action buttons']],nx:'Set by Josh on 19 Dec 2026.'}));
 const parked=arr(d.parked_agents);
 arr(d.plan).forEach(p=>{const gs=p.gate_state,st=gs==='passed'?'ok':gs==='failing'?'bad':p.status==='in_progress'?'info':'off';
 add('phase-'+p.n,{title:'Phase '+p.n+' · '+p.name,kind:'Plan phase',lane:'System',status:st,age:0,pstate:p.status,link:L.edge,kw:'plan phase gate '+(p.builds||[]).join(' '),
@@ -575,7 +575,7 @@ mail:[L.gmail,['Outlook Mail','https://outlook.live.com/mail/'],['Hostinger Mail
 };
 const personalLines=(id,d)=>{
   const stamp=s=>typeof s==='string'&&Number.isFinite(Date.parse(s))?new Date(s).toLocaleString('en-AU',{timeZone:'Australia/Perth',dateStyle:'short',timeStyle:'short'})+' Perth':null;
-  const missing=s=>s==='sign_in_needed'?'Sign in required':s==='off'?'Switched off':'Unavailable';
+  const missing=s=>s==='sign_in_needed'?'Sign in required':s==='off'?'Switched off':s==='pc_off'?'PC offline':'Unavailable';
   if(id==='cal'){
     const lines=[['personal','Outlook'],['stoicable','Google · Stoicable'],['examined_learning','Google · Examinedlearning']].map(([key,label])=>{
       const source=d?.sources?.[key],at=stamp(source?.read_at);
@@ -589,7 +589,7 @@ const personalLines=(id,d)=>{
   if(d?.state!=='ok'||!at)return [missing(d?.state)+' · open the source app'];
   if(id==='mail'){
     if(!Array.isArray(d.unread))return ['Unavailable'];
-    return [['personal','Outlook'],['stoicable','Gmail · Stoicable'],['examined_learning','Gmail · Examinedlearning']].map(([key,label])=>{
+    return [['personal','Outlook'],['stoicable','Gmail · Stoicable'],['examined_learning','Gmail · Examinedlearning'],['wa_health','WA Health']].map(([key,label])=>{
       const a=d.accounts?.[key];
       return label+' · '+(a?.state!=='ok'?missing(a?.state):a.partial?'Incomplete coverage':d.unread.filter(m=>m.account===key).length+' unread listed')+' · '+at;
     }).concat('Hostinger and AgentMail are not included.');
@@ -858,7 +858,7 @@ h('div',{c:'cloud'},h('div',{c:'tl',t:'Cloud hub · behind Cloudflare Access'}),
 const hs=h('div',{c:'homes'}),hb=(t,k)=>hs.append(h('div',{c:'home'},h('small',{t}),k));
 hb('Rules',nd('home-rules','ai-rules','file'));hb('Files',nd('drive','Google Drive','folder'));hb('Docs',nd('notion','Notion','file'));hb('Library',nd('library','Library search','db'));hb('To-dos',nd('todoist','Todoist','check'));hb('Calendar',nd('cal','Calendars','cal'));hb('Agent talk',nd('board','Agent board','share'));
 m.append(hs);return[card('System map',minAge(agentIds().concat(connIds())),m),...estateInventory(),h('p',{c:'sm',t:'Every node opens its detail. Nodes outside the selected lane are dimmed. A dashed circle shows a source that is waiting for a connection.'})]}
-function mail(){if(!D)return loading();return[ncCard('mail'),h('div',{c:'card'},h('div',{c:'note'},ico('lock'),h('span',{t:'Mail opens in your chosen app. WA Health mail never appears on this dashboard.'})))]}
+function mail(){if(!D)return loading();return[ncCard('mail'),h('div',{c:'card'},h('div',{c:'note'},ico('lock'),h('span',{t:'Mail opens in your chosen app. WA Health headings come from Outlook on your PC.'})))]}
 function more(){const ds={plan:'Phases 1 to 7 and their gates',rules:'Agents vs canonical rules',rulescheck:'Four checks per file per agent',docs:'Six shelves, owners, review dates',threads:'Open work and owners',review:'One page for the week',money:'Subscriptions and keys',backups:'ESTOP, backups, privacy',structure:'Live system map',mail:'Shown live, never stored',talk:'Recent Paperclip comments',decide:'Open questions, oldest first',pctile:'Disk, CPU, sleep, helper versions',hostmap:'Registry by host',caps:'Who can do what, now',deps:'Outages and new versions',ledger:'Agents and all work done'};
 return[h('div',{c:'list',style:'gap:10px'},['plan','rules','rulescheck','docs','threads','review','money','backups','structure','mail','talk','decide','pctile','hostmap','caps','deps','ledger'].map(k=>{const v=V.find(x=>x[0]===k);return h('button',{c:'more-i',type:'button','data-go':k},ico(v[2]),h('span',{c:'t'},v[1],h('small',{t:ds[k],style:'display:block'})),ico('chev'))}))]}
 /* ===== F206 / F204 / F175 / F58: reasons, decisions, PC health, host map (text only, built with h()) ===== */

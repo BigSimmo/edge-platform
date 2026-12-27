@@ -39,6 +39,9 @@ it("does not present missing, partial or truncated personal feeds as zero", () =
   const lines = new Function(code + "return personalLines;")();
   const read_at = "2026-12-27T17:00:00Z";
   for (const id of ["cal", "mail", "todoist"]) assert.doesNotMatch(lines(id, {}).join(" "), /[0-9]+ (events|unread)|Today 0/);
+  const mail = (state: string) => lines("mail", { state: "ok", read_at, accounts: { wa_health: { state } }, unread: [{ account: "wa_health" }, { account: "personal" }] }).join(" ");
+  assert.match(mail("ok"), /WA Health · 1 unread listed/);
+  assert.match(mail("pc_off"), /WA Health · PC offline/);
   const list = { state: "ok", read_at, items: [{ due: "2026-12-28", recurring: true, project: "Inbox" }, { due: "2026-12-27", project: "Home" }] };
   assert.match(lines("todoist", list).join(" "), /Today 1 · Overdue 1.*Recurring 1.*Inbox 1/);
   assert.match(lines("todoist", { ...list, truncated: true })[0], /Incomplete/);

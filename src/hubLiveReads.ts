@@ -14,7 +14,7 @@ import { verifyOwnerHubAuth } from "./dashboard";
 import { readEstopState } from "./estop";
 import { perthDay } from "./hubDaily";
 import { parseActionBody, readCappedText, resolveAccessAndBridgeAuth } from "./monitor";
-import { WA_HEALTH_MAILBOX_RE, decodedSearchForms, isRecord, redactSearchSecrets } from "./searchEverywhere";
+import { decodedSearchForms, isRecord, redactSearchSecrets } from "./searchEverywhere";
 import { assertSafePublicUrl, checkStoreSendPatientData, jsonResponse } from "./security";
 import type { Env } from "./types";
 
@@ -569,7 +569,7 @@ async function todos(env: Env, now: () => number, limitMs: number, storeLimitMs:
 // ---------------------------------------------------------------------------------------------------------------------
 // Mail
 
-/** Keep the legacy account indicator off even if the gateway offers work mail. */
+/** WA Health is on Josh's PC. The gateway leaves it "off" unless Josh has switched it on, and says "pc_off" when the PC gives no answer. */
 const MAIL_ACCOUNTS = [...ACCOUNTS, "wa_health"] as const;
 type MailAccount = (typeof MAIL_ACCOUNTS)[number];
 interface Mail { id: string; account: MailAccount; who: string; subject: string; at: string; link: string | null }
@@ -592,10 +592,10 @@ const eachAccount = (state: GatewayState | "off") => ({
 export function mailLists(data: Record<string, unknown>) {
   const said = isRecord(data.accounts) ? data.accounts : {};
   const accounts = eachAccount("unavailable");
-  for (const name of ACCOUNTS) {
+  for (const name of MAIL_ACCOUNTS) {
     const account = said[name];
     if (!isRecord(account)) continue;
-    const state = gatewayState(account.state);
+    const state = name === "wa_health" && (account.state === "off" || account.state === "pc_off") ? account.state : gatewayState(account.state);
     accounts[name] = { state, ...(account.state === "ok" && leftOut(account.partial) ? { partial: true } : {}) };
   }
   const allPartial = () => { for (const name of MAIL_ACCOUNTS) if (accounts[name].state === "ok") accounts[name].partial = true; };
@@ -609,11 +609,6 @@ export function mailLists(data: Record<string, unknown>) {
       const name = isRecord(raw) ? MAIL_ACCOUNTS.find((a) => a === raw.account) : undefined;
       if (!isRecord(raw) || !name) { allPartial(); continue; }
       if (accounts[name].state !== "ok") continue;
-      if (WA_HEALTH_MAILBOX_RE.test([raw.who, raw.subject, raw.from, raw.sender, raw.mailbox, raw.link].join(" ")) ||
-          raw.forwarded || /^(?:re:\s*)*fw(?:d)?:/i.test(String(raw.subject ?? "").trim())) {
-        accounts[name].partial = true;
-        continue;
-      }
       const n = used.get(name) ?? 0;
       if (n >= MAIL_LISTS[list]) { accounts[name].partial = true; continue; }
       used.set(name, n + 1);
@@ -634,10 +629,7 @@ async function mail(env: Env, now: () => number, limitMs: number, storeLimitMs: 
   if (await readStore(env, MAIL_SWITCH_KEY, storeLimitMs) !== "on") return none("off");
   if (await isStopped(env, storeLimitMs)) return none("unavailable");
   try {
-    const data = await askGateway(env, limitMs, (gateway) => gateway.mail());
-    // A heading alone cannot establish the origin of a forwarded message.
-    if (data.workMailExcluded !== true) return none("unavailable");
-    const { withheld, ...found } = mailLists(data);
+    const { withheld, ...found } = mailLists(await askGateway(env, limitMs, (gateway) => gateway.mail()));
     // Unavailable only when no account could be read; each account still says why.
     if (!MAIL_ACCOUNTS.some((name) => found.accounts[name].state === "ok")) return none("unavailable", found.accounts);
     return { state: "ok", read_at: new Date(now()).toISOString(), ...found, ...(withheld ? { withheld } : {}) };
