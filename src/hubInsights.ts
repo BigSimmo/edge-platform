@@ -185,41 +185,42 @@ function candidatesFor(id: string): string[] {
   return [...new Set([id, ...aliases])];
 }
 
-function dailyChecksMap(daily: DailyChecksLite | null | undefined, nowMs: number): Map<string, "ok" | "failed"> {
-  const out = new Map<string, "ok" | "failed">();
-  if (!daily || !Array.isArray(daily.connections)) return out;
+function dailyChecksMap(daily: DailyChecksLite | null | undefined, nowMs: number): { ts: number; map: Map<string, "ok" | "failed"> } {
+  const map = new Map<string, "ok" | "failed">();
+  if (!daily || !Array.isArray(daily.connections)) return { ts: NaN, map };
   const iso = typeof daily.checked_at === "string" && daily.checked_at
     ? daily.checked_at
     : typeof daily.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(daily.day)
       ? `${daily.day}T01:00:00Z`
       : null;
-  if (!iso) return out;
+  if (!iso) return { ts: NaN, map };
   const ts = Date.parse(iso);
   const ageMs = nowMs - ts;
-  if (!Number.isFinite(ts) || ageMs < -5 * 60_000 || ageMs > DAILY_CHECKS_MAX_AGE_MS) return out;
+  if (!Number.isFinite(ts) || ageMs < -5 * 60_000 || ageMs > DAILY_CHECKS_MAX_AGE_MS) return { ts: NaN, map };
   for (const row of daily.connections) {
     const id = clean(row?.id, 60);
     if (!id) continue;
-    if (row?.state === "ok" || row?.state === "failed") out.set(id, row.state);
+    if (row?.state === "ok" || row?.state === "failed") map.set(id, row.state);
   }
-  return out;
+  return { ts, map };
 }
 
-function agentWorkMap(work: AgentWorkLite | null | undefined, nowMs: number): Map<string, { answer: string; state: string | null }> {
-  const out = new Map<string, { answer: string; state: string | null }>();
-  if (!work || work.known === false || !Array.isArray(work.items)) return out;
+function agentWorkMap(work: AgentWorkLite | null | undefined, nowMs: number): { ts: number; map: Map<string, { answer: string; state: string | null }> } {
+  const map = new Map<string, { answer: string; state: string | null }>();
+  if (!work || work.known === false || !Array.isArray(work.items)) return { ts: NaN, map };
+  let ts = NaN;
   if (typeof work.as_of === "string" && work.as_of) {
-    const ts = Date.parse(work.as_of);
+    ts = Date.parse(work.as_of);
     const ageMs = nowMs - ts;
-    if (!Number.isFinite(ts) || ageMs < -5 * 60_000 || ageMs > AGENT_WORK_MAX_AGE_MS) return out;
+    if (!Number.isFinite(ts) || ageMs < -5 * 60_000 || ageMs > AGENT_WORK_MAX_AGE_MS) return { ts: NaN, map };
   }
   for (const row of work.items) {
     if (typeof row?.name !== "string" || !row.name.trim()) continue;
     const answer = typeof row.answer === "string" ? row.answer : "";
     const state = typeof row.state === "string" ? row.state : null;
-    out.set(normAgent(row.name), { answer, state });
+    map.set(normAgent(row.name), { answer, state });
   }
-  return out;
+  return { ts, map };
 }
 
 function pickFirst<T>(ids: readonly string[], map: ReadonlyMap<string, T>): { key: string; value: T } | null {
@@ -260,11 +261,16 @@ export function systemMap(
       const ids = candidatesFor(id);
       const cHit = pickFirst(ids, byId);
       const mHit = pickFirst(ids, mon);
-      const dHit = pickFirst(ids, daily);
+      const dHit = pickFirst(ids, daily.map);
       const c = cHit?.value ?? null;
       const m = mHit?.value ?? null;
+      const w = kind === "agents" ? work.map.get(normAgent(id)) ?? null : null;
       const isPaused = it?.status === "paused" || it?.monitoring === "paused";
       const group: HostGroup = parsePlace(it?.place) ?? (c ? hostGroup(c.host) : m ? "Cloud" : "Unplaced");
+
+      const cTs = c?.last_seen_at ? Date.parse(c.last_seen_at) : NaN;
+      const staleAfterFallback = c && (!Number.isFinite(cTs) || (Number.isFinite(work.ts) && work.ts > cTs));
+      const dailyNewerThanStale = dHit && (!c || !Number.isFinite(cTs) || (Number.isFinite(daily.ts) && daily.ts > cTs));
 
       let status: MapEntry["status"] = "off";
       let detail = "no health data";
@@ -279,6 +285,21 @@ export function systemMap(
       } else if (m && (m.status === "up" || m.status === "degraded" || m.status === "down")) {
         status = statusOf(m.status);
         detail = mHit && mHit.key !== id ? `edge monitor (${mHit.key}) · ${m.status}` : `edge monitor · ${m.status}`;
+      } else if (w?.answer === "failing") {
+        status = "bad";
+        detail = "paperclip · failing";
+      } else if (w?.answer === "answering" && (!c || staleAfterFallback)) {
+        status = "ok";
+        detail = "paperclip · answering";
+      } else if (w && (w.state === "paused" || w.state === "parked") && !c && !m) {
+        status = "off";
+        detail = `paperclip · ${w.state}`;
+      } else if (dHit?.value === "failed") {
+        status = "bad";
+        detail = dHit.key !== id ? `daily check (${dHit.key}) · failed` : "daily check · failed";
+      } else if (dHit?.value === "ok" && dailyNewerThanStale && !m) {
+        status = "ok";
+        detail = dHit.key !== id ? `daily check (${dHit.key}) · ok` : "daily check · ok";
       } else if (c) {
         status = "warn";
         const via = c.host ? clean(c.host, 40) : "host not reported";
@@ -286,24 +307,6 @@ export function systemMap(
       } else if (m && m.status === "stale") {
         status = "warn";
         detail = mHit && mHit.key !== id ? `edge monitor (${mHit.key}) · stale` : "edge monitor · stale";
-      } else if (kind === "agents") {
-        const w = work.get(normAgent(id));
-        if (w?.answer === "answering") {
-          status = "ok";
-          detail = "paperclip · answering";
-        } else if (w?.answer === "failing") {
-          status = "bad";
-          detail = "paperclip · failing";
-        } else if (w?.state === "paused" || w?.state === "parked") {
-          status = "off";
-          detail = `paperclip · ${w.state}`;
-        } else if (dHit) {
-          status = dHit.value === "ok" ? "ok" : "bad";
-          detail = dHit.key !== id ? `daily check (${dHit.key}) · ${dHit.value}` : `daily check · ${dHit.value}`;
-        } else if (m) {
-          status = "off";
-          detail = mHit && mHit.key !== id ? `edge monitor (${mHit.key}) · ${clean(m.status, 24)}` : `edge monitor · ${clean(m.status, 24)}`;
-        }
       } else if (dHit) {
         status = dHit.value === "ok" ? "ok" : "bad";
         detail = dHit.key !== id ? `daily check (${dHit.key}) · ${dHit.value}` : `daily check · ${dHit.value}`;

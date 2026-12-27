@@ -217,6 +217,61 @@ describe("F58 system map", () => {
     assert.equal(stale.Cloud.find((e) => e.id === "notion")?.detail, "no health data");
   });
 
+  it("consults fresh fallback evidence before settling on stale check-in or stale monitor data", () => {
+    const nowMs = Date.parse("2026-12-27T14:00:00Z");
+    const reg = {
+      agents: [
+        { id: "codex", name: "codex", place: "PC" },
+        { id: "quiet-agent", name: "Quiet Agent", place: "PC" },
+      ],
+      connections: [
+        { id: "conn-fail", name: "conn-fail", place: "Cloud" },
+        { id: "conn-older-daily", name: "conn-older-daily", place: "Cloud" },
+        { id: "conn-newer-daily", name: "conn-newer-daily", place: "Cloud" },
+        { id: "mon-stale-fail", name: "mon-stale-fail", place: "Cloud" },
+      ],
+    };
+    const m = systemMap(
+      reg,
+      [
+        ci({ agent: "codex", host: "windows-pc", observed: "stale", last_seen_at: new Date(nowMs - 3 * 3_600_000).toISOString() }),
+        ci({ agent: "quiet-agent", host: "windows-pc", observed: "stale", last_seen_at: new Date(nowMs - 3 * 3_600_000).toISOString() }),
+        ci({ agent: "conn-fail", host: "cloud", observed: "stale", last_seen_at: new Date(nowMs - 2 * 3_600_000).toISOString() }),
+        ci({ agent: "conn-older-daily", host: "cloud", observed: "stale", last_seen_at: new Date(nowMs - 2 * 3_600_000).toISOString() }),
+        ci({ agent: "conn-newer-daily", host: "cloud", observed: "stale", last_seen_at: new Date(nowMs - 10 * 3_600_000).toISOString() }),
+      ],
+      [{ target: "mon-stale-fail", status: "stale" }],
+      {
+        nowMs,
+        agentWork: {
+          known: true,
+          as_of: new Date(nowMs - 5 * 60_000).toISOString(),
+          items: [
+            { name: "codex", answer: "failing", state: "error" },
+            { name: "quiet-agent", answer: "unproven", state: "quiet" },
+          ],
+        },
+        dailyChecks: {
+          day: "2026-12-27",
+          checked_at: new Date(nowMs - 5 * 3_600_000).toISOString(),
+          connections: [
+            { id: "conn-fail", state: "failed" },
+            { id: "conn-older-daily", state: "ok" }, // older than conn-older-daily's stale check-in -> must NOT mask stale
+            { id: "conn-newer-daily", state: "ok" }, // newer than conn-newer-daily's stale check-in -> ok
+            { id: "mon-stale-fail", state: "failed" },
+          ],
+        },
+      },
+    );
+    const byId = new Map([...m.PC, ...m.VM, ...m.Cloud].map((e) => [e.id, e]));
+    assert.equal(byId.get("codex")?.status, "bad");
+    assert.equal(byId.get("quiet-agent")?.status, "warn");
+    assert.equal(byId.get("conn-fail")?.status, "bad");
+    assert.equal(byId.get("conn-older-daily")?.status, "warn");
+    assert.equal(byId.get("conn-newer-daily")?.status, "ok");
+    assert.equal(byId.get("mon-stale-fail")?.status, "bad");
+  });
+
   it("records zero-cost edge self-check-ins for edge-hub and cloudflare-edge", async () => {
     const db = new DatabaseSync(":memory:");
     const prep = (sql: string) => {
