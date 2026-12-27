@@ -8,7 +8,7 @@ import type { Env } from "./types.ts";
 export const HUB_V2_PAGE_KEY = "hub:v2:page";
 export const HUB_V2_SWITCH_KEY = "hub:v2:on";
 /** SHA-256 (hex) of the approved page file. Empty means no page is approved, so nothing is served. */
-export const HUB_V2_PAGE_SHA256 = "59c25b9cf2d8e6853403ad8c0d70f3a1454039f73813a32c249f02831f42b96d";
+export const HUB_V2_PAGE_SHA256 = "98deb8cda29c66e40d915f92709ade03d45133b78bac1d73e1f5db4135f676e1";
 export const HUB_V2_NONCE_MARK = "__HUB_NONCE__";
 
 export function isHubV2Path(path: string): boolean {

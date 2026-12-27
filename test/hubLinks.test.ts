@@ -23,13 +23,56 @@ describe("hub quick links", () => {
   });
 });
 
-it("opens personal sources without reporting a live feed or routing mail to ESTOP", () => {
+it("keeps personal app links alongside owner-only refresh controls", () => {
   const source = HUB_JS.split("const personalSources=")[1].split("const ncCard=")[0];
   for (const route of ["L.todo", "L.cal", "L.gmail", "outlook.live.com/calendar/", "icloud.com/calendar/", "outlook.live.com/mail/", "mail.hostinger.com/"]) {
     assert.ok(source.includes(route), route);
   }
   assert.match(HUB_JS, /'mail','Mail','Mail',L.gmail/);
-  assert.match(HUB_JS, /No live feed in the Hub/);
+  assert.match(HUB_JS, /Private summary/);
   assert.ok(HUB_JS.includes("href:url,target:'_blank',rel:'noopener noreferrer'"));
   new Function(HUB_JS);
+});
+
+it("does not present missing, partial or truncated personal feeds as zero", () => {
+  const code = HUB_JS.slice(HUB_JS.indexOf("const personalLines="), HUB_JS.indexOf("const personalCard="));
+  const lines = new Function(code + "return personalLines;")();
+  const read_at = "2026-12-27T17:00:00Z";
+  for (const id of ["cal", "mail", "todoist"]) assert.doesNotMatch(lines(id, {}).join(" "), /[0-9]+ (events|unread)|Today 0/);
+  const mail = (state: string) => lines("mail", { state: "ok", read_at, accounts: { wa_health: { state } }, unread: [{ account: "wa_health" }, { account: "personal" }] }).join(" ");
+  assert.match(mail("ok"), /WA Health · 1 unread listed/);
+  assert.match(mail("pc_off"), /WA Health · PC offline/);
+  assert.match(lines("mail", { state: "unavailable", read_at: null, accounts: { wa_health: { state: "pc_off" } }, unread: [] }).join(" "), /WA Health · PC offline/);
+  const list = { state: "ok", read_at, items: [{ due: "2026-12-28", recurring: true, project: "Inbox" }, { due: "2026-12-27", project: "Home" }] };
+  assert.match(lines("todoist", list).join(" "), /Today 1 · Overdue 1.*Recurring 1.*Inbox 1/);
+  assert.match(lines("todoist", { ...list, truncated: true })[0], /Incomplete/);
+  assert.match(lines("cal", { events: [], sources: { personal: { state: "ok", read_at, partial: true } } })[1], /Incomplete/);
+});
+
+it("keeps a single in-flight read and its result through heartbeat redraws", async () => {
+  const code = HUB_JS.slice(HUB_JS.indexOf("const personalControls="), HUB_JS.indexOf("const ncCard="));
+  const h = (tag: string, props: object, ...children: unknown[]) => ({
+    tag, ...props, children,
+    addEventListener(event: string, fn: Function) { Object.assign(this, { [event]: fn }); },
+    replaceChildren(...next: unknown[]) { this.children = next; },
+  });
+  let calls = 0;
+  const pending = Promise.withResolvers<string[]>();
+  const make = new Function("h", "getJ", "personalLines", code + "return personalCard;")(
+    h, () => { calls++; return pending.promise; }, (_id: string, lines: string[]) => lines);
+  const draw = () => {
+    const card = make("todoist", "Tasks", []);
+    return { button: card.children[0].children[1], status: card.children[1] };
+  };
+  const first = draw();
+  const request = first.button.click();
+  const next = draw();
+  assert.equal(next.button, first.button);
+  assert.equal(next.button.disabled, true);
+  assert.equal(calls, 1);
+  pending.resolve(["Today 3"]);
+  await request;
+  assert.equal(next.button.disabled, false);
+  assert.equal(next.status.children[0].t, "Today 3");
+  assert.equal(draw().status.children[0].t, "Today 3");
 });
