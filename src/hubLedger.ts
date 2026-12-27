@@ -3,8 +3,8 @@
  * branch ledger-data; main until that branch exists).
  * Fetched from the GitHub contents API, validated defensively, cached about 10 minutes in OAUTH_KV.
  * A missing branch/file (404) is a calm "not published yet" state, never an error. Nothing is written back.
- * Token: optional read-only GitHub token held on Cloudflare (GITHUB_LEDGER_READ_TOKEN or Secrets Store SS_GITHUB_LEDGER_READ_TOKEN),
- * falling back to the rules read token. No token = no Authorization header (the file is public until about 22 Dec 2026).
+ * Token: dedicated read-only GitHub token for BigSimmo/system-ledger held on Cloudflare (GITHUB_LEDGER_READ_TOKEN or
+ * Secrets Store SS_GITHUB_LEDGER_READ_TOKEN); no rules-token fallback (rules token cannot read system-ledger). Unset = no Authorization header.
  */
 import type { Env } from "./types";
 import { checkStoreSendPatientData, redactSecrets, resolveSecret } from "./security";
