@@ -568,7 +568,7 @@ const FILE_SOURCES: ReadonlySet<SearchSourceName> = new Set(["notion", "drive", 
 
 /** A GitHub result is allowed only when its link names a repository that is not excluded (case-insensitive). */
 export function isAllowedGithubResult(o: Record<string, unknown>): boolean {
-  const link = [o.link, o.url].find((v) => typeof v === "string") as string | undefined;
+  const link = genericRecord(o).link;
   const m = link ? /^https:\/\/github\.com\/([^/?#]+)\/([^/?#]+)/i.exec(link) : null;
   if (!m) return false;
   const repo = `${m[1]}/${m[2]}`.toLowerCase();

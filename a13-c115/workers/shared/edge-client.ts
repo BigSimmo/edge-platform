@@ -369,9 +369,15 @@ export async function fetchEdgeHubGet<T = Record<string, unknown>>(
 
   const timeoutMs = options?.timeoutMs ?? DEFAULT_EDGE_HUB_TIMEOUT_MS;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
+  let timer: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error("Edge Hub timeout"));
+    }, timeoutMs);
+  });
   let resp: Response;
+  let parsed: unknown;
   try {
     const reqInit: RequestInit = {
       method: "GET",
@@ -379,64 +385,58 @@ export async function fetchEdgeHubGet<T = Record<string, unknown>>(
       redirect: "manual",
       signal: controller.signal,
     };
-    resp = env.EDGE_HUB
-      ? await env.EDGE_HUB.fetch(new Request(targetUrl.toString(), reqInit))
-      : await fetch(targetUrl.toString(), reqInit);
-  } catch (err) {
-    const isAbort = err instanceof Error && err.name === "AbortError";
-    const safeMsg = scrubSecretsText(err instanceof Error ? err.message : String(err)).slice(0, 180);
+    resp = await Promise.race([deadline, env.EDGE_HUB
+      ? env.EDGE_HUB.fetch(new Request(targetUrl.toString(), reqInit))
+      : fetch(targetUrl.toString(), reqInit)]);
+
+    if (resp.status >= 300 && resp.status < 400) {
+      void resp.body?.cancel().catch(() => {});
+      return {
+        ok: false,
+        status: 502,
+        error: "edge_hub_redirect_blocked",
+        detail: `Unexpected redirect (${resp.status}) from Edge Hub`,
+        path,
+        upstreamStatus: resp.status,
+      };
+    }
+
+    if (!resp.ok) {
+      void resp.body?.cancel().catch(() => {});
+      const mappedStatus: 502 | 503 = resp.status === 503 || resp.status === 504 ? 503 : 502;
+      const errorCode =
+        resp.status === 401 || resp.status === 403
+          ? "edge_hub_auth_rejected"
+          : "edge_hub_upstream_error";
+      return {
+        ok: false,
+        status: mappedStatus,
+        error: errorCode,
+        detail: `Edge Hub returned HTTP ${resp.status}`,
+        path,
+        upstreamStatus: resp.status,
+      };
+    }
+
+    try {
+      parsed = await Promise.race([deadline, resp.json()]);
+    } catch (error) {
+      if (controller.signal.aborted) throw error;
+      return {
+        ok: false, status: 502, error: "edge_hub_invalid_json",
+        detail: "Edge Hub returned non-JSON response", path, upstreamStatus: resp.status,
+      };
+    }
+  } catch {
+    const timedOut = controller.signal.aborted;
     return {
-      ok: false,
-      status: 503,
-      error: isAbort ? "edge_hub_timeout" : "edge_hub_unreachable",
-      detail: safeMsg || (isAbort ? "Edge Hub request timed out" : "Edge Hub fetch failed"),
+      ok: false, status: 503,
+      error: timedOut ? "edge_hub_timeout" : "edge_hub_unreachable",
+      detail: timedOut ? "Edge Hub request timed out" : "Edge Hub fetch failed",
       path,
     };
   } finally {
-    clearTimeout(timer);
-  }
-
-  if (resp.status >= 300 && resp.status < 400) {
-    await resp.body?.cancel?.().catch(() => {});
-    return {
-      ok: false,
-      status: 502,
-      error: "edge_hub_redirect_blocked",
-      detail: `Unexpected redirect (${resp.status}) from Edge Hub`,
-      path,
-      upstreamStatus: resp.status,
-    };
-  }
-
-  if (!resp.ok) {
-    const rawErr = scrubSecretsText(await resp.text().catch(() => "")).slice(0, 180);
-    const mappedStatus: 502 | 503 = resp.status === 503 || resp.status === 504 ? 503 : 502;
-    const errorCode =
-      resp.status === 401 || resp.status === 403
-        ? "edge_hub_auth_rejected"
-        : "edge_hub_upstream_error";
-    return {
-      ok: false,
-      status: mappedStatus,
-      error: errorCode,
-      detail: rawErr || `Edge Hub returned HTTP ${resp.status}`,
-      path,
-      upstreamStatus: resp.status,
-    };
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = await resp.json();
-  } catch {
-    return {
-      ok: false,
-      status: 502,
-      error: "edge_hub_invalid_json",
-      detail: "Edge Hub returned non-JSON response",
-      path,
-      upstreamStatus: resp.status,
-    };
+    clearTimeout(timer!);
   }
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {

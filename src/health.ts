@@ -322,6 +322,9 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
       : { status: pcObservation === "stale" ? "stale" : "unknown",
           lastSeenAt: null, cpuPercent: null, reason: "no_pc_feed_reachable_from_edge" };
 
+  // Surface missing PC evidence to readers without changing scheduled wake or alert policy.
+  if (!persist && pc.status === "stale") problems.push("PC observation stale");
+
   // Raw age against the strict threshold (the rounded display value must never move the boundary).
   const newestMs = backup?.newestUploadedAt ? Date.parse(backup.newestUploadedAt) : NaN;
   const backupAgeMs = Number.isFinite(newestMs) ? Math.max(0, nowMs - newestMs) : null;

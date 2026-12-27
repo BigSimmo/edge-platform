@@ -556,6 +556,9 @@ describe("search_everywhere: GitHub excludes PsychSift (Josh, 14 Dec 2026)", () 
     assert.equal(isAllowedGithubResult({ url: "https://github.com/bigsimmo/psychsift/blob/x/a.ts" }), false);
     assert.equal(isAllowedGithubResult({ link: "https://example.com/BigSimmo/demo" }), false);
     assert.equal(isAllowedGithubResult({ title: "no link" }), false);
+    assert.equal(isAllowedGithubResult({
+      link: "https://github.com/BigSimmo/demo", url: "https://github.com/BigSimmo/PsychSift",
+    }), false);
   });
 });
 
