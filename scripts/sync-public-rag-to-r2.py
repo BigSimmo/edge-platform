@@ -252,7 +252,13 @@ def _ensure_contained(
 
 def _sanitize_key_part(raw: str, fallback: str = "doc") -> str:
     cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", raw).strip("._-")
-    return cleaned[:100] if cleaned else fallback
+    if not cleaned:
+        digest = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:12]
+        return f"{fallback}_{digest}" if raw else fallback
+    if len(cleaned) > 100 or cleaned != raw:
+        digest = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:12]
+        return f"{cleaned[:87]}_{digest}"
+    return cleaned
 
 
 def _validate_bucket_and_prefix(bucket: str, prefix: str) -> None:

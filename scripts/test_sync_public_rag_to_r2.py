@@ -342,6 +342,52 @@ class TestSyncPublicRagHardening(unittest.TestCase):
                 self.assertEqual(len(r2_uploads), 4)
                 self.assertIn(r2_key, remote_r2["bucket-b"])
 
+    def test_long_router_doc_ids_preserve_unique_r2_and_ai_search_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lib = root / "library"
+            lib.mkdir()
+            (lib / "a.md").write_text("Public clinical guidance alpha without identifiers.", encoding="utf-8")
+            (lib / "b.md").write_text("Public clinical guidance beta without identifiers.", encoding="utf-8")
+            prefix100 = "international_clinical_guideline_long_descriptive_title_" + ("x" * 55)
+            router = root / "guidelines_router.json"
+            router.write_text(json.dumps({
+                "documents": [
+                    {
+                        "doc_id": f"{prefix100}_aaaa1111",
+                        "privacy_bucket": sync_mod.BUCKET_1,
+                        "phi_flags": 0,
+                        "verbatim_md": "library/a.md",
+                        "title": "Guideline A",
+                        "doc_type": "international_reference",
+                    },
+                    {
+                        "doc_id": f"{prefix100}_bbbb2222",
+                        "privacy_bucket": sync_mod.BUCKET_1,
+                        "phi_flags": 0,
+                        "verbatim_md": "library/b.md",
+                        "title": "Guideline B",
+                        "doc_type": "international_reference",
+                    },
+                ]
+            }), encoding="utf-8")
+            cands = sync_mod.collect_from_router(
+                router_path=router,
+                library_root=root,
+                prefix="public-rag/",
+                limit=None,
+                doc_types=None,
+                skip_flagged=False,
+                flagged_log=[],
+                ai_rules_dir=AI_RULES_DIR,
+            )
+            self.assertEqual(len(cands), 2)
+            self.assertNotEqual(cands[0].doc_id, cands[1].doc_id)
+            self.assertNotEqual(cands[0].r2_key, cands[1].r2_key)
+            self.assertNotEqual(sync_mod.ai_search_item_key(cands[0]), sync_mod.ai_search_item_key(cands[1]))
+            self.assertLessEqual(len(cands[0].doc_id), 100)
+            self.assertLessEqual(len(cands[1].doc_id), 100)
+
 
 if __name__ == "__main__":
     unittest.main()
