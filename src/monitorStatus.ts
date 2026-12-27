@@ -1,4 +1,6 @@
-import type { MonitorRow } from "./types";
+// Declared here, not imported from ./types: the C115 worker shares this file, and that import pulls the whole hub into its
+// strict type check.
+interface MonitorRow { last_ok: number; consecutive_failures: number; last_checked_at: string }
 
 export type MonitorHealthStatus = "up" | "degraded" | "down" | "unknown" | "stale" | "retired";
 

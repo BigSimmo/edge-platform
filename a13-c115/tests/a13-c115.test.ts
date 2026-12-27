@@ -729,6 +729,8 @@ describe("6. Config JSON, Q75 manifest consistency, and TypeScript syntax/type v
 
     const ambientFile = path.join(ROOT_DIR, "__ambient_test_types__.d.ts");
     const compilerOptions: ts.CompilerOptions = {
+      types: ["node", "@cloudflare/workers-types"],
+      lib: ["lib.es2023.d.ts"],
       target: ts.ScriptTarget.ES2022,
       module: ts.ModuleKind.ESNext,
       moduleResolution: ts.ModuleResolutionKind.Bundler,
