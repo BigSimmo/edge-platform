@@ -60,6 +60,7 @@ import { EdgeJobWorkflow } from "./workflow";
 import { handleDashboardRoute, handleGlobalStopPost, verifyDashboardAuth, verifyHubAuth, verifyOwnerHubAuth } from "./dashboard";
 import { getEncryptedBackup, listBackups, putEncryptedBackup } from "./backups";
 import { handleIncomingEmail, ingestStructuredEmail } from "./email";
+import { handleHubLiveRead, isLiveReadPath } from "./hubLiveReads";
 import { handleVoiceNote } from "./voice";
 import { checkWatchers, listWatchers } from "./watchers";
 import { pruneOpsDb } from "./opsDb";
@@ -107,6 +108,8 @@ export default {
         return await handleGlobalStopPost(request, env, auth);
       }
       if (!hubHostRouteAllowed(method, path)) return jsonResponse({ error: "not_found" }, 404);
+      // Owner sign-in is checked inside, always for the hub's own audience.
+      if (isLiveReadPath(path)) return await handleHubLiveRead(request, env);
       // Manifest and icons hold no data and are fetched by iOS without cookies, so they skip auth.
       if (HUB_PUBLIC_ASSET_PATHS.has(path)) return servePwaAsset(path, url.hostname, method) ?? jsonResponse({ error: "not_found" }, 404);
       if (path !== "/health") {

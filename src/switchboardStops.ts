@@ -3,10 +3,10 @@ import { readAgentStops, readStopGate } from "./estop";
 import type { Env } from "./types";
 
 // Every agent Switchboard may carry (Josh, 23 Dec 2026: the trial runs live on all agents).
-// Matches the hub's known agent list in approvals.ts. Each gets its own stop flag.
+// Matches the hub's known agent list in approvals.ts, plus the Paperclip task board, which only answers. Each gets its own stop flag.
 export const SWITCHBOARD_AGENTS = [
   "antigravity", "claude-cli", "codex", "dot", "grok-bot",
-  "hermes-cloud", "hermes-local", "openclaw-cloud", "openclaw-local",
+  "hermes-cloud", "hermes-local", "openclaw-cloud", "openclaw-local", "paperclip",
 ] as const;
 
 // Private service binding only. The public handler does not route to this reader.
