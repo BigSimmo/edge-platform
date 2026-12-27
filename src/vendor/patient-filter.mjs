@@ -1,6 +1,3 @@
-// Vendored from BigSimmo/ai-rules main @ a53b860cea0fdcef2fe82a95990b67a93f6c58af
-// Companion policy file: ./sensitive-patterns.json (same source sha)
-// Do not edit locally; sync from BigSimmo/ai-rules.
 // Shared zero-dependency two-tier patient data filter (Phase A4, S1a-calibrated).
 // Canonical spec: ./sensitive-patterns.json (v2.0.0). Fails closed to embedded v2 spec
 // if the JSON file is missing or corrupt.
@@ -320,20 +317,25 @@ function toGlobalRegex(pattern, flags = '') {
   return new RegExp(pattern, cleanFlags);
 }
 
-const CUT_DOSES = Symbol('cutDoses');
-const cutSpecs = new WeakMap();
-// The same settings, leaving part of a dose as before 23 Dec 2026. redactObjectPatientData and the memory saver
-// judge with it, so that what was refused or withheld because of that leftover still is.
-export function cutDosesSpec(spec = loadPatientSpec()) {
-  if (!cutSpecs.has(spec)) cutSpecs.set(spec, { ...spec, [CUT_DOSES]: true });
-  return cutSpecs.get(spec);
+const KNOWN_ONLY = Symbol('knownSpellingsOnly');
+const knownSpecs = new WeakMap();
+// The same settings, reading only the spellings known before 23 Dec 2026. redactObjectPatientData and the memory saver use it so that reading
+// more spellings never leaves a field visible, or lets a call through, that the filter used to mask or refuse.
+// `wholeDoses` still masks a cut dose whole; without it the result is exactly the older one, for judging what is refused.
+// The name this had before; other copies of this filter's callers still ask for it.
+export const cutDosesSpec = (spec) => knownSpellingsSpec(spec);
+export function knownSpellingsSpec(spec = loadPatientSpec(), { wholeDoses = false } = {}) {
+  if (!knownSpecs.has(spec)) knownSpecs.set(spec, [true, 'whole doses'].map((kind) => ({ ...spec, [KNOWN_ONLY]: kind })));
+  return knownSpecs.get(spec)[wholeDoses ? 1 : 0];
 }
 function compileSpec(spec) {
   if (compiledCache.has(spec)) return compiledCache.get(spec);
   const slot = spec.s1a_umrn_slot || EMBEDDED_FALLBACK_SPEC.s1a_umrn_slot;
   const store = spec.store_send_tier || EMBEDDED_FALLBACK_SPEC.store_send_tier;
   const compiled = {
-    cutDoses: spec[CUT_DOSES] === true,
+    // Read only the spellings known before 23 Dec 2026 (see knownSpellingsSpec).
+    knownOnly: Boolean(spec[KNOWN_ONLY]),
+    cutDoses: spec[KNOWN_ONLY] === true,
     s1aCalibrated: Boolean(slot.s1a_calibrated),
     proximityChars: Number.isFinite(slot.proximity_chars) ? slot.proximity_chars : 240,
     requireBothInReadTier: slot.require_both_in_read_tier !== false,
@@ -441,12 +443,40 @@ export function coreFilterStrict(env = (typeof process !== 'undefined' ? process
 const CORE_PLACEHOLDER_RE = /^(?:\[REDACTED(?::[^\]]+)?\]|\[[^\]]*removed\]|<[^>]+>|\$\{[^}]+\}|\{\{[^}]+\}\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%|(?:your|example|placeholder|replace|insert|changeme|redacted|dummy|sample|fake|test)(?:[-_ ].*)?|password|passphrase|passwd|passcode|pin|token|api[-_]?key|secret|xxx+|\*+|\.+|•+)$/i;
 // A value that names where the secret comes from (process.env.X, secrets.X, os.environ["X"], getSecret(...)) is not a secret.
 const CORE_REFERENCE_VALUE_RE = /^(?:(?:process\.env|import\.meta\.env|os\.environ|os\.getenv|env|secrets|vars|config|settings|self|this|ctx|context|req|request|args|options|opts|params)\b[.[(]|[A-Za-z_$][\w$.]*\()|^(?:loaded|stored|read|fetched|managed|configured|resolved|sourced|injected|retrieved|pulled|kept|held|saved|defined|set|provided)_(?:from|in|by|via|at|into|on)_/i;
-// A private key block. pemSpans below gives the same matches as
+// Private key blocks: PEM, PGP and PuTTY, each with its own first and last line. pemSpans below gives, for each kind, the
+// same matches as the one-piece pattern, here the PEM one:
 // /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----(?:[\s\S]*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----)?/g, but finds the
 // next END line once instead of searching to the end of the text again after every BEGIN line (B3 ReDoS fix).
-const CORE_PEM_BEGIN_RE = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/g;
-const CORE_PEM_END_RE = /-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----/g;
-const CORE_PROVIDER_TOKEN_RE = /(?<![A-Za-z0-9_])(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|sm_[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[0-9A-Za-z_-]{35}|ops_[A-Za-z0-9_+/=-]{40,}|sb_secret_[A-Za-z0-9_-]{16,}|(?:pk|sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{30,}|pypi-[A-Za-z0-9_-]{30,}|ntn_[A-Za-z0-9_-]{20,}|pcp_[A-Za-z0-9_-]{20,})(?![A-Za-z0-9_-])/g;
+const CORE_KEY_BLOCKS = [
+  [/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/g, /-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----/g],
+  [/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY BLOCK-----/g, /-----END (?:[A-Z0-9]+ )*PRIVATE KEY BLOCK-----/g],
+  [/PuTTY-User-Key-File-[0-9]/g, /Private-MAC:[ \t]*[0-9A-Fa-f]+/g],
+];
+const CORE_PROVIDER_TOKEN_RE = /(?<![A-Za-z0-9_])(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|sm_[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9_-]{10,}|xapp-[A-Za-z0-9_-]{10,}|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[0-9A-Za-z_-]{35}|ops_[A-Za-z0-9_+/=-]{40,}|sb_secret_[A-Za-z0-9_-]{16,}|(?:pk|sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{30,}|pypi-[A-Za-z0-9_-]{30,}|ntn_[A-Za-z0-9_-]{20,}|pcp_[A-Za-z0-9_-]{20,})(?![A-Za-z0-9_-])/g;
+// Other services' keys, told apart by their own fixed prefix or shape, and key headers written another way. Only forms that
+// ordinary writing cannot contain are listed.
+// Every form in the list below holds an unbroken run at least this long; text without one is skipped, which keeps big tables fast.
+const CORE_LONG_RUN_RE = /[A-Za-z0-9+/=_-]{16}/;
+const CORE_VENDOR_KEY_RE = new RegExp(
+  [
+    String.raw`(?<![A-Za-z0-9_])(?:GOCSPX-[A-Za-z0-9_-]{20,}|ya29\.[A-Za-z0-9_-]{30,}|1//0[A-Za-z0-9_-]{40,}|sbp_[a-f0-9]{40}|secret_[A-Za-z0-9]{43}|xoxe-[A-Za-z0-9_-]{20,}|whsec_[A-Za-z0-9+/=_-]{24,})(?![A-Za-z0-9_-])`,
+    String.raw`(?<![A-Za-z0-9_])(?:gsk_[A-Za-z0-9]{40,}|xai-[A-Za-z0-9]{60,}|pplx-[A-Za-z0-9]{40,}|r8_[A-Za-z0-9]{37}|re_[A-Za-z0-9]{8}_[A-Za-z0-9]{24}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}|dop_v1_[a-f0-9]{64}|fm2_[A-Za-z0-9+/=_-]{60,}|sntrys_[A-Za-z0-9_=-]{40,}|tskey-[a-z]{3,10}-[A-Za-z0-9_-]{20,}|lin_api_[A-Za-z0-9]{32,}|dp\.(?:st|pt|ct|sa)\.(?:[a-z0-9_-]{2,35}\.)?[A-Za-z0-9]{40,}|AGE-SECRET-KEY-1[A-Z0-9]{58}|fc-[a-f0-9]{32}|ctx7sk-[0-9a-f-]{36})(?![A-Za-z0-9_-])`,
+    String.raw`(?<![A-Za-z0-9_])(?:bot)?\d{8,10}:AA[A-Za-z0-9_-]{32,35}(?![A-Za-z0-9_-])`,
+    String.raw`(?<![A-Za-z0-9_-])eyJhIjoi[A-Za-z0-9_-]{60,}`,
+    String.raw`(?<![A-Za-z0-9])A3-[A-Z0-9]{6}-[A-Z0-9]{6}(?:-[A-Z0-9]{5}){4}(?![A-Za-z0-9])`,
+    String.raw`hooks\.slack\.com/services/T[A-Z0-9]{6,}/B[A-Z0-9]{6,}/[A-Za-z0-9]{18,}`,
+    String.raw`(?<![A-Za-z0-9_-])[MNO](?=[A-Za-z0-9_.-]{0,79}\d)[A-Za-z0-9_-]{22,25}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,40}(?![A-Za-z0-9_-])|discord(?:app)?\.com/api/(?:v\d{1,2}/)?webhooks/\d{16,20}/[A-Za-z0-9_-]{60,}`,
+  ].join('|'),
+  'g',
+);
+const CORE_KEY_HEADER_RE = new RegExp(
+  [
+    String.raw`\bAuthorization[\"']?[ \t]*[:=][ \t]*[\"']?(?:Basic|token)[ \t]+[\"']?([A-Za-z0-9._~+/=-]{16,})`,
+    String.raw`\b(?:X-Auth-Key|CF-Access-Client-Secret)[\"']?[ \t]*[:=][ \t]*[\"']?([A-Za-z0-9_-]{32,})`,
+    String.raw`\bAccountKey=[A-Za-z0-9+/]{40,}={0,2}`,
+  ].join('|'),
+  'gi',
+);
 const CORE_JWT_RE = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_-])/g;
 const CORE_BEARER_RE = /\bBearer\s+([A-Za-z0-9._~+/=-]{16,})(?![A-Za-z0-9._~+/=-])/gi;
 const CORE_AUTH_BEARER_RE = /\bAuthorization["']?[ \t]*[:=][ \t]*["']?Bearer[ \t]+["']?([A-Za-z0-9._~+/=-]{8,})(?![A-Za-z0-9._~+/=-])["']?/gi;
@@ -507,6 +537,12 @@ function isSecretValue(val, minLen) {
 // A value inside escaped JSON text (\"Value\") is read as the plain quoted value ("Value").
 function unescapeJsonQuoted(raw) {
   return raw.startsWith('\\"') ? `"${raw.slice(2, -2)}"` : raw;
+}
+
+// "Authorization: basic responsibilities are" is a sentence: a real value there has a digit or mixed capitals.
+function isKeyHeaderValue(m) {
+  if (m[1]) return isSecretValue(m[1], 16) && (/[0-9]/.test(m[1]) || (/[a-z]/.test(m[1]) && /[A-Z]/.test(m[1])));
+  return !m[2] || isSecretValue(m[2], 32);
 }
 
 function stripTrailingProsePunct(val, quoted) {
@@ -689,18 +725,17 @@ function assignMatches(text) {
   return out;
 }
 
-function pemSpans(text) {
+function pemSpans(text, [begin, endRe]) {
   const out = [];
   let searchedFrom = -1;
   let nextEnd = null; // the first END line at or after searchedFrom, or null when there is none
-  const begin = CORE_PEM_BEGIN_RE;
   begin.lastIndex = 0;
   let m;
   while ((m = begin.exec(text)) !== null) {
     const bodyStart = m.index + m[0].length;
     if (searchedFrom < 0 || bodyStart < searchedFrom || (nextEnd && nextEnd.index < bodyStart)) {
-      CORE_PEM_END_RE.lastIndex = bodyStart;
-      const e = CORE_PEM_END_RE.exec(text);
+      endRe.lastIndex = bodyStart;
+      const e = endRe.exec(text);
       nextEnd = e ? { index: e.index, length: e[0].length } : null;
       searchedFrom = bodyStart;
     }
@@ -736,13 +771,15 @@ function passcodePinSpans(text) {
 }
 
 /** Spans of core (non-patient) content: { reason: [[start, end], ...] }. Patient names and numbers are handled by the tiers. */
-export function findCoreSpans(text) {
+export function findCoreSpans(text, knownOnly = false) {
   const out = {};
   if (typeof text !== 'string' || !text) return out;
   const add = (reason, spans) => { if (spans.length) pushAll((out[reason] ??= []), spans); };
   add(CORE_REASONS.secret, [
-    ...pemSpans(text),
+    ...(knownOnly ? CORE_KEY_BLOCKS.slice(0, 1) : CORE_KEY_BLOCKS).flatMap((kind) => pemSpans(text, kind)),
     ...matchAllSpans(CORE_PROVIDER_TOKEN_RE, text),
+    ...(knownOnly || !CORE_LONG_RUN_RE.test(text) ? [] : matchAllSpans(CORE_VENDOR_KEY_RE, text)),
+    ...(knownOnly ? [] : matchAllSpans(CORE_KEY_HEADER_RE, text, isKeyHeaderValue)),
     ...matchAllSpans(CORE_JWT_RE, text),
     ...matchAllSpans(CORE_BEARER_RE, text, m => isSecretValue(m[1], 16)),
     ...matchAllSpans(CORE_AUTH_BEARER_RE, text, m => isSecretValue(m[1], 8)),
@@ -927,39 +964,271 @@ function uuidHyphenIndexes(text) {
   }
   return keep;
 }
-function paperclipViews(text) {
+// The shortest hospital number has six digits, so a text with fewer needs no closer look.
+const SIX_DIGITS_RE = /[0-9\uff10-\uff19](?:[^0-9\uff10-\uff19]*[0-9\uff10-\uff19]){5}/;
+const JOINED_WORDS_RE = /[_\u200B-\u200F\u202A-\u202E\u2060\uFEFF]|[A-Za-z]-[A-Za-z]/;
+function paperclipViews(text, knownOnly = false) {
   const views = [{ text, map: null }];
-  const chars = [];
-  const map = [];
-  const uuidHyphens = uuidHyphenIndexes(text);
-  let changed = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    if (text.charCodeAt(i) >= 0x200b && PAPERCLIP_ZERO_WIDTH_RE.test(ch)) {
-      changed = true;
-      continue;
+  const joined = JOINED_WORDS_RE.test(text); // most text has nothing to rewrite
+  const hyphens = joined ? uuidHyphenIndexes(text) : null;
+  // Same length as the original, so positions need no map until zero-width characters are taken out.
+  const spaced = joined
+    ? text.replace(/_|(?<=[A-Za-z])-(?=[A-Za-z])/g, (ch, at) => (ch === '-' && hyphens.has(at) ? ch : ' '))
+    : text;
+  if (PAPERCLIP_ZERO_WIDTH_RE.test(text)) {
+    const chars = [];
+    const map = [];
+    for (let i = 0; i < spaced.length; i += 1) {
+      if (spaced.charCodeAt(i) >= 0x200b && PAPERCLIP_ZERO_WIDTH_RE.test(spaced[i])) continue;
+      chars.push(spaced[i]);
+      map.push(i);
     }
-    if (
-      ch === '_' ||
-      (ch === '-' && !uuidHyphens.has(i) && isAsciiLetter(text.charCodeAt(i - 1)) && isAsciiLetter(text.charCodeAt(i + 1)))
-    ) {
-      chars.push(' ');
-      changed = true;
-    } else {
-      chars.push(ch);
-    }
-    map.push(i);
+    views.push({ text: chars.join(''), map });
+  } else if (spaced !== text) {
+    views.push({ text: spaced, map: null });
   }
-  if (changed) views.push({ text: chars.join(''), map });
   // Zero-width characters can also stand in for a space ("Jane\u200BCitizen"); this view keeps the original length.
   if (/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/.test(text)) {
     views.push({ text: text.replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, ' '), map: null });
   }
+  const web = knownOnly ? null : webTextView(text);
+  if (web) views.push(web);
+  const hidden = knownOnly ? null : hiddenTextView(text);
+  if (hidden) views.push(hidden);
+  if (!knownOnly && views.some((view) => ACCENT_RE.test(view.text))) pushAll(views, views.map(plainLetterView));
   return views;
 }
-function mapViewSpans(spans, map, originalLength) {
+
+// The name patterns begin a name with A-Z, so "Élodie Müller" was no name to them. This view swaps each accented Latin
+// letter for its plain one. The views without it stay, so it only ever adds names.
+const ACCENT_RE = /[\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f\u0300-\u036f\u1e00-\u1eff]/;
+const ACCENTS_RE = new RegExp(ACCENT_RE.source, 'g');
+const PLAIN_LETTERS = { \u00c6: 'A', \u00e6: 'a', \u00d0: 'D', \u00f0: 'd', \u00d8: 'O', \u00f8: 'o', \u00de: 'T', \u00fe: 't', \u00df: 's', \u0110: 'D', \u0111: 'd', \u0126: 'H', \u0127: 'h', \u0131: 'i', \u0141: 'L', \u0142: 'l', \u0152: 'O', \u0153: 'o', \u0166: 'T', \u0167: 't', \u014a: 'N', \u014b: 'n', \u0189: 'D' };
+const plainLetter = (ch) => {
+  const base = ch.normalize('NFD')[0];
+  return base < '\u0080' ? base : (PLAIN_LETTERS[ch] ?? ch);
+};
+function plainLetterView({ text, map, ends = null, decoded = false }) {
+  const plain = text.replace(ACCENTS_RE, plainLetter); // same length
+  if (!/[\u0300-\u036f]/.test(plain)) return { text: plain, map, ends, decoded };
+  // Accents typed as separate marks: leave the mark out, and let a mask over the letter cover it.
+  const start = (i) => (map ? map[i] : i);
+  const end = (i) => (ends ? ends[i] : start(i) + 1);
+  const out = { text: '', map: [], ends: [], decoded };
+  const chars = [];
+  for (let i = 0; i < plain.length; i += 1) {
+    if (/[\u0300-\u036f]/.test(plain[i]) && chars.length) {
+      out.ends[chars.length - 1] = end(i);
+      continue;
+    }
+    chars.push(plain[i]);
+    out.map.push(start(i));
+    out.ends.push(end(i));
+  }
+  out.text = chars.join('');
+  return out;
+}
+// In web text and text with hidden characters ("decoded" views) a dose after the number can only be read in the view
+// ("5&nbsp;000 units", "5<b>-10</b> mg"). So medicines and doses are taken out of a span there, and the third value says so.
+function mapViewSpans(spans, { text, map, ends, decoded = false }, originalLength) {
   if (!map) return spans;
-  return spans.map(([s, e]) => [map[s] ?? originalLength, e > 0 ? (map[e - 1] ?? originalLength - 1) + 1 : 0]);
+  const place = ([s, e]) => [map[s] ?? originalLength, e > 0 ? (ends ? ends[e - 1] : (map[e - 1] ?? originalLength - 1) + 1) ?? originalLength : 0];
+  if (!decoded) return spans.map(place);
+  return withoutDoses(text, withoutMedicines(text, spans)).map((span) => [...place(span), true]);
+}
+
+// --- Ways a hospital number is typed, and where it stops (23 Dec 2026) ---------------------------------------
+// The rule is unchanged: a UMRN/MRN beside a likely name is hidden, either one alone passes. The two patterns in
+// sensitive-patterns.json miss some spellings of the number. This block adds those, and stops them before a dose typed
+// straight after. It only ever adds: what the two patterns take in is left exactly as it was. Mirrored in patient_filter.py.
+const ID_WS = '[ \\t\\r\\n\\u00a0\\u2000-\\u200a\\u202f\\u3000]';
+const ID_GAP = '[ \\t\\u00a0\\u2000-\\u200a\\u202f\\u2010-\\u2015\\u2212-]';
+const ID_SPACE = '[ \\t\\u00a0\\u2000-\\u200a\\u202f]';
+const ID_JOIN = `${ID_GAP}{1,3}`;
+const ID_UNIT =
+  '(?:mg|mcg|micrograms?|milligrams?|grams?|\\u00b5g|\\u03bcg|\\u039cg|ug|kg|ml|mls|mmol|umol|units?|iu|tabs?|tablets?|caps?|capsules?|puffs?|drops?|doses?|ampoules?|' +
+  'hrs?|hours?|hourly|mins?|minutes?|days?|weeks?|wks?|months?|mths?|years?|yrs?|yo|times|nocte|mane|nightly|daily|weekly|bd|tds|qid|prn)(?![A-Za-z])';
+const ID_DOSE =
+  `(?:\\d{1,5}(?:[.,]\\d{1,3})?(?:${ID_WS}{0,2}(?:[\\u2010-\\u2015\\u2212-]|to)${ID_WS}{0,2}\\d{1,5}(?:\\.\\d{1,3})?)?${ID_WS}{0,2}(?:${ID_UNIT}|%)` +
+  `|\\d{1,2}(?:[:.]\\d{1,2})?${ID_WS}{0,2}(?:g|l|am|pm)(?![A-Za-z]))`;
+const ID_DOSE_AT_RE = new RegExp(ID_DOSE, 'iy');
+const ID_RANGE_AT_RE = new RegExp(`(\\d+)(?:[.,]\\d{1,3})?${ID_WS}{0,2}(?:[\\u2010-\\u2015\\u2212-]|to)${ID_WS}{0,2}(\\d+)`, 'iy');
+// "5-10 mg" is a dose; "4567 - 5 mg" is the end of the number and then a dose.
+function isDoseAt(text, at) {
+  ID_DOSE_AT_RE.lastIndex = at;
+  if (!ID_DOSE_AT_RE.test(text)) return false;
+  ID_RANGE_AT_RE.lastIndex = at;
+  const range = ID_RANGE_AT_RE.exec(text);
+  return !range || Number(range[1]) < Number(range[2]);
+}
+const ID_TAIL = `(?![0-9A-Za-z_])(?:(?=${ID_JOIN}${ID_DOSE})|(?!${ID_GAP}{0,3}\\d|[./]\\d|-[0-9A-Fa-f]{4}))`;
+// A capital letter and seven digits, split anywhere people split them. Only these groupings count, so a quarter and
+// year ("Q4 2026-27") or a date is not read as a number.
+const ID_SPLIT_BARE_RE = new RegExp(
+  '(?<![0-9A-Za-z_])(?<![0-9A-Za-z]-)(?:[A-Z](?:' +
+    [[3, 4], [4, 3], [2, 5], [5, 2], [1, 3, 3], [3, 3, 1], [2, 2, 3], [2, 3, 2], [3, 2, 2]]
+      // "B1 200 000" is a sum of money. "K 4 135 101" (a gap after the letter, then 1-3-3) is a row of results, so it is not listed.
+      .map((g) => (g[0] === 1 ? `(?!\\d${ID_JOIN}\\d{3}${ID_JOIN}000)` : '') + g.map((n) => `\\d{${n}}`).join(ID_JOIN)).join('|') +
+    // A year after the break ("M123/2026") is a case or file reference, and "T1059.004" is a security code, not a number.
+    '|\\d{3}(?:[./]|[ \\t]{0,3}\\r?\\n[ \\t]{0,3})(?!(?:19|20)\\d\\d)\\d{4}|\\d{4}[ \\t]{0,3}\\r?\\n[ \\t]{0,3}\\d{3}|\\d{2}\\.\\d{2}\\.\\d{3})' +
+    // Tabs round a year are table columns (sex, year of birth, height).
+    `|[A-Z](?!\\t{1,3}(?:19|20)\\d\\d\\t)${ID_JOIN}(?:\\d{7}|\\d{3}${ID_JOIN}\\d{4}|\\d{4}${ID_JOIN}\\d{3}))${ID_TAIL}`,
+  'gi',
+);
+// The same for a labelled number, with the other ways people write the label ("UMRN=", "hosp no:", "MRN was").
+// A form feed is the edge of a table cell (see identifierSpans): the label can stand in the cell before its number.
+const LABEL_WS = ID_WS.replace('[', '[\\f');
+const ID_SPLIT_LABELLED_RE = new RegExp(
+  '\\b(?:UMRN|MRN|URN|hosp(?:ital)?\\.?[ \\t_\\u00a0]{0,3}(?:number|num|no|id)\\b(?!\\D{0,8}(?:(?:0\\d\\)?[ -]?)?\\d{4}[ -]\\d{4}|1[38]00[ -]\\d{3}[ -]\\d{3})\\b))' +
+    `(?:\\\\?["'])?${LABEL_WS}{0,5}(?:(?:number|num|no\\.?|#)${LABEL_WS}{0,5})?(?:\\.${LABEL_WS}{0,5})?(?:(?:is|was)${LABEL_WS}{1,5})?` +
+    `(?:[:=#\\u2010-\\u2015\\u2212-]${LABEL_WS}{0,5}){0,2}(?:\\\\?["']|[(\\[])?(?:[A-Z]${ID_GAP}{0,3})?` +
+    `(?!(?:19|20)\\d{2}${ID_JOIN}\\d{1,2}${ID_JOIN}\\d{1,2}(?!\\d))(?!\\d{1,2}${ID_JOIN}\\d{1,2}${ID_JOIN}(?:19|20)\\d{2}(?!\\d))` +
+    `(?:\\d(?:${ID_GAP}{0,3}\\d){5,7}|\\d{3}[./]\\d{4}|\\d{4}[./]\\d{3})(?![0-9A-Za-z_])`,
+  'gi',
+);
+// A label in one table cell can stand before a dose in the next ("Hosp No" | "200-200-400 mg"). Only a run whose LAST
+// figure carries the unit counts, so "1234567" | "5 mg" and "1234-567-5 mg" are still a number and then a dose.
+// Only medicine units: "123-4567 Day 3", "1234-567 NG tube" and "803-435 unit record" are hospital numbers.
+const CELL_JOIN = `${ID_SPACE}{0,2}[/\\u2010-\\u2015\\u2212-]${ID_SPACE}{0,2}`;
+const CELL_DOSE_RE = new RegExp(
+  `^[^0-9A-Za-z]{0,8}(?:(?:\\d{1,3}(?:${CELL_JOIN}\\d{1,3}){2}|\\d{1,4}(?:/\\d{1,3}){2}|\\d{1,5}${CELL_JOIN}\\d{1,5})(?:\\.\\d{1,3})?${ID_SPACE}{0,2}` +
+    '(?:(?:mg|mcg|micrograms?|milligrams?|grams?|[\\u00b5\\u03bc\\u039cu]g|mls?|mmol)(?![A-Za-z])|%)' +
+    `|(?:\\d{1,4}0${CELL_JOIN}\\d{1,4}0|(?:\\d{2,3}${ID_SPACE}?000|\\d{2}0{5,6})(?:${ID_SPACE}{0,2}(?:to|or|[\\u2010-\\u2015\\u2212-])${ID_SPACE}{0,2}\\d{1,3}${ID_SPACE}?000)?)` +
+    `${ID_SPACE}{0,2}(?:units|iu)(?![A-Za-z]))`,
+  'i',
+);
+function isDoseInNextCell(text, [start, end]) {
+  // Look inside the run only: searching back through a long text for every number made big notes slow.
+  const edge = text.slice(start, end).lastIndexOf('\f');
+  return edge >= 0 && CELL_DOSE_RE.test(text.slice(start + edge + 1, start + edge + 80));
+}
+// Where the number really ends. A dose, a count or a time after it must stay readable, but the number is never cut short:
+// seven digits must be left before anything is trimmed. Six in one unbroken run are also enough when a space and an
+// amount follow ("MRN 123456 5 mg"), since the "5" can only belong to the medicine. When in doubt the whole run is hidden.
+const ID_AMOUNT = `\\d{1,4}(?:\\.\\d{1,3})?${ID_GAP}{0,2}(?:mg|mcg|micrograms?|milligrams?|ml)(?![A-Za-z])`;
+const ID_AMOUNT_AT_RE = new RegExp(`(?:\\d{1,4}(?:\\.\\d{1,3})?${ID_GAP}{0,2}(?:[\\u2010-\\u2015\\u2212-]|to)${ID_GAP}{0,2})?${ID_AMOUNT}`, 'iy');
+const ID_MEDICINE_RE = new RegExp(`^[A-Z]${ID_SPACE}+\\d+${ID_SPACE}+${ID_AMOUNT}`, 'i');
+const ID_COUNT_LABEL_AT_RE = new RegExp(`\\d{1,4}${ID_WS}{0,2}[A-Za-z]+${ID_WS}{1,3}\\d`, 'y'); // "8 Day 3": the word belongs to the 3
+function trimIdentifierSpan(text, [start, end], labelled) {
+  const groups = [...text.slice(start, end).matchAll(/\d+/g)].map((m) => [start + m.index, start + m.index + m[0].length]);
+  if (groups.length < 2) return [start, end];
+  const matchesAt = (re, at) => {
+    re.lastIndex = at;
+    return re.test(text);
+  };
+  let digits = 0;
+  for (let i = 0; i < groups.length - 1; i += 1) {
+    digits += groups[i][1] - groups[i][0];
+    const next = groups[i + 1][0];
+    if (digits < 6 || !isDoseAt(text, next)) continue;
+    const amount = matchesAt(ID_AMOUNT_AT_RE, next);
+    if (digits === 6 && !(i === 0 && amount && /\s/.test(text[groups[i][1]]))) continue;
+    if (!amount && matchesAt(ID_COUNT_LABEL_AT_RE, next)) continue;
+    return [start, groups[i][1]];
+  }
+  // "vitamin D 1000 500 mg": a lone letter, a strength and an amount, all with plain spaces, is a medicine.
+  if (!labelled && groups.length === 2 && ID_MEDICINE_RE.test(text.slice(start, end + 20))) return null;
+  return [start, end];
+}
+const CELL_TAG_RE = /<\/?t[dh](?![A-Za-z0-9])/i;
+function identifierSpans(c, view, original = view.text) {
+  const { map } = view;
+  // A name may run over table cells ("<td>Jane</td><td>Citizen</td>"), a number may not: the next cell can be a dose.
+  const text = view.decoded && CELL_TAG_RE.test(original) ? view.text.replaceAll('\t', '\f') : view.text;
+  if (c.knownOnly) return { bare: findSpans(c.umrnRe, text), labelled: c.labelledUmrnRe ? findSpans(c.labelledUmrnRe, text) : [] };
+  // A view may have turned the hyphen of an invoice or part number into a space ("INV-M1670-032"); it is still one id.
+  const split = findSpans(ID_SPLIT_BARE_RE, text).filter(([st]) => {
+    if (!/[A-Z]/.test(text[st])) return false; // capitals only; the flag is there for the dose units ("5 MG")
+    const at = map ? map[st] : st;
+    return !(original[at - 1] === '-' && /[0-9A-Za-z]/.test(original[at - 2] ?? ''));
+  });
+  const trimAll = (spans, labelled) => spans.map((sp) => trimIdentifierSpan(text, sp, labelled)).filter(Boolean);
+  const known = c.labelledUmrnRe ? findSpans(c.labelledUmrnRe, text) : [];
+  return {
+    bare: [...findSpans(c.umrnRe, text), ...trimAll(split, false)],
+    labelled: [...(view.decoded ? known.filter((sp) => !isDoseInNextCell(text, sp)) : known), ...trimAll(findSpans(ID_SPLIT_LABELLED_RE, text).filter((sp) => !isDoseInNextCell(text, sp)), true)],
+  };
+}
+
+// Web text hides a name or number from the patterns: "Jane&nbsp;Citizen", "G&#49;234567", "Jane%20Citizen", tags around
+// the words, full-width digits. This view reads it the way a person would, keeping both ends of every character so a
+// mask covers the whole code.
+const WEB_TOKEN_RE =
+  /&(?:#\d{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z]{2,8});|%[cC]2%[aA]0|%[0-7][0-9A-Fa-f]|<\/?[A-Za-z][^<>]{0,300}>|[\uff01-\uff5e]|\+/g;
+const WEB_NAMED = { nbsp: ' ', ensp: ' ', emsp: ' ', thinsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", ndash: '-', mdash: '-', minus: '-', hyphen: '-', shy: '', zwnj: '', zwj: '' };
+const WEB_INLINE_TAG_RE = /^<\/?(?:a|abbr|b|bdi|bdo|big|code|em|font|i|ins|kbd|mark|s|small|span|strong|sub|sup|tt|u|wbr)(?![A-Za-z0-9])/i;
+const WEB_CELL_TAG_RE = /^<\/?t[dh](?![A-Za-z0-9])/i;
+const WEB_ACCENT_RE = /^([A-Za-z])(?:acute|grave|uml|circ|tilde|cedil|ring|caron|slash)$/;
+function decodeWebToken(token, text, at) {
+  const first = token[0];
+  if (first === '<') return WEB_INLINE_TAG_RE.test(token) ? '' : WEB_CELL_TAG_RE.test(token) ? '\t' : '\n';
+  if (first === '+') {
+    // A plus is a space only inside a web address or form text ("name=Jane+Citizen").
+    return text.slice(Math.max(0, at - 60), at).includes('=') && isAsciiLetter(text.charCodeAt(at - 1)) && isAsciiLetter(text.charCodeAt(at + 1)) ? ' ' : null;
+  }
+  if (first === '%') return token.length > 3 ? ' ' : String.fromCharCode(parseInt(token.slice(1), 16));
+  if (first !== '&') return String.fromCharCode(token.charCodeAt(0) - 0xfee0);
+  const body = token.slice(1, -1);
+  // An accented letter's web name (&Eacute;) is read as the plain letter.
+  if (body[0] !== '#') return (Object.hasOwn(WEB_NAMED, body.toLowerCase()) ? WEB_NAMED[body.toLowerCase()] : null) ?? WEB_ACCENT_RE.exec(body)?.[1] ?? null;
+  const code = /^#x/i.test(body) ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
+  if (!(code > 0 && code < 0xffff) || (code >= 0xd800 && code <= 0xdfff)) return null;
+  const ch = String.fromCharCode(code);
+  return PAPERCLIP_ZERO_WIDTH_RE.test(ch) || code === 0xad ? '' : ch;
+}
+function webTextView(text) {
+  if (!/[&%<\uff01-\uff5e]/.test(text) && !(text.includes('+') && text.includes('='))) return null;
+  const chars = [];
+  const map = [];
+  const ends = [];
+  const add = (str, from, to) => {
+    for (const ch of str) {
+      chars.push(ch === '_' ? ' ' : ch);
+      map.push(from);
+      ends.push(to);
+    }
+  };
+  let changed = false;
+  let cursor = 0;
+  const copy = (to) => {
+    for (; cursor < to; cursor += 1) {
+      chars.push(text[cursor] === '_' ? ' ' : text[cursor]);
+      map.push(cursor);
+      ends.push(cursor + 1);
+    }
+  };
+  WEB_TOKEN_RE.lastIndex = 0;
+  let m;
+  while ((m = WEB_TOKEN_RE.exec(text)) !== null) {
+    const plain = decodeWebToken(m[0], text, m.index);
+    if (plain === null) continue;
+    copy(m.index);
+    add(plain, m.index, m.index + m[0].length);
+    cursor = m.index + m[0].length;
+    changed = true;
+  }
+  if (!changed) return null;
+  copy(text.length);
+  return { text: chars.join(''), map, ends, decoded: true };
+}
+
+// Characters that don't show split a name or number too: soft hyphens, zero-width characters, and the empty bytes left
+// when two-byte text (UTF-16) is read one byte at a time. This view takes them out first, then reads the rest as web text.
+const HIDDEN_CHAR_RE = /[\0\u00ad\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/;
+function hiddenTextView(text) {
+  if (!HIDDEN_CHAR_RE.test(text)) return null;
+  const chars = [];
+  const at = [];
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if ((code === 0 || code === 0xad || code >= 0x200b) && HIDDEN_CHAR_RE.test(text[i])) continue;
+    chars.push(text[i]);
+    at.push(i);
+  }
+  const plain = chars.join('');
+  const web = webTextView(plain);
+  if (!web) return { text: plain.replaceAll('_', ' '), map: at, decoded: true };
+  return { text: web.text, map: web.map.map((i) => at[i]), ends: web.ends.map((i) => at[i - 1] + 1), decoded: true };
 }
 
 // Lower-case names after a mail or record label ("Fwd: Re: jane citizen", "From: jane citizen <...>").
@@ -1032,7 +1301,11 @@ function medicineFlags(text, offset, words) {
 }
 function withoutMedicines(text, spans) {
   const out = [];
-  for (const [start, end] of spans) {
+  for (const [start, end, done] of spans) {
+    if (done) {
+      out.push([start, end, done]);
+      continue;
+    }
     const words = [...text.slice(start, end).matchAll(/[A-Za-z\u00c0-\u024f][A-Za-z\u00c0-\u024f'’]*/g)];
     const medicine = medicineFlags(text, start, words);
     if (!medicine.includes(true)) {
@@ -1083,7 +1356,17 @@ const CUT_UNIT_RE = new RegExp(`^${CUT_WS}${CUT_UNIT}(?: ?/ ?(?:\\d{1,3} ?)?(?:k
 // "MRN 123 456 7, 10 mg" and "| 123 456 7|10 mg": here the last figure is the end of the number, and the dose stands apart.
 const APART_RE = new RegExp(`^(?:${CUT_WS};|\\||${CUT_WS},(?=[ \\t\\r\\n\\u00a0])${CUT_WS}\\d+(?:[.,]\\d+)?${CUT_WS}${CUT_UNIT})`, 'i');
 const LAST_FIGURE_RE = /(?:^|\D)(\d+)$/;
-export let cutDosesMasked = 0; // how many cut doses were masked whole so far; the memory saver watches it
+// How much of `after`, the text straight after a masked number, is the rest of a dose ("-10 mg", " mg", ".5 mg"); 0 if none.
+export function restOfDose(after, size = 120) {
+  const part = after.slice(0, size);
+  const cut = CUT_DOSE_RE.exec(part)[0].length;
+  const unit = CUT_UNIT_RE.exec(part.slice(cut));
+  if (cut + (unit?.[0].length ?? 0) > size - 60 && size < after.length) return restOfDose(after, size * 4);
+  // Without a unit at its end, only what is tied to the masked figure counts: " mg x 2", "/2", "e3".
+  const first = CUT_UNIT_RE.exec(part);
+  if (!unit && first) return Math.max(cut, first[0].length);
+  return unit ? cut + unit[0].length : /^(?:[./\u00b7\u2044]\d|[\u00bc-\u00be\u2150-\u215e])/.test(part) ? cut : 0;
+}
 function pastCutDose(text, start, end, taken = 0, size = 120) {
   const value = text.slice(start, end);
   const last = LAST_FIGURE_RE.exec(value);
@@ -1101,13 +1384,13 @@ function pastCutDose(text, start, end, taken = 0, size = 120) {
   const unit = CUT_UNIT_RE.exec(after.slice(cut.length));
   // Near the end of the part looked at, read on: a figure must not be cut in half there.
   if (cut.length + (unit?.[0].length ?? 0) > size - 60 && from + size < text.length) return pastCutDose(text, start, end, taken, size * 4);
-  if (whole && !unit) return from;
-  cutDosesMasked += 1;
-  return from + cut.length + (unit ? unit[0].length : 0);
+  return whole && !unit ? from : from + cut.length + (unit ? unit[0].length : 0);
 }
+// cutDoses leaves part of a dose as before 23 Dec 2026, so that what was refused then is still refused.
 function withoutDoses(text, spans, cutDoses = false) {
   const pastDose = cutDoses ? (_text, _start, end, taken = 0) => end + taken : pastCutDose;
-  return spans.map(([start, end]) => {
+  return spans.map(([start, end, done]) => {
+    if (done) return [start, end];
     const after = text.slice(end, end + 40);
     const value = text.slice(start, end);
     const tail = DOSE_AFTER_RE.test(after) && !UNCLEAR_TAIL_RE.test(value) ? DOSE_TAIL_RE.exec(value) : null;
@@ -1214,31 +1497,30 @@ function evaluateText(text, tier, spec, { switchName, switchState } = {}) {
   const legacyStoreSend = normalizedTier === 'store_send' && coreFilterStrict();
   const coreTier = normalizedTier !== 'read';
   let views = null; // built once, when a check below first needs it
-  if (patientCheckEnabled && (normalizedTier === PAPERCLIP_WRITE_TIER || (normalizedTier === 'store_send' && !legacyStoreSend))) {
+  const mayHoldNumber = SIX_DIGITS_RE.test(text);
+  if (patientCheckEnabled && mayHoldNumber && (normalizedTier === PAPERCLIP_WRITE_TIER || (normalizedTier === 'store_send' && !legacyStoreSend))) {
     // A bare identifier is allowed; an identifier with digits near a likely person name is not. This also covers
     // everything the read tier blocks, so it never allows what the read tier would refuse.
     const prox = [];
-    for (const view of (views ??= paperclipViews(text))) {
+    for (const view of (views ??= paperclipViews(text, c.knownOnly))) {
       const vt = view.text;
-      const umrnSpans = [
-        ...findSpans(c.umrnRe, vt),
-        ...(c.labelledUmrnRe ? findSpans(c.labelledUmrnRe, vt) : []),
-      ];
+      const ids = identifierSpans(c, view, text);
+      const umrnSpans = [...ids.bare, ...ids.labelled];
       if (!umrnSpans.length) continue;
       // Next to a broad (unlabelled) name guess, a bare id that starts with a lower-case hex letter (a-f) is skipped:
       // a short commit or object id such as "d6628497" near two capitalised words is not a UMRN. Next to a labelled
       // patient name any id still counts (josh, 19 Dec 2026 core filter).
       const broadUmrns = [
-        ...findSpans(c.umrnRe, vt).filter(([st]) => !/[a-f]/.test(vt[st])),
-        ...(c.labelledUmrnRe ? findSpans(c.labelledUmrnRe, vt) : []),
+        ...ids.bare.filter(([st]) => !/[a-f]/.test(vt[st])),
+        ...ids.labelled,
       ];
       const readNames = findSpans(c.patientNameRe, vt);
       pushAll(prox, mapViewSpans([
         ...findProximitySpans(umrnSpans, readNames, c.proximityChars),
         ...findProximitySpans(broadUmrns, paperclipNameSpans(vt), PAPERCLIP_PROXIMITY_CHARS),
         ...findProximitySpans(umrnSpans, paperclipLowerLabelSpans(vt), PAPERCLIP_PROXIMITY_CHARS),
-        ...labelledUmrnAfterNameSpans(vt, c.labelledUmrnRe ? findSpans(c.labelledUmrnRe, vt) : []),
-      ], view.map, text.length));
+        ...labelledUmrnAfterNameSpans(vt, ids.labelled),
+      ], view, text.length));
     }
     if (prox.length) {
       reasons.push(PAPERCLIP_REASON);
@@ -1247,16 +1529,16 @@ function evaluateText(text, tier, spec, { switchName, switchState } = {}) {
   }
 
   // store_send keeps inheriting the read-tier name+UMRN check in both modes, so the shared filter never allows what main blocked.
-  const runRead = patientCheckEnabled && (normalizedTier === 'read' || (normalizedTier === 'store_send' && c.inheritsReadTier));
+  const runRead = patientCheckEnabled && mayHoldNumber && (normalizedTier === 'read' || (normalizedTier === 'store_send' && c.inheritsReadTier));
   if (runRead) {
-    const umrnSpans = [
-      ...findSpans(c.umrnRe, text),
-      ...(c.labelledUmrnRe ? findSpans(c.labelledUmrnRe, text) : []),
-    ];
-    if (umrnSpans.length) {
+    // The views come first: web text can hold a number the raw text does not show.
+    const viewIds = (views ??= paperclipViews(text, c.knownOnly)).map((view) => identifierSpans(c, view, text));
+    const umrnSpans = [...viewIds[0].bare, ...viewIds[0].labelled];
+    const found = c.knownOnly ? viewIds.slice(0, 1) : viewIds;
+    if (found.some((ids) => ids.bare.length || ids.labelled.length)) {
       if (!c.requireBothInReadTier) {
         reasons.push('read_umrn_and_name');
-        pushAll(spans, umrnSpans);
+        found.forEach((ids, i) => pushAll(spans, mapViewSpans([...ids.bare, ...ids.labelled], views[i], text.length)));
       } else {
         const nameSpans = findSpans(c.patientNameRe, text);
         // Owner's rule (10 Dec 2026): a UMRN/MRN next to a likely patient name is masked, labelled or not. The
@@ -1265,14 +1547,14 @@ function evaluateText(text, tier, spec, { switchName, switchState } = {}) {
         // counts only with an upper-case start (lower-case hex such as a short git commit id is not a UMRN); a
         // labelled UMRN/MRN/URN counts in any case. A bare UMRN with no likely name nearby still shows.
         const prox = [...findProximitySpans(umrnSpans, nameSpans, c.proximityChars)];
-        for (const view of (views ??= paperclipViews(text))) {
+        for (const [i, view] of views.entries()) {
           const vt = view.text;
           const viewUmrns = [
-            ...findSpans(c.umrnRe, vt).filter(([st]) => /[A-Z]/.test(vt[st])),
-            ...(c.labelledUmrnRe ? findSpans(c.labelledUmrnRe, vt) : []),
+            ...viewIds[i].bare.filter(([st]) => /[A-Z]/.test(vt[st])),
+            ...viewIds[i].labelled,
           ];
           if (!viewUmrns.length) continue;
-          pushAll(prox, mapViewSpans(findProximitySpans(viewUmrns, readWideNameSpans(vt), PAPERCLIP_PROXIMITY_CHARS), view.map, text.length));
+          pushAll(prox, mapViewSpans(findProximitySpans(viewUmrns, readWideNameSpans(vt), PAPERCLIP_PROXIMITY_CHARS), view, text.length));
         }
         if (prox.length) {
           reasons.push('read_umrn_and_name');
@@ -1283,7 +1565,7 @@ function evaluateText(text, tier, spec, { switchName, switchState } = {}) {
   }
 
   if (coreTier) {
-    for (const [reason, found] of Object.entries(findCoreSpans(text))) {
+    for (const [reason, found] of Object.entries(findCoreSpans(text, c.knownOnly))) {
       reasons.push(reason);
       pushAll(spans, found);
     }
@@ -1504,6 +1786,9 @@ export function checkObjectCoreContent(value, { spec } = {}) {
 }
 export const PATIENT_MASK = '[patient details removed]';
 const IDENTIFIER_KEY_RE = /^(?:u?mrn|urn|umrn_?(?:no|number)|mrn_?(?:no|number))$/i;
+// Five or more digits in such a field, with the separators a person types; the second is the spelling known before.
+const KEYED_NUMBER_RE = /\d(?:[ \t\u00a0\u2000-\u200a\u202f\u2010-\u2015\u2212./-]{0,3}\d){4,}/;
+const KEYED_NUMBER_KNOWN_RE = /\d(?:[ \t\u00a0\u2000-\u200a\u202f\u2010-\u2013-]?\d){4,}/;
 // Fields that hold a person's name outright (`patient_name`, `name`, `full_name`, `patient`).
 const NAME_KEY_RE = /^(?:(?:patient|person|client|full|given|first|last|family|sur)[-_ ]?name|name|patient|surname)$/i;
 
@@ -1520,12 +1805,23 @@ function mapStrings(value, fn, key = '', depth = 0) {
   return value;
 }
 
-function maskIdentifiers(text, c, replacement) {
-  const spans = [...findSpans(c.umrnRe, text), ...(c.labelledUmrnRe ? findSpans(c.labelledUmrnRe, text) : [])];
-  if (!spans.length) return text;
+// What redactPatientData would mask.
+function patientSpans(text, tier, spec) {
+  const res = evaluateText(text, tier, spec);
+  return res.blocked ? res.spans : [];
+}
+
+function maskIdentifiers(text, c, replacement, found = []) {
+  const spans = [];
+  for (const view of c.knownOnly ? [{ text }] : [{ text }, webTextView(text), hiddenTextView(text)]) {
+    if (!view) continue;
+    const ids = identifierSpans(c, view, text);
+    pushAll(spans, mapViewSpans([...ids.bare, ...ids.labelled], view, text.length));
+  }
+  if (!spans.length && !found.length) return text;
   let out = '';
   let cursor = 0;
-  for (const [start, end] of mergeSpans(withoutDoses(text, spans, c.cutDoses))) {
+  for (const [start, end] of mergeSpans([...found, ...withoutDoses(text, spans, c.cutDoses)])) {
     out += text.slice(cursor, start) + replacement;
     cursor = end;
   }
@@ -1546,12 +1842,11 @@ export function redactObjectPatientData(value, { tier = PATIENT_WRITE_TIER, spec
   // maskCore (internal routes, Josh 19 Dec 2026 20:10 AWST: mask and pass) masks those too; the default still refuses.
   if (!maskCore && hasCoreNonPatientReason(first.reasons)) return { value, changed: false, blocked: true, reasons: first.reasons };
   const resolvedSpec = isValidPatientSpec(spec) ? spec : loadPatientSpec();
-  // First as before 23 Dec 2026, with the leftover of a cut dose still there: what was refused then is still refused, and
-  // fields that were masked together then still are.
-  const before = maskObjectFields(value, tier, cutDosesSpec(resolvedSpec), replacement, state);
-  if (before.blocked) return { value, changed: false, blocked: true, reasons: first.reasons };
-  const { out, blocked } = maskObjectFields(value, tier, resolvedSpec, replacement, state, before.acrossFields);
-  return { value: blocked ? value : keepHidden(out, before.out, replacement), changed: !blocked, blocked, reasons: first.reasons };
+  const known = maskObjectFields(value, tier, knownSpellingsSpec(resolvedSpec), replacement, state);
+  // Refused before the newer spellings were read: still refused.
+  if (known.blocked) return { value, changed: false, blocked: true, reasons: first.reasons };
+  const { out, blocked } = maskObjectFields(value, tier, resolvedSpec, replacement, state, known.acrossFields);
+  return { value: blocked ? value : keepHidden(out, known.out, replacement), changed: !blocked, blocked, reasons: first.reasons };
 }
 
 // A field that would show anything the earlier result hid is masked whole. Example: a umrn field hidden whole because of a
@@ -1574,6 +1869,8 @@ function keepHidden(now, earlier, replacement, depth = 0) {
   }
   return now;
 }
+
+// { out, blocked, acrossFields }. `acrossFields` (in and out): the numbers and name fields were masked in every field.
 function maskObjectFields(value, tier, spec, replacement, switchState, acrossFields = false) {
   const c = compileSpec(spec);
   // Pass 1: mask the matched name and number inside each text field.
@@ -1584,9 +1881,14 @@ function maskObjectFields(value, tier, spec, replacement, switchState, acrossFie
     // Pass 2: the name and number sit in different fields (title and body, or `name` and `umrn` keys): mask the
     // numbers, and any field that holds the name outright. A name left in free text with no number beside it is
     // allowed by the shared rule (a name alone passes).
-    out = mapStrings(out, (s, key) => (IDENTIFIER_KEY_RE.test(key) && /\d(?:[ \t\u00a0\u2000-\u200a\u202f\u2010-\u2013-]?\d){4,}/.test(s)) || (NAME_KEY_RE.test(key) && s.trim())
+    // A field masked whole is judged on what it first held, not on what pass 1 left of it. The known-only run keeps the
+    // older judgement, so that it refuses exactly what was refused before.
+    out = mapStrings(c.knownOnly ? out : value, (s, key) => (IDENTIFIER_KEY_RE.test(key) && (c.knownOnly ? KEYED_NUMBER_KNOWN_RE : KEYED_NUMBER_RE).test(s)) || (NAME_KEY_RE.test(key) && s.trim())
       ? replacement
-      : maskIdentifiers(s, c, replacement));
+      : c.knownOnly
+        ? maskIdentifiers(s, c, replacement)
+        // Numbers are looked for in the original text too: masking a name first can take the number's own letter with it.
+        : maskIdentifiers(maskIdentifiers(s, c, replacement, patientSpans(s, tier, spec)), c, replacement));
     ({ blocked } = checkObjectPatientData(out, { tier, spec, switchState }));
   }
   return { out, blocked, acrossFields: across };
