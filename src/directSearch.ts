@@ -282,9 +282,32 @@ export async function resolveGithubSearchToken(env: Env): Promise<string> {
   return resolveSecret(env.GITHUB_RULES_READ_TOKEN, env.SS_GITHUB_RULES_READ_TOKEN);
 }
 
-/** Strips caller-supplied scope qualifiers so queries cannot widen beyond org:BigSimmo or bypass excluded repos. */
-function sanitiseGithubQuery(raw: string): string {
-  return raw.replace(/(?<![A-Za-z0-9_])-?(?:repo|org|user):(?:"[^"]*"|[^\s)]+)/gi, " ").replace(/\s+/g, " ").trim();
+const excludedGithubRepos = new Set(SEARCH_EXCLUSIONS.github_excluded_repos.map((r) => r.toLowerCase()));
+
+/**
+ * Strips caller-supplied scope qualifiers so queries cannot widen beyond org:BigSimmo or bypass excluded repos.
+ * Preserves standalone positive `repo:BigSimmo/<name>` clauses when `<name>` is not excluded.
+ */
+export function sanitiseGithubQuery(raw: string): string {
+  return raw
+    .replace(
+      /(?<![A-Za-z0-9_])(-*)(repo|org|user):("[^"]*"|[^\s)]+)/gi,
+      (match, dashes: string, kind: string, value: string, offset: number, source: string) => {
+        if (dashes || kind.toLowerCase() !== "repo") return " ";
+        const before = offset === 0 ? "" : source[offset - 1];
+        const after = source[offset + match.length] ?? "";
+        if (!(!before || /[\s(]/.test(before)) || !(!after || /[\s)]/.test(after))) return " ";
+        const unquoted = value.startsWith('"') && value.endsWith('"') && value.length >= 2 ? value.slice(1, -1) : value;
+        const m = /^bigsimmo\/([A-Za-z0-9._-]+)$/i.exec(unquoted);
+        if (!m) return " ";
+        const repoName = m[1].replace(/(?:\.git)+$/i, "");
+        if (!repoName || repoName === "." || repoName === ".." || repoName.includes("..")) return " ";
+        if (excludedGithubRepos.has(`bigsimmo/${repoName.toLowerCase()}`)) return " ";
+        return `repo:BigSimmo/${repoName}`;
+      },
+    )
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 export async function searchGithubDirect(env: Env, { query, limit }: SearchAdapterArgs): Promise<RawSearchItem[]> {

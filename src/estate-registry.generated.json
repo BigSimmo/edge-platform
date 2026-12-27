@@ -2,104 +2,154 @@
   "agents": [
     {
       "id": "antigravity",
-      "name": "antigravity"
+      "name": "antigravity",
+      "place": "PC",
+      "monitoring": "on-demand"
     },
     {
       "id": "chatgpt-work",
-      "name": "ChatGPT Work"
+      "name": "ChatGPT Work",
+      "place": "Cloud",
+      "monitoring": "passive"
     },
     {
       "id": "claude-ai",
-      "name": "Claude.ai"
+      "name": "Claude.ai",
+      "place": "Cloud",
+      "monitoring": "passive"
     },
     {
       "id": "claude-cli",
-      "name": "claude-cli"
+      "name": "claude-cli",
+      "place": "PC",
+      "monitoring": "live"
     },
     {
       "id": "claude-code-cloud",
-      "name": "Claude Code cloud threads"
+      "name": "Claude Code cloud threads",
+      "place": "Cloud",
+      "monitoring": "on-demand"
     },
     {
       "id": "claude-desktop",
-      "name": "claude-desktop"
+      "name": "claude-desktop",
+      "place": "PC",
+      "monitoring": "passive"
     },
     {
       "id": "claude-duet",
-      "name": "claude-duet"
+      "name": "claude-duet",
+      "place": "Cloud",
+      "monitoring": "on-demand"
     },
     {
       "id": "codex-cloud",
-      "name": "Codex Cloud"
+      "name": "Codex Cloud",
+      "place": "Cloud",
+      "monitoring": "passive"
     },
     {
       "id": "codex",
-      "name": "codex"
+      "name": "codex",
+      "place": "PC",
+      "monitoring": "live"
     },
     {
       "id": "command-code-cli",
-      "name": "Command Code CLI"
+      "name": "Command Code CLI",
+      "place": "PC",
+      "monitoring": "passive"
     },
     {
       "id": "cursor",
-      "name": "Cursor"
+      "name": "Cursor",
+      "place": "PC",
+      "monitoring": "passive"
     },
     {
       "id": "dot",
-      "name": "Dot"
+      "name": "Dot",
+      "place": "Cloud",
+      "monitoring": "live"
     },
     {
       "id": "gemini-cli",
-      "name": "Gemini CLI"
+      "name": "Gemini CLI",
+      "place": "PC",
+      "monitoring": "on-demand"
     },
     {
       "id": "grok-cli",
-      "name": "Grok CLI"
+      "name": "Grok CLI",
+      "place": "PC",
+      "monitoring": "paused"
     },
     {
       "id": "grokbot",
       "name": "grokbot",
+      "place": "Cloud",
+      "monitoring": "paused",
       "status": "paused"
     },
     {
       "id": "hermes-cloud",
-      "name": "hermes-cloud"
+      "name": "hermes-cloud",
+      "place": "VM",
+      "monitoring": "live"
     },
     {
       "id": "hermes-local",
-      "name": "hermes-local"
+      "name": "hermes-local",
+      "place": "PC",
+      "monitoring": "live"
     },
     {
       "id": "joshmail",
-      "name": "Hermes Mail"
+      "name": "Hermes Mail",
+      "place": "PC",
+      "monitoring": "live"
     },
     {
       "id": "notion-agent",
-      "name": "Unified Notion Agent"
+      "name": "Unified Notion Agent",
+      "place": "Cloud",
+      "monitoring": "passive"
     },
     {
       "id": "openchamber",
-      "name": "OpenChamber"
+      "name": "OpenChamber",
+      "place": "PC",
+      "monitoring": "passive"
     },
     {
       "id": "openclaw-cloud",
-      "name": "openclaw-cloud"
+      "name": "openclaw-cloud",
+      "place": "VM",
+      "monitoring": "live"
     },
     {
       "id": "openclaw-local",
-      "name": "openclaw-local"
+      "name": "openclaw-local",
+      "place": "PC",
+      "monitoring": "live"
     },
     {
       "id": "opencode",
-      "name": "OpenCode"
+      "name": "OpenCode",
+      "place": "PC",
+      "monitoring": "passive"
     },
     {
       "id": "traecode",
-      "name": "TraeCode"
+      "name": "TraeCode",
+      "place": "PC",
+      "monitoring": "passive"
     },
     {
       "id": "vscode",
-      "name": "VS Code"
+      "name": "VS Code",
+      "place": "PC",
+      "monitoring": "passive"
     }
   ],
   "automations": [
@@ -1304,294 +1354,376 @@
     {
       "id": "agentvault",
       "name": "agentvault",
+      "place": "PC",
+      "monitoring": "live",
       "signInMethod": "unknown",
       "expiresOn": null
     },
     {
       "id": "browser-use",
       "name": "browser-use",
+      "place": "Cloud",
+      "monitoring": "on-demand",
       "signInMethod": "service credential",
       "expiresOn": null
     },
     {
       "id": "chrome-devtools-mcp",
       "name": "chrome-devtools-mcp",
+      "place": "PC",
+      "monitoring": "passive",
       "signInMethod": "unknown",
       "expiresOn": null
     },
     {
       "id": "clinical-rag",
       "name": "clinical-rag",
+      "place": "PC",
+      "monitoring": "live",
       "signInMethod": "service credential",
       "expiresOn": null
     },
     {
       "id": "cloudflare",
       "name": "cloudflare",
+      "place": "Cloud",
+      "monitoring": "live",
       "signInMethod": "service credential",
       "expiresOn": null
     },
     {
       "id": "colab-headless",
       "name": "colab-headless",
+      "place": "PC",
+      "monitoring": "live",
       "signInMethod": "OAuth",
-      "expiresOn": null
-    },
-    {
-      "id": "colab-mcp",
-      "name": "colab-mcp",
-      "signInMethod": "unknown",
       "expiresOn": null
     },
     {
       "id": "composio",
       "name": "composio",
+      "place": "Cloud",
+      "monitoring": "paid-unprobed",
       "signInMethod": "service credential",
       "expiresOn": null
     },
     {
       "id": "context7",
       "name": "context7",
+      "place": "Cloud",
+      "monitoring": "live",
       "signInMethod": "service credential",
       "expiresOn": null
     },
     {
       "id": "deepwiki",
       "name": "deepwiki",
+      "place": "Cloud",
+      "monitoring": "live",
       "signInMethod": "unknown",
       "expiresOn": null
     },
     {
       "id": "edge-hub",
       "name": "edge-hub",
+      "place": "Cloud",
+      "monitoring": "live",
       "signInMethod": "service credential",
       "expiresOn": null
     },
     {
       "id": "estate-heal",
       "name": "estate-heal",
+      "place": "PC",
+      "monitoring": "live",
       "signInMethod": "unknown",
       "expiresOn": null
     },
     {
       "id": "external-agents",
       "name": "external-agents",
+      "place": "PC",
+      "monitoring": "passive",
       "signInMethod": "unknown",
       "expiresOn": null
     },
     {
       "id": "figma",
       "name": "figma",
+      "place": "Cloud",
+      "monitoring": "live",
       "signInMethod": "unknown",
       "expiresOn": null
     },
     {
       "id": "gh-cli",
       "name": "gh-cli",
+      "place": "PC",
+      "monitoring": "passive",
       "signInMethod": "service credential",
       "expiresOn": null
     },
     {
       "id": "github-mcp-server",
       "name": "github-mcp-server",
+      "place": "Cloud",
+      "monitoring": "passive",
       "signInMethod": "unknown",
       "expiresOn": null
     },
     {
       "id": "gmail",
       "name": "gmail",
+      "place": "Cloud",
+      "monitoring": "on-demand",
       "signInMethod": "OAuth",
       "expiresOn": null
     },
     {
       "id": "google-drive",
       "name": "google-drive",
+      "place": "Cloud",
+      "monitoring": "live",
       "signInMethod": "OAuth",
-      "expiresOn": null
-    },
-    {
-      "id": "hermes-cloud",
-      "name": "hermes-cloud (connection)",
-      "signInMethod": "unknown",
       "expiresOn": null
     },
     {
       "id": "hermes",
       "name": "hermes",
+      "place": "PC",
+      "monitoring": "live",
       "signInMethod": "unknown",
       "expiresOn": null
     },
     {
       "id": "hugging_face",
       "name": "hugging_face",
+      "place": "Cloud",
+      "monitoring": "passive",
       "signInMethod": "service credential",
       "expiresOn": null
     },
     {
       "id": "josh-estate-mcp-portal",
       "name": "josh-estate-mcp-portal",
+      "place": "Cloud",
+      "monitoring": "live",
       "signInMethod": "service credential",
       "expiresOn": null
     },
     {
       "id": "josh-gateway",
       "name": "josh-gateway",
+      "place": "Cloud",
+      "monitoring": "live",
       "signInMethod": "unknown",
       "expiresOn": null
     },
     {
       "id": "josh-mcp-broker",
       "name": "josh-mcp-broker",
+      "place": "Cloud",
+      "monitoring": "live",
       "signInMethod": "service credential",
       "expiresOn": null
     },
     {
       "id": "josh-mcp-comms",
       "name": "josh-mcp-comms",
+      "place": "Cloud",
+      "monitoring": "live",
       "signInMethod": "service credential",
       "expiresOn": null
     },
     {
       "id": "josh-mcp-control",
       "name": "josh-mcp-control",
+      "place": "Cloud",
+      "monitoring": "live",
       "signInMethod": "service credential",
       "expiresOn": null
     },
     {
       "id": "local-chats",
       "name": "local-chats",
+      "place": "PC",
+      "monitoring": "on-demand",
       "signInMethod": "unknown",
       "expiresOn": null
     },
     {
       "id": "microsoft-365",
       "name": "microsoft-365",
+      "place": "Cloud",
+      "monitoring": "on-demand",
       "signInMethod": "OAuth",
       "expiresOn": null
     },
     {
       "id": "node_repl",
       "name": "node_repl",
+      "place": "PC",
+      "monitoring": "passive",
       "signInMethod": "unknown",
       "expiresOn": null
     },
     {
       "id": "notion",
       "name": "notion",
+      "place": "Cloud",
+      "monitoring": "live",
       "signInMethod": "unknown",
       "expiresOn": null
     },
     {
       "id": "onepassword",
       "name": "onepassword",
+      "place": "Cloud",
+      "monitoring": "sensitive",
       "signInMethod": "unknown",
       "expiresOn": null
     },
     {
       "id": "openclaw-tray",
       "name": "openclaw-tray",
+      "place": "PC",
+      "monitoring": "live",
       "signInMethod": "unknown",
       "expiresOn": null
     },
     {
       "id": "outlook-local",
       "name": "outlook-local",
+      "place": "PC",
+      "monitoring": "live",
       "signInMethod": "service credential",
       "expiresOn": null
     },
     {
       "id": "paperclip",
       "name": "paperclip",
+      "place": "VM",
+      "monitoring": "live",
       "signInMethod": "service credential",
       "expiresOn": null
     },
     {
       "id": "parallel-search",
       "name": "parallel-search",
+      "place": "Cloud",
+      "monitoring": "paid-unprobed",
       "signInMethod": "service credential",
       "expiresOn": null
     },
     {
       "id": "pc-monitor",
       "name": "pc-monitor",
+      "place": "PC",
+      "monitoring": "live",
       "signInMethod": "service credential",
       "expiresOn": null
     },
     {
       "id": "playwright",
       "name": "playwright",
+      "place": "PC",
+      "monitoring": "passive",
       "signInMethod": "unknown",
       "expiresOn": null
     },
     {
       "id": "railway",
       "name": "railway",
+      "place": "Cloud",
+      "monitoring": "live",
       "signInMethod": "service credential",
       "expiresOn": null
     },
     {
       "id": "search-everywhere",
       "name": "search-everywhere",
+      "place": "PC",
+      "monitoring": "live",
       "signInMethod": "unknown",
       "expiresOn": null
     },
     {
       "id": "semgrep",
       "name": "semgrep",
+      "place": "Cloud",
+      "monitoring": "passive",
       "signInMethod": "service credential",
       "expiresOn": null
     },
     {
       "id": "sentry",
       "name": "sentry",
+      "place": "Cloud",
+      "monitoring": "live",
       "signInMethod": "service credential",
       "expiresOn": null
     },
     {
       "id": "supabase",
       "name": "supabase",
+      "place": "Cloud",
+      "monitoring": "on-demand",
       "signInMethod": "unknown",
       "expiresOn": null
     },
     {
       "id": "supermemory-docs",
       "name": "supermemory-docs",
+      "place": "Cloud",
+      "monitoring": "passive",
       "signInMethod": "unknown",
       "expiresOn": null
     },
     {
       "id": "supermemory",
       "name": "supermemory",
+      "place": "Cloud",
+      "monitoring": "live",
       "signInMethod": "unknown",
       "expiresOn": null
     },
     {
       "id": "telegram",
       "name": "telegram",
+      "place": "Cloud",
+      "monitoring": "live",
       "signInMethod": "service credential",
       "expiresOn": null
     },
     {
       "id": "todoist",
       "name": "todoist",
+      "place": "Cloud",
+      "monitoring": "live",
       "signInMethod": "OAuth",
       "expiresOn": null
     },
     {
       "id": "vercel",
       "name": "vercel",
+      "place": "Cloud",
+      "monitoring": "passive",
       "signInMethod": "unknown",
       "expiresOn": null
     },
     {
       "id": "wispr-flow",
       "name": "wispr-flow",
+      "place": "PC",
+      "monitoring": "passive",
       "signInMethod": "unknown",
       "expiresOn": null
     },
     {
       "id": "zotero",
       "name": "zotero",
+      "place": "PC",
+      "monitoring": "live",
       "signInMethod": "service credential",
       "expiresOn": null
     }
@@ -1599,43 +1731,63 @@
   "servers": [
     {
       "id": "clinical-rag-local",
-      "name": "Clinical RAG local MCP"
+      "name": "Clinical RAG local MCP",
+      "place": "PC",
+      "monitoring": "live"
     },
     {
       "id": "cloudflare-edge",
-      "name": "Cloudflare Edge Hub (server)"
+      "name": "Cloudflare Edge Hub (server)",
+      "place": "Cloud",
+      "monitoring": "live"
     },
     {
       "id": "codex-local-mcp-hub",
-      "name": "Codex local MCP hub"
+      "name": "Codex local MCP hub",
+      "place": "PC",
+      "monitoring": "live"
     },
     {
       "id": "colab-headless-mcp",
-      "name": "Colab Headless MCP"
+      "name": "Colab Headless MCP",
+      "place": "PC",
+      "monitoring": "live"
     },
     {
       "id": "google-cloud-run",
-      "name": "Google Cloud Run Jobs (cloud-coder)"
+      "name": "Google Cloud Run Jobs (cloud-coder)",
+      "place": "Cloud",
+      "monitoring": "on-demand"
     },
     {
       "id": "hermes-cloud",
-      "name": "Hermes Cloud host"
+      "name": "Hermes Cloud host",
+      "place": "VM",
+      "monitoring": "live"
     },
     {
       "id": "openclaw-cloud",
-      "name": "OpenClaw Cloud host"
+      "name": "OpenClaw Cloud host",
+      "place": "VM",
+      "monitoring": "live"
     },
     {
       "id": "outlook-local-mcp",
-      "name": "Outlook local MCP"
+      "name": "Outlook local MCP",
+      "place": "PC",
+      "monitoring": "live"
     },
     {
       "id": "paperclip-cloud",
-      "name": "Paperclip Cloud VM"
+      "name": "Paperclip Cloud VM",
+      "place": "VM",
+      "monitoring": "live"
     },
     {
       "id": "windows-pc",
-      "name": "Windows PC"
+      "name": "Windows PC",
+      "place": "PC",
+      "monitoring": "live"
     }
   ],
   "mailboxes": [
@@ -1710,30 +1862,40 @@
     {
       "id": "tool-door",
       "name": "Tool door",
+      "place": "Cloud",
+      "monitoring": "live",
       "testCadence": "daily",
       "lastTest": "unknown"
     },
     {
       "id": "page-fetch",
       "name": "Page fetch",
+      "place": "Cloud",
+      "monitoring": "live",
       "testCadence": "daily",
       "lastTest": "unknown"
     },
     {
       "id": "cloud-browser",
       "name": "Cloud browser",
+      "place": "Cloud",
+      "monitoring": "paid-unprobed",
       "testCadence": "daily",
       "lastTest": "unknown"
     },
     {
       "id": "pc-agent-browser",
       "name": "PC agent browser",
+      "place": "PC",
+      "monitoring": "live",
       "testCadence": "daily",
       "lastTest": "unknown"
     },
     {
       "id": "screen-control",
       "name": "Screen control",
+      "place": "PC",
+      "monitoring": "passive",
       "testCadence": "daily",
       "lastTest": "unknown"
     }

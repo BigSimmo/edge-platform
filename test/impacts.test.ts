@@ -53,7 +53,7 @@ describe("what breaks if this is down: static map", () => {
   });
   it("covers every registry connection in estate-registry.generated.json plus library-daily-test and sibling workers", async () => {
     const { default: reg } = await import("../src/estate-registry.generated.json", { with: { type: "json" } });
-    assert.ok(reg.connections.length >= 49);
+    assert.ok(reg.connections.length >= 47);
     for (const c of reg.connections) {
       assert.notEqual(impactFor(c.id), IMPACT_FALLBACK, `connection ${c.id} has no impact entry`);
     }
