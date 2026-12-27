@@ -22,3 +22,14 @@ describe("hub quick links", () => {
     assert.match(HUB_JS, /rel:'noopener noreferrer'\},h\('span',\{c:'rm'\},h\('b',\{t\}\)/);
   });
 });
+
+it("opens personal sources without reporting a live feed or routing mail to ESTOP", () => {
+  const source = HUB_JS.split("const personalSources=")[1].split("const ncCard=")[0];
+  for (const route of ["L.todo", "L.cal", "L.gmail", "outlook.live.com/calendar/", "icloud.com/calendar/", "outlook.live.com/mail/", "mail.hostinger.com/"]) {
+    assert.ok(source.includes(route), route);
+  }
+  assert.match(HUB_JS, /'mail','Mail','Mail',L.gmail/);
+  assert.match(HUB_JS, /No live feed in the Hub/);
+  assert.ok(HUB_JS.includes("href:url,target:'_blank',rel:'noopener noreferrer'"));
+  new Function(HUB_JS);
+});
