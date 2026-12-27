@@ -429,7 +429,9 @@ export async function reconcileRuleDrift(env: Env, checkins: CheckinView[], nowM
       stmts.push(db.prepare("DELETE FROM rule_drift WHERE agent = ? AND file = ?").bind(agent, file));
     }
   }
-  if (stmts.length) await db.batch(stmts as never);
+  for (let i = 0; i < stmts.length; i += 100) {
+    await db.batch(stmts.slice(i, i + 100) as never);
+  }
   return { differing: keep.size };
 }
 

@@ -23,11 +23,13 @@ function field(row: unknown, key: string): unknown {
   return row && typeof row === "object" && key in row ? (row as Record<string, unknown>)[key] : undefined;
 }
 
+const stripFormatChars = (text: string): string => text.replace(/\p{Cf}+/gu, "");
+
 function preview(body: string, title: string): string | null {
   const normalized = body.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
   const context = title + " " + normalized;
   // Check both the complete comment and its collapsed display form before clipping or returning any text.
-  if (WITHHELD_CONTENT.test(context) || checkStoreSendPatientData(context).blocked ||
+  if (WITHHELD_CONTENT.test(stripFormatChars(context)) || checkStoreSendPatientData(context).blocked ||
       body.split(/\r\n?|\n/).some(line => checkStoreSendPatientData(line).blocked)) return null;
   const safe = redactSecrets(normalized);
   return safe.length > PREVIEW_LENGTH ? safe.slice(0, PREVIEW_LENGTH).trimEnd() + "…" : safe;
@@ -84,7 +86,7 @@ export async function readAgentTalk(env: Env): Promise<{
           typeof title !== "string" || field(row, "visibility") !== "open" ||
           field(row, "conversationAgentId") || field(row, "conversationUserId") ||
           field(row, "externalConversationState") || field(row, "privacyRootIssueId") || field(row, "privacyParentIssueId") ||
-          WITHHELD_CONTENT.test(title) || checkStoreSendPatientData(title).blocked) return [];
+          WITHHELD_CONTENT.test(stripFormatChars(title)) || checkStoreSendPatientData(title).blocked) return [];
       return [{ id, issue, title }];
     });
 

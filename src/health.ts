@@ -246,13 +246,11 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
         code: m.last_code,
       })),
     );
-    const downRows = observed.filter((o) => o.status === "down");
-    const allDown = downRows.length > 0 && observed.every((o) => o.status === "down");
     if (up) {
       pcRow = up.row;
       pcObservation = "up";
-    } else if (linkDown.length > 0 || allDown) {
-      pcRow = downRows[0]?.row ?? observed.find((o) => linkDown.includes(o.row.target))?.row;
+    } else if (linkDown.length > 0) {
+      pcRow = observed.find((o) => linkDown.includes(o.row.target))?.row;
       pcObservation = "down";
     } else {
       const stale = observed.find((o) => o.status === "stale");

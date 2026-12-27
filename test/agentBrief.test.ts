@@ -77,6 +77,15 @@ describe("agent brief", () => {
     assert.ok("drift" in brief.rules && "aligned" in brief.rules);
   });
 
+  it("a job that wrote RESULT: FAIL never counts as ok, whatever status it sent", async () => {
+    const e = makeEnv();
+    await recordCheckin(e, validateCheckin({ agent: "b2-gate", kind: "timer", interval_min: 1440, note: "RESULT: FAIL (2 failing, 2 accepted)" }), NOW - 60_000);
+    await recordCheckin(e, validateCheckin({ agent: "sync-job", kind: "timer", interval_min: 1440, note: "weekly sync ok, 0 failing" }), NOW - 60_000);
+    const summary = await buildHubSummary(e, NOW);
+    assert.deepEqual(summary.tiles.agents.items.filter((a) => a.kind === "timer").map((a) => [a.agent, a.observed]), [["b2-gate", "fail"], ["sync-job", "ok"]]);
+    assert.ok(summary.needs_you.items.some((i) => i.id === "agent-b2-gate" && i.sev === "bad"));
+  });
+
   it("never includes Paperclip issue titles", async () => {
     const e = makeEnv();
     const summary = await buildHubSummary(e, NOW);

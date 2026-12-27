@@ -202,5 +202,35 @@ describe("hub-ops disjoint audit regressions", () => {
       { target: "clinical-rag", last_ok: 0, consecutive_failures: 3, last_code: 502, last_checked_at: stale },
     ]), { nowMs: now });
     assert.equal(staleRows.pc.status, "stale");
+
+    // Service-level HTTP 500s are not PC link failures: preserve hermes-local heartbeat and silent-agent warning.
+    const serviceErrors = await collectHealth({
+      OAUTH_KV: memoryKV().kv,
+      PAPERCLIP_COMPANY_ID: "c1",
+      PAPERCLIP_API_KEY: "k1",
+      PAPERCLIP_PUBLIC_URL: "https://paperclip.test",
+      PAPERCLIP_SERVICE: {
+        fetch: async () => Response.json([
+          { id: "1", name: "hermes-local", status: "idle", lastHeartbeatAt: new Date(now - 2 * 60_000).toISOString() },
+          { id: "2", name: "openclaw-local", status: "idle", lastHeartbeatAt: new Date(now - 10 * 3_600_000).toISOString() },
+        ]),
+      },
+      HUB_STATE: {
+        idFromName: () => "primary",
+        get: () => ({
+          getSummary: async () => ({
+            monitors: [
+              { target: "mail-mcp", last_ok: 0, consecutive_failures: 3, last_code: 500, last_checked_at: fresh },
+              { target: "clinical-rag", last_ok: 0, consecutive_failures: 3, last_code: 500, last_checked_at: fresh },
+            ],
+            inboxQueued: 0,
+          }),
+          countStalledInbox: async () => 0,
+        }),
+      },
+    } as unknown as Env, { nowMs: now });
+    assert.equal(serviceErrors.pc.status, "ok");
+    assert.equal(serviceErrors.agents.silent.includes("openclaw-local"), true);
+    assert.equal(serviceErrors.agents.asleep.includes("openclaw-local"), false);
   });
 });

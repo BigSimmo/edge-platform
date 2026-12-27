@@ -6,8 +6,9 @@ export { classifyMonitor, observedMonitorStatus, type MonitorHealthStatus } from
 
 /**
  * estate_health_summary: strictly read-only Edge Hub health snapshot built only from stored state
- * (monitor_state, inbox_items, alert_events). It never probes endpoints, never runs a monitor cycle,
- * and never writes (unlike edge_status, which also calls Paperclip/R2, and edge_monitor_check, which probes and records).
+ * (monitor_state, inbox_items, alert_events) and optional queue metrics bindings. It never probes endpoints,
+ * never runs a monitor cycle, and never writes (unlike edge_status, which also calls Paperclip/R2, and
+ * edge_monitor_check, which probes and records).
  */
 
 export interface EstateHealthSummary {
@@ -57,7 +58,9 @@ export interface EstateHealthSummary {
   queues: {
     intake: string;
     deadLetter: string;
-    depthAvailable: false;
+    depthAvailable: boolean;
+    intakeBacklog: number | null;
+    deadLetterBacklog: number | null;
     note: string;
   };
   problems: string[];
@@ -198,6 +201,26 @@ export async function buildEstateHealthSummary(env: Env, options: { nowMs?: numb
   else if (monitors.active === 0 && (inbox.total ?? 0) === 0) status = "empty";
   else status = "ok";
 
+  const readQueueBacklog = async (readMetrics: () => Promise<QueueMetrics> | undefined): Promise<number | null> => {
+    try {
+      const count = (await readMetrics())?.backlogCount;
+      return typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : null;
+    } catch {
+      return null;
+    }
+  };
+  const [intakeBacklog, deadLetterBacklog] = await Promise.all([
+    readQueueBacklog(() => env.INTAKE_QUEUE?.metrics?.()),
+    readQueueBacklog(() => env.RECOVERY_QUEUE?.metrics?.()),
+  ]);
+  const depthAvailable = intakeBacklog !== null || deadLetterBacklog !== null;
+  const queueNote =
+    intakeBacklog !== null && deadLetterBacklog !== null
+      ? "Queue backlog counts read from Worker queue metrics bindings."
+      : depthAvailable
+        ? "Partial queue metrics from Worker bindings; null backlog is unavailable via the binding and should be checked in the Cloudflare API or dashboard."
+        : "Queue metrics unavailable from Worker bindings; check queue depth/dead-letter backlog with the Cloudflare API or dashboard.";
+
   return {
     ok: status === "ok" || status === "empty",
     status,
@@ -208,8 +231,10 @@ export async function buildEstateHealthSummary(env: Env, options: { nowMs?: numb
     queues: {
       intake: "josh-edge-intake",
       deadLetter: "josh-edge-intake-failed",
-      depthAvailable: false,
-      note: "Cloudflare Queues do not expose depth to a Worker binding; check queue depth/dead-letter backlog with the Cloudflare API or dashboard.",
+      depthAvailable,
+      intakeBacklog,
+      deadLetterBacklog,
+      note: queueNote,
     },
     problems,
   };

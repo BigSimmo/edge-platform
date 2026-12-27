@@ -1,40 +1,19 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { checkStoreSendPatientData } from "./security";
 import {
   recordSwitchboardHeartbeat, switchboardBackupKey, switchboardBackupVerified, switchboardBackupVerifiedKey,
 } from "./switchboardMonitor";
+import { storeSwitchboardAgents } from "./switchboardAgents";
 import { SWITCHBOARD_AGENTS } from "./switchboardStops";
 import type { Env } from "./types";
 
 const base = "https://switchboard.internal";
 const dayMs = 86_400_000;
 const maxBytes = 1024 * 1024;
-const maxAgentsBytes = 64 * 1024;
+const maxReportBytes = 8 * 1024;
 const maxReceipts = 4096;
-const maxFutureSkewMs = 60_000;
-export const SWITCHBOARD_AGENTS_KEY = "switchboard/monitor/agents.json";
 const roles = new Set<string>(SWITCHBOARD_AGENTS);
 const statuses = new Set(["answered", "unresolved", "cancelled"]);
-const agentLastResults = new Set(["answered", "unresolved"]);
-const agentReasonRe = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/;
 const receiptId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-
-export interface SwitchboardAgentStatus {
-  id: string;
-  canAsk: boolean;
-  askedAtMs: number | null;
-  answeredAtMs: number | null;
-  triedAtMs: number | null;
-  lastResult: "answered" | "unresolved" | null;
-  reason: string | null;
-}
-
-export interface SwitchboardAgentsSnapshot {
-  version: 1;
-  asOfMs: number;
-  lineUp: boolean;
-  agents: SwitchboardAgentStatus[];
-}
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -42,10 +21,6 @@ function record(value: unknown): value is Record<string, unknown> {
 
 function epoch(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-function nullableEpoch(value: unknown, maxMs: number): value is number | null {
-  return value === null || (epoch(value) && value <= maxMs);
 }
 
 async function readBounded(body: ReadableStream<Uint8Array> | null, limit: number): Promise<string> {
@@ -98,66 +73,6 @@ function snapshot(text: string, nowMs: number): { asOfMs: number; count: number 
   return text === JSON.stringify({ version: 1, asOfMs, cutoffMs, count, receipts }) ? { asOfMs, count } : null;
 }
 
-/** Validate and canonically verify a Switchboard POST /agents snapshot (matches mcp-servers agent-status.mjs). */
-export function parseSwitchboardAgents(text: string, nowMs: number): SwitchboardAgentsSnapshot | null {
-  const value: unknown = JSON.parse(text);
-  if (!record(value) || value.version !== 1 || !epoch(value.asOfMs) || value.asOfMs > nowMs + maxFutureSkewMs ||
-      typeof value.lineUp !== "boolean" || !Array.isArray(value.agents) || value.agents.length > roles.size) {
-    return null;
-  }
-  const asOfMs = value.asOfMs;
-  const lineUp = value.lineUp;
-  const agents: SwitchboardAgentStatus[] = [];
-  let previous = "";
-  for (const item of value.agents as unknown[]) {
-    if (!record(item)) return null;
-    const { id, canAsk, askedAtMs, answeredAtMs, triedAtMs, lastResult, reason } = item;
-    if (typeof id !== "string" || !roles.has(id) || id <= previous ||
-        typeof canAsk !== "boolean" ||
-        !nullableEpoch(askedAtMs, asOfMs) ||
-        !nullableEpoch(answeredAtMs, asOfMs) ||
-        !nullableEpoch(triedAtMs, asOfMs) ||
-        (lastResult !== null && (typeof lastResult !== "string" || !agentLastResults.has(lastResult))) ||
-        (reason !== null && (
-          lastResult !== "unresolved" ||
-          typeof reason !== "string" ||
-          !agentReasonRe.test(reason) ||
-          checkStoreSendPatientData(reason).blocked
-        ))) {
-      return null;
-    }
-    previous = id;
-    agents.push({
-      id,
-      canAsk,
-      askedAtMs,
-      answeredAtMs,
-      triedAtMs,
-      lastResult: lastResult as "answered" | "unresolved" | null,
-      reason: reason as string | null,
-    });
-  }
-  const canonical: SwitchboardAgentsSnapshot = { version: 1, asOfMs, lineUp, agents };
-  // Exact byte reconstruction rejects duplicate keys and unexpected fields.
-  return text === JSON.stringify(canonical) ? canonical : null;
-}
-
-/** Read the last validated Switchboard agents snapshot from R2, or null if absent/unreadable. */
-export async function readSwitchboardAgents(bucket: Pick<R2Bucket, "get">, nowMs = Date.now()): Promise<SwitchboardAgentsSnapshot | null> {
-  const object = await bucket.get(SWITCHBOARD_AGENTS_KEY);
-  if (!object) return null;
-  if (object.size > maxAgentsBytes) {
-    void object.body.cancel().catch(() => {});
-    return null;
-  }
-  try {
-    const text = await readBounded(object.body, maxAgentsBytes);
-    return parseSwitchboardAgents(text, nowMs);
-  } catch {
-    return null;
-  }
-}
-
 // Null: nothing stored. False: stored content differs from the accepted snapshot.
 async function restoredMatches(bucket: R2Bucket, key: string, input: string): Promise<boolean | null> {
   const restored = await bucket.get(key);
@@ -196,31 +111,13 @@ export class SwitchboardObserver extends WorkerEntrypoint<Env> {
     }
 
     if (request.url === base + "/agents") {
-      let input: string;
-      let accepted: SwitchboardAgentsSnapshot | null;
-      try {
-        input = await readBounded(request.body, maxAgentsBytes);
-        accepted = parseSwitchboardAgents(input, nowMs);
-      } catch {
-        return new Response(null, { status: 400 });
-      }
-      if (!accepted) return new Response(null, { status: 400 });
+      let report: string;
+      try { report = await readBounded(request.body, maxReportBytes); }
+      catch { return new Response(null, { status: 400 }); }
       const bucket = this.env.BACKUPS_R2;
       if (!bucket) return new Response(null, { status: 503 });
       try {
-        const existing = await bucket.get(SWITCHBOARD_AGENTS_KEY);
-        if (existing) {
-          let existingAsOf = -1;
-          try {
-            const parsed = parseSwitchboardAgents(await readBounded(existing.body, maxAgentsBytes), nowMs);
-            if (parsed) existingAsOf = parsed.asOfMs;
-          } catch {
-            // Corrupt prior snapshot may be replaced by the validated incoming report.
-          }
-          if (existingAsOf > accepted.asOfMs) return new Response(null, { status: 204 });
-        }
-        await bucket.put(SWITCHBOARD_AGENTS_KEY, input);
-        return new Response(null, { status: 204 });
+        return new Response(null, { status: await storeSwitchboardAgents(bucket, report, nowMs) ? 204 : 400 });
       } catch {
         return new Response(null, { status: 503 });
       }

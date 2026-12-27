@@ -66,6 +66,8 @@ export default defineConfig({
       RAG_WRITTEN_ANSWERS: bindings.text("off"),
       PAPERCLIP_SERVICE: bindings.worker({ worker: "paperclip-hub" }),
       TAIL_MONITOR: bindings.worker({ worker: "josh-tail-monitor" }),
+      // Read-only calendars, tasks and mail headings for the owner's hub page. No key: only a bound Worker can call it.
+      GATEWAY_READS: bindings.worker({ worker: "josh-mcp-gateway", exportName: "HubReads" }),
       EDGE_HUB_TOKEN: bindings.secret(),
       // Optional second accepted bearer during token rotation (PR #40). Unset = current behaviour.
       EDGE_HUB_TOKEN_NEXT: bindings.secret(),

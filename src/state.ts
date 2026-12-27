@@ -227,6 +227,7 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
           last_error TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_alert_events_status ON alert_events (status, seq);
+        CREATE INDEX IF NOT EXISTS idx_alert_events_source_seq ON alert_events (source_key, seq);
 
         CREATE TABLE IF NOT EXISTS legacy_cutover (
           id INTEGER PRIMARY KEY CHECK (id = 1),

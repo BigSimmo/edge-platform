@@ -96,3 +96,20 @@ CREATE TABLE IF NOT EXISTS rule_source (
   snap TEXT
 );
 
+CREATE TABLE IF NOT EXISTS hub_action_dedupe (
+  dedupe_key TEXT PRIMARY KEY,
+  task_ref TEXT,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS hub_action_rate (
+  bucket INTEGER PRIMARY KEY,
+  count INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS incident_locks (
+  key TEXT PRIMARY KEY,
+  token TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);

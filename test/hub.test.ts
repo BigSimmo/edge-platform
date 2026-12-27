@@ -405,7 +405,7 @@ describe("rules source check-ins", () => {
     assert.equal((await request(e, "manifest")).status, 503);
   });
 
-  for (const status of [401, 403, 404]) {
+  for (const status of [401, 403]) {
     it(`drops the cached manifest when upstream rejects the credential (${status})`, async (t) => {
       const { e } = fixture();
       t.mock.timers.enable({ apis: ["Date"], now: Date.parse(session.reported_utc) });

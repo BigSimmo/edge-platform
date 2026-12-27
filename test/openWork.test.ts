@@ -15,6 +15,17 @@ const cache = (rows = [], extra = {}) => ({
   built_at: now, count: rows.length, withheld: 0, issues: rows.map(compactIssue), open_work_withheld: [], ...extra,
 });
 
+it("withholds owner titles from both shared projections", async () => {
+  const snapshot = cache([raw(8, { assigneeUserId: "owner", assigneeAgentName: null, title: "Owner-only fixture" })]);
+  const env = { OAUTH_KV: { get: async (key) => key === PAPERCLIP_CACHE_KEY ? JSON.stringify(snapshot) : null } };
+  const shared = await buildHubSummary(env, now);
+  assert.equal(shared.owner_tasks.known, false);
+  assert.doesNotMatch(JSON.stringify(shared), /Owner-only fixture/);
+  const personal = await buildHubSummary(env, now, true);
+  assert.equal(personal.owner_tasks.items[0]?.title, "Owner-only fixture");
+  assert.match(JSON.stringify(personal.open_work), /Owner-only fixture/);
+});
+
 it("groups open parent-level work by agent and sorts each group oldest first", async () => {
   const snapshot = cache([
     raw(4), raw(1), raw(2, { assigneeAgentName: "Hermes", parentId: "parent", title: "BUILD sample" }),

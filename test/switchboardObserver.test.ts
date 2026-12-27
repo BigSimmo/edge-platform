@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { SWITCHBOARD_AGENTS_KEY, SwitchboardObserver, readSwitchboardAgents } from "../src/switchboardObserver.ts";
+import { SwitchboardObserver } from "../src/switchboardObserver.ts";
 import type { Env } from "../src/types.ts";
 
 const base = "https://switchboard.internal";
@@ -45,8 +45,8 @@ function fixture() {
         if (name === heartbeatKey && faults.heartbeat) throw new Error("Heartbeat write failed");
         const onlyIf = options?.onlyIf as { etagMatches?: string; etagDoesNotMatch?: string } | undefined;
         if (onlyIf === undefined) {
-          // Only a snapshot (under its own hash) or the latest agents list may be written unconditionally.
-          if (name !== SWITCHBOARD_AGENTS_KEY) assert.equal(name, keyOf(body));
+          // Only a snapshot may be rewritten unconditionally, under its own hash and with those bytes.
+          assert.equal(name, keyOf(body));
         } else if (name === heartbeatKey && objects.has(name)) {
           // Only the mutable heartbeat may be replaced, and only against its current ETag.
           if (onlyIf.etagMatches !== String(etag)) return null;
@@ -274,44 +274,17 @@ test("backup accepts a receipt between any two board agents", async t => {
   assert.equal((await send("/backup", exported([{ ...other, from: "stranger" }]))).status >= 400, true);
 });
 
-test("POST /agents validates canonical shape, accepts paperclip, ignores older reports, and reads back", async t => {
-  const now = asOfMs + 60_000;
-  t.mock.method(Date, "now", () => now);
-  const { env, send, objects } = fixture();
-  const makeAgents = (ts: number, extra: Record<string, unknown> = {}) => JSON.stringify({
-    version: 1,
-    asOfMs: ts,
-    lineUp: true,
-    agents: [
-      { id: "codex", canAsk: true, askedAtMs: ts - 10, answeredAtMs: ts - 5, triedAtMs: ts - 5, lastResult: "answered", reason: null },
-      { id: "paperclip", canAsk: true, askedAtMs: null, answeredAtMs: null, triedAtMs: ts - 1, lastResult: "unresolved", reason: "host full" },
-    ],
-    ...extra,
-  });
-
-  const ok = await send("/agents", makeAgents(now));
-  assert.equal(ok.status, 204);
-  assert.ok(objects.has(SWITCHBOARD_AGENTS_KEY));
-  const stored = await readSwitchboardAgents(env.BACKUPS_R2, now);
-  assert.equal(stored?.agents.length, 2);
-  assert.equal(stored?.agents[1].id, "paperclip");
-  assert.equal(stored?.agents[1].reason, "host full");
-
-  // Older report does not overwrite newer stored state.
-  const older = await send("/agents", makeAgents(now - 5000));
-  assert.equal(older.status, 204);
-  assert.equal((await readSwitchboardAgents(env.BACKUPS_R2, now))?.asOfMs, now);
-
-  // Invalid payloads are rejected with 400.
-  const badPayloads = [
-    "{",
-    makeAgents(now, { extra: true }),
-    makeAgents(now + 120_000),
-    JSON.stringify({ version: 1, asOfMs: now, lineUp: true, agents: [{ id: "stranger", canAsk: true, askedAtMs: null, answeredAtMs: null, triedAtMs: null, lastResult: null, reason: null }] }),
-    JSON.stringify({ version: 1, asOfMs: now, lineUp: true, agents: [{ id: "codex", canAsk: true, askedAtMs: null, answeredAtMs: null, triedAtMs: null, lastResult: "answered", reason: "host full" }] }),
-    JSON.stringify({ version: 1, asOfMs: now, lineUp: true, agents: [{ id: "codex", canAsk: true, askedAtMs: null, answeredAtMs: null, triedAtMs: null, lastResult: "unresolved", reason: "Jane Citizen UMRN 1234567" }] }),
-  ];
-  for (const body of badPayloads) {
-    assert.equal((await send("/agents", body)).status, 400, body.slice(0, 80));
-  }
+test("backup accepts and stores a receipt addressed to and answered by paperclip", async t => {
+  t.mock.method(Date, "now", () => asOfMs + 10);
+  const { send, objects, marks } = fixture();
+  const paperclipRow = { ...row, from: "codex", to: "paperclip", by: "paperclip" };
+  const body = exported([paperclipRow]);
+  const key = keyOf(body);
+  const result = await send("/backup", body);
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { ok: true, count: 1, asOfMs });
+  assert.equal(objects.get(key), body);
+  assert.equal(marks.get(verified), key);
+  assert.equal((await send("/backup", exported([{ ...paperclipRow, from: "paperclip" }]))).status, 400);
+  assert.equal((await send("/backup", exported([{ ...paperclipRow, by: "stranger" }]))).status, 400);
 });
