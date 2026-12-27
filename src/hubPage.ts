@@ -29,6 +29,21 @@ const hm=value=>fmt(value,perthTime)+' AWST';
 const dmY=value=>fmt(value,perthDate);
 const perthStamp=value=>dmY(value)+' '+hm(value);
 const missedHeartbeat=(expires,now)=>!Number.isFinite(expires)||now>expires;
+const dayFocus=(d,now,offline)=>{
+  const cache=Date.parse(d?.tiles?.paperclip?.as_of);
+  const current=!offline&&Number.isFinite(cache)&&now>=cache&&!missedHeartbeat(d?.decisions?.expires_at,now)
+    && !d.tiles.paperclip.error && d.needs_you?.waiting?.known && d.prompts?.known && Array.isArray(d.decisions?.items);
+  if(!current)return {kind:'unavailable'};
+  const item=d.decisions?.items?.[0];
+  return item?{kind:'decision',item}:{kind:'personal'};
+};
+const todoistQuickAddUri=(ua,touchPoints)=>/Android|iPhone|iPad|iPod/.test(ua)||(/Macintosh/.test(ua)&&touchPoints>1)
+  ?'todoist://addtask':'todoist://openquickadd';
+const nightlyBackupState=(receipt,now)=>{
+  if(!receipt||missedHeartbeat(receipt.check_expires_at,now))return 'unknown';
+  if(receipt.state==='observed'&&now-Date.parse(receipt.last_uploaded_at)>receipt.expected_max_age_hours*36e5)return 'awaiting';
+  return receipt.state;
+};
 const SEV={bad:0,warn:1,stale:2,need:2,info:3,off:4,ok:5};
 const sevRank=s=>s in SEV?SEV[s]:2;
 const TILES=['agents','connections','rules','monitors','inbox','estop','backups','paperclip'];
@@ -606,6 +621,43 @@ const realDrillRow=()=>{const rd=D.real_restore_drill||{},kinds=Array.isArray(rd
 const r=row('real-restore-drill','Real restore drill',rd.known?'drill '+perthStamp(rd.checked_at)+' · '+Math.floor(rd.age_days)+' d ago':'Never run',G('real-restore-drill'));
 r.setAttribute('title',rd.known?kinds.map(k=>k.kind+': '+(k.skipped?'skipped':k.ok?'ok':'FAILED')+(k.reason?' ('+k.reason+')':'')).join('\n')||'No kinds reported':'Never run');return r};
 const backupsCard=()=>card('Backups',R.backups.age,listOf([backupsOpenRow(),realDrillRow()].concat(backupRows()),'No backup record found.'));
+const nightlyBackupCard=()=>{
+  const receipt=D.nightly_backup, state=nightlyBackupState(receipt,heartbeatNow());
+  const labels={
+    observed:['ok','Upload seen'],
+    awaiting:['warn','Awaiting next check'],
+    missed:['bad','Missed upload'],
+    suspect:['bad','Upload needs checking'],
+    unknown:['warn','Unknown']
+  };
+  const [level,label]=labels[state]||labels.unknown;
+  const evidence=[
+    receipt?.checked_at?(missedHeartbeat(receipt.check_expires_at,heartbeatNow())?'Monitor overdue. Last checked ':'Monitor checked ')+perthStamp(receipt.checked_at):'No monitor check recorded',
+    receipt?.last_uploaded_at?'Newest R2 upload seen '+perthStamp(receipt.last_uploaded_at):'No upload timestamp recorded'
+  ];
+  return h('section',{c:'card'},h('div',{c:'hd'},h('h2',{t:'Scheduled backups'})),
+    h('div',{c:'row'},h('span',{c:'rm'},h('b',{t:'Paperclip nightly backup'}),...evidence.map(t=>h('small',{t}))),h('span',{c:'rt'},stDot(level,label))),
+    h('p',{c:'sm',t:'The daily monitor checks R2 for late or unusually small uploads.'+(receipt?' Upload limit: '+receipt.expected_max_age_hours+' hours.':'')}),
+    h('div',{c:'row'},h('span',{c:'rm'},h('b',{t:'Hermes backup transfer'}),h('small',{t:'The completion receipt is only available on the PC.'})),h('span',{c:'rt'},stDot('off','Unknown'))));
+};
+function captureCard(){
+  return h('section',{c:'card'},h('div',{c:'hd'},h('h2',{t:'Quick capture'})),
+    h('p',{c:'sm',t:'Add a personal task or promise. Choose your inbox and save in Todoist.'}),
+    h('div',{c:'list'},
+      h('a',{c:'row',href:todoistQuickAddUri(navigator.userAgent,navigator.maxTouchPoints),rel:'noreferrer'},h('b',{t:'Quick Add in Todoist app'}),ico('ext')),
+      h('a',{c:'row',href:L.todo[1],target:'_blank',rel:'noopener noreferrer'},h('b',{t:'Open Todoist web'}),ico('ext'))));
+}
+function focusCard(){
+  const focus=dayFocus(D,heartbeatNow(),ERR);
+  const item=focus.item;
+  if(focus.kind==='decision')return card('One thing now',0,
+    goRow('decide',item.title,'Paperclip checked '+perthStamp(D.tiles.paperclip.as_of),ico('check')));
+  if(focus.kind==='unavailable')return card('One thing now',0,
+    h('a',{c:'row',href:L.pc[1],target:'_blank',rel:'noopener noreferrer'},
+      h('span',{c:'rm'},h('b',{t:'Check decisions in Paperclip'}),h('small',{t:'The Hub does not have a current decisions list.'})),ico('ext')));
+  return card('One thing now',0,h('a',{c:'row',href:'https://todoist.com/app/today',target:'_blank',rel:'noopener noreferrer'},
+    h('span',{c:'rm'},h('b',{t:'Choose one task in Todoist'}),h('small',{t:'The Hub has no open decision for you.'})),ico('ext')));
+}
 const registryRow=()=>{const r=D.registry_status;if(!r||!r.known)return null;const c=r.counts||{},st=r.state==='red'?'bad':r.state==='warn'?'warn':'ok';
 return h('button',{c:'row',type:'button','data-d':'registry-status'},h('span',{c:'rm'},h('b',{t:'Registry view'}),h('small',{t:(c.expired||0)+' expired · '+(c.expiring14||0)+' within 14 d · '+(c.expiring30||0)+' within 30 d'+(r.note?' · '+r.note:'')})),h('span',{c:'rt'},h('span',{c:'sg '+st},h('i',{'aria-hidden':'true'}),r.state==='red'?'Expired items':r.state==='warn'?(r.note||'Renew soon'):'OK')),ico('chev'))};
 const expiryCard=()=>{const x=D.expiry,rr=registryRow();if(!x||!x.connected||!((x.items||[]).length||rr))return ncCard('keys','Expiry radar');
@@ -620,8 +672,8 @@ const pcs=D.tiles.paperclip,pcRows=Object.keys(pcs.by_status||{}).map(k=>row('pc
 /* Today cards live in two independent column stacks so a long card never leaves blank rows beside it. Inline order keeps the one-column phone order identical to the old flat grid. */
 const todayCols=items=>pinCols(items);
 const agentsCard=card('Agents',minAge(agentIds()),[listOf(agentRowsCompact(),S.lane==='all'?'No agent heartbeats reported.':'No agents in this lane.'),goRow('agents','All agents','Last seen, lane, version, parked',ico('bot'))]);
-return shortenLists([h('nav',{c:'qa','aria-label':'Quick actions'},h('a',{c:'qb',href:L.pc[1],target:'_blank',rel:'noopener noreferrer'},ico('check'),h('span',{},h('b',{t:'Open Paperclip'}),h('small',{t:'Tasks and approvals'}))),h('a',{c:'qb warn',href:L.edge[1],target:'_blank',rel:'noopener noreferrer'},ico('shield'),h('span',{},h('b',{t:'ESTOP backup switch'}),h('small',{t:'Stop agents if the hub is down'}))),stopAll()),todayCols([['m',needsCard()],['s',card('System health',minAge(agentIds().concat(connIds())),hc)],
-['m',planCard(true)],['m',agentsCard],['s',catalogueCard()],
+return shortenLists([h('nav',{c:'qa','aria-label':'Quick actions'},h('a',{c:'qb',href:L.pc[1],target:'_blank',rel:'noopener noreferrer'},ico('check'),h('span',{},h('b',{t:'Open Paperclip'}),h('small',{t:'Tasks and approvals'}))),h('a',{c:'qb warn',href:L.edge[1],target:'_blank',rel:'noopener noreferrer'},ico('shield'),h('span',{},h('b',{t:'ESTOP backup switch'}),h('small',{t:'Stop agents if the hub is down'}))),stopAll()),todayCols([['m',focusCard()],['s',nightlyBackupCard()],['m',captureCard()],['m',needsCard()],['s',card('System health',minAge(agentIds().concat(connIds())),hc)],
+['m',card('Agent help',0,goRow('caps','Ask an agent','Check which agents are available and what they can help with',ico('bot')))],['m',planCard(true)],['m',agentsCard],['s',catalogueCard()],
 ['s',backupsCard()],['s',expiryCard()],['m',changesCard()],['m',deployGapCard()],['s',card('Paperclip tasks',R.paperclip.age,listOf([row('paperclip','Agent tasks',(pcs.total==null?'unknown':pcs.total)+' total',G('paperclip'))].concat(pcRows)),R.paperclip.label?'paperclip-rejected':undefined)],
 ['s',card('Edge inbox',R.inbox.age,listOf([row('inbox','Queued items',R.inbox.facts[0][1]+' queued',G('inbox'))]))],['m',promptsCard()],['m',ncCard('board')],['s',linksCard()],
 ['m',openWorkCard()],
@@ -695,7 +747,7 @@ return card('Tokens and cost per agent · 7 days',moneyAge(m,a),[listOf(arr(a.ro
 function money(){if(!D)return loading();return[pinCols([['s',spendCard()],['m',agentCostCard()],['m',expiryCard()]])]}
 function backups(){if(!D)return loading();const E=R.estop,priv=['priv-phi','priv-secrets','priv-live','priv-wa'];
 return[pinCols([['s',card('ESTOP',E.age,h('button',{c:'row','data-d':'estop',type:'button',style:'display:block;border:0'},h('div',{style:'display:flex;gap:12px;align-items:center'},ico('power'),h('div',{},h('b',{t:E.facts[0][1],style:'font-size:17px'}),h('div',{c:'sm',t:E.facts[1][1]==='none'?'No reason recorded':E.facts[1][1]}))),h('div',{style:'margin-top:8px'},G('estop'))))],
-['m',backupsCard()],['m',expiryCard()],
+['m',nightlyBackupCard()],['m',backupsCard()],['m',expiryCard()],
 ['s',card('Privacy rules',0,listOf(priv.map(p=>row(p,R[p].title,R[p].facts[0][1],G(p)))))]])]}
 const openRegistryGroups=new Set();
 function estateInventory(kinds=Object.keys(D.registry||{})){
@@ -758,11 +810,13 @@ const minAgeIso=iso=>iso?ageOf(iso,serverTime):9999;
 /* ===== F67/F72: capability map and acting buttons (separate functions; they only create a Paperclip task) ===== */
 const ACTED={};
 function actsOn(id){return !!(D&&D.actions_enabled&&((D.needs_you&&arr(D.needs_you.items)).some(x=>x&&x.id===id)||(String(id).startsWith('cap-')&&arr(D.capabilities&&D.capabilities.items).some(c=>'cap-'+c.id===id))))}
-async function actPost(id,verb,msg,btns){btns.forEach(b=>{b.disabled=true});msg.textContent='Creating a task…';
+async function actPost(id,verb,msg,btns){const key=id+'|'+verb;if(ACTED[key])return;
+ACTED[key]='pending';btns.forEach(b=>{b.disabled=true});msg.textContent='Creating a task…';
 try{const r=await fetch('/hub-api/action',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-hub-action':'1'},body:JSON.stringify({item_id:id,verb})}),j=await r.json().catch(()=>({}));
-if(r.ok&&j.ok){ACTED[id+'|'+verb]=1;msg.textContent=j.duplicate?'A task for this was already created in the last hour.':'Task created'+(j.task?' ('+j.task+')':'')+'.'}
-else{msg.textContent=j.error==='actions_disabled'?'Buttons are switched off.':j.error==='rate_limited'?'Too many tasks this hour. Try later.':j.error==='estop_active'?'ESTOP is on: no task created.':'Could not create the task ('+(j.error||('HTTP '+r.status))+').';btns.forEach(b=>{b.disabled=false})}}
-catch(e){msg.textContent='Could not reach the hub. No task created.';btns.forEach(b=>{b.disabled=false})}}
+if(r.ok&&j.ok&&j.task){ACTED[key]='confirmed';msg.textContent=j.duplicate?'A task for this was already created in the last hour.':'Task created ('+j.task+').'}
+else if(j.may_have_been_created||!j.error){ACTED[key]='uncertain';msg.textContent='Task creation is unconfirmed. Check Paperclip before retrying.'}
+else{delete ACTED[key];msg.textContent=j.error==='actions_disabled'?'Buttons are switched off.':j.error==='rate_limited'?'Too many tasks this hour. Try later.':j.error==='estop_active'?'ESTOP is on: no task created.':'Could not create the task ('+j.error+').';btns.forEach((b,k)=>{b.disabled=!!ACTED[id+'|'+(k?'investigate':'retry')]})}}
+catch{ACTED[key]='uncertain';msg.textContent='Task creation is unconfirmed. Check Paperclip before retrying.'}}
 function actBar(id){if(!actsOn(id))return null;const msg=h('small',{c:'act-msg','aria-live':'polite'}),btns=[['retry','Ask an agent to retry'],['investigate','Ask an agent to investigate']].map(v=>h('button',{c:'act-btn',type:'button',disabled:ACTED[id+'|'+v[0]]?true:null,t:v[1]})),bar=h('div',{c:'act-bar'},...btns,msg);
 btns.forEach((b,k)=>b.addEventListener('click',e=>{e.stopPropagation();actPost(id,k?'investigate':'retry',msg,btns)}));return bar}
 function withActs(node,id){const bar=actBar(id);return bar?h('div',{c:'act-wrap'},node,bar):node}
@@ -888,7 +942,12 @@ h('button',{c:'ib',type:'button','data-emerg':'1','aria-label':'Offline emergenc
 h('button',{c:'ib',type:'button','data-theme-t':'1','aria-label':'Switch to '+(dk?'light':'dark')+' theme'},ico(dk?'sun':'moon')));
 $('#tabs').replaceChildren(...[['today','Today','cal'],['tasks','Tasks','check'],['agents','Agents','bot'],['connections','Connections','plug'],['more','More','more']].map(t=>h('a',{href:'#'+t[0],'aria-current':(cur===t[0]||(t[0]==='more'&&!['today','tasks','agents','connections'].includes(cur)))?'page':null},ico(t[2]),t[1])))}
 const laneBar=()=>h('div',{c:'chips',role:'group','aria-label':'Lane'},['all','Personal','Work','Projects','System'].map(l=>h('button',{c:'chip',type:'button','data-lane':l,'aria-pressed':String(S.lane===l),t:l==='all'?'All lanes':l})));
-function sumInfo(){const n=D?summaryProblemCount(needsList().length,D.switchboard_watchdog):0,tot=D?agentIds().length+connIds().length:0,lm=Math.floor((Date.now()-Tref)/6e4);return{text:summarySentence({loaded:!!D,error:ERR,problems:n,total:tot,lastMin:lm}),cls:!D?'':n?'bad':ERR||!tot?'warn':'ok'}}
+function sumInfo(){
+const scheduled=D?.nightly_backup&&nightlyBackupState(D.nightly_backup,heartbeatNow());
+const backupWarning=scheduled==='missed'?'Paperclip missed its nightly backup.':scheduled==='suspect'?'Paperclip backup needs checking.':scheduled==='unknown'?'Paperclip backup status is unknown.':'';
+const n=D?summaryProblemCount(needsList().length,D.switchboard_watchdog)+Number(!!backupWarning):0,tot=D?agentIds().length+connIds().length:0,lm=Math.floor((Date.now()-Tref)/6e4);
+const status=summarySentence({loaded:!!D,error:ERR,problems:n,total:tot,lastMin:lm});
+return{text:[backupWarning,status].filter(Boolean).join(' '),cls:!D?'':n?'bad':ERR||!tot?'warn':'ok'}}
 function metaBar(){const si=sumInfo(),sm=$('#sum');if(sm){sm.className='sum '+si.cls;sm.textContent=si.text}$('#meta').replaceChildren(h('span',{c:'tag',t:'Live · read-only'}),h('button',{c:'rf',type:'button','data-rf':'1','aria-label':'Refresh now','aria-busy':BUSY?'true':null},ico('refresh'),BUSY?'Refreshing…':D?'Refreshed '+hm(serverTime):'Not loaded'),h('span',{id:'nxt'}),...(ERR?[h('span',{c:'err',t:'Could not refresh ('+ERR+'). Showing the last data. Missed heartbeats are marked in red.'})]:[]))}
 const AT=['data-d','data-go','data-tf','data-lane','data-pal','data-emerg','data-theme-t'];
 function render(){const ae=document.activeElement,fk=ae&&ae.closest&&ae.closest('['+AT.join('],[')+']'),at=fk&&AT.find(a=>fk.hasAttribute(a)),sel=at&&ov.hidden?'['+at+'="'+fk.getAttribute(at)+'"]':'',y=scrollY,pv=S.view,pt=(document.querySelector('.tpin')||{}).scrollTop||0;

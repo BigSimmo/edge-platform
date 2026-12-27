@@ -32,6 +32,7 @@ import { readAgentAnswers, withAnswer } from "./agentAnswers";
 import { buildMonitorTargets } from "./monitor";
 import { readEstopState } from "./estop";
 import { listBackups } from "./backups";
+import { readPaperclipBackupObservation } from "./paperclipBackups";
 import { readPaperclipIssueCache } from "./paperclipIssueCache";
 import type { DashboardAuthResult } from "./dashboard";
 import { handleHubSearch } from "./hubSearch";
@@ -58,7 +59,7 @@ import { buildDocsRegisterView, isDocsRegisterCheckin } from "./docsRegister";
 import { readBackupsOpen, readRealDrill } from "./backupGate";
 import { readRegistryStatus } from "./registryStatus";
 import { decisionBatch, pcHealth, systemMap, withReasons } from "./hubInsights";
-import { backupKinds, buildOpenWork, collectNeedsYou, needsSnapshot, truncateNeedsYou, expiryRadar, mergeRegistryExpiry, pendingPrompts, rulesNeeds, switchboardPanel } from "./hubPanels";
+import { backupKinds, buildOpenWork, collectNeedsYou, NEEDS_YOU_MAX_AGE_MS, needsSnapshot, truncateNeedsYou, expiryRadar, mergeRegistryExpiry, pendingPrompts, rulesNeeds, switchboardPanel } from "./hubPanels";
 import { readSwitchboardWatch } from "./switchboardMonitor";
 import { parseMetrics, storeMetrics, validateMetrics, type PcMetrics } from "./pcMetrics";
 import { isRulesFingerprint, listRulesFingerprints, readCanaryReceipt, RULES_SOURCE_ID, storeRulesFingerprint, validateRulesFingerprint } from "./rulesCheckin";
@@ -364,7 +365,7 @@ async function readTracker(env: Env, checkins: readonly CheckinView[], changes: 
 /** Read-only summary for the hub page. */
 export async function buildHubSummary(env: Env, nowMs = Date.now()) {
   const nowIso = new Date(nowMs).toISOString();
-  const [stuckRes, checkins, summary, estop, backups, cache, changes, changeWindow, incidentList, backupsOpen, realDrill, registryStatus, daily, money, taskAuth, dependencyWatch, answers, credits] = await Promise.all([
+  const [stuckRes, checkins, summary, estop, backups, cache, changes, changeWindow, incidentList, backupsOpen, realDrill, registryStatus, daily, money, taskAuth, dependencyWatch, answers, credits, nightlyBackup] = await Promise.all([
     safe(() => getHubState(env).getInboxStuck(nowMs)),
     safe(() => listCheckins(env, nowMs)),
     safe(() => getHubState(env).getSummary()),
@@ -383,6 +384,7 @@ export async function buildHubSummary(env: Env, nowMs = Date.now()) {
     safe(() => dependencyWatchForHub(env)),
     readAgentAnswers(env, nowMs),
     AgentCredits.load(env),
+    readPaperclipBackupObservation(env, nowMs),
   ]);
 
   const allCheckins = (checkins.value ?? []).map((c) => withAnswer(c, answers));
@@ -499,11 +501,15 @@ export async function buildHubSummary(env: Env, nowMs = Date.now()) {
     tiles,
     docs_register,
     backups_open: backupsOpen,
+    nightly_backup: nightlyBackup,
     real_restore_drill: realDrill,
     registry_status: registryStatus,
     registry,
     needs_you: { ...needs_you, items: withReasons(needs_you.items) },
-    decisions: decisionBatch(needs_full.items),
+    decisions: {
+      ...decisionBatch(needs_full.items),
+      expires_at: cache.value ? cache.value.built_at + NEEDS_YOU_MAX_AGE_MS : null,
+    },
     pc_health: pcHealth(allCheckins, nowMs),
     system_map: systemMap(registry as unknown as Record<string, unknown>, allCheckins, monitorItems),
     open_work: buildOpenWork(cache.value, nowMs),
