@@ -38,10 +38,12 @@ const SELF_REVIEW_RE = /^SELF-REVIEW: PASS ([0-9a-fA-F]{40})(?![0-9a-fA-F])/i;
 // self-review is still required and a standing REVIEW: CHANGES still blocks. Never write one without Josh's words.
 const OWNER_OVERRIDE_RE = /^OWNER-OVERRIDE: ([0-9a-fA-F]{40})$/;
 const OWNER_APPROVAL_RE = /^OWNER-APPROVAL: ([0-9a-fA-F]{40})$/;
-const JOSH_WORDS_RE = /^JOSH-WORDS: "([^"]{3,})" \((\d{1,2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}),? ([01]\d|2[0-3]):([0-5]\d) AWST\)$/;
+const JOSH_WORDS_RE = /^JOSH-WORDS: "([^"]{3,})" \((?:(\d{1,2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}),? ([01]\d|2[0-3]):([0-5]\d) AWST|(https:\/\/claude\.ai\/[^\s()]+))\)$/;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-// When Josh spoke, from the stated Perth time (UTC+8), or NaN for a date that doesn't exist.
-const spokenAt = ([, , day, month, year, hour, minute]) => {
+// When Josh spoke, from the stated Perth time (UTC+8), or NaN for a date that doesn't exist (or a chat link without a timestamp).
+const spokenAt = (m) => {
+  if (!m[2]) return NaN;
+  const [, , day, month, year, hour, minute] = m;
   const at = Date.UTC(Number(year), MONTHS.indexOf(month), Number(day), Number(hour) - 8, Number(minute));
   return new Date(at + 8 * 3_600_000).getUTCDate() === Number(day) ? at : NaN;
 };
@@ -52,6 +54,21 @@ const GRANT_RE = new RegExp('^(?:(?:yes|ok|okay)[,.!:]? )?(?:please |i )?overrid
   + '(#?\\d+(?:(?:, and|,| and)(?: prs?| pull requests?)? #?\\d+)*)(?: and merge(?: it| them| both)?)?(?:,? (?:please|now))?[.!]?$', 'i');
 const grantsOverride = (words, number) => (GRANT_RE.exec(words.trim().replace(/\s+/g, ' '))?.[1].match(/\d+/g) || [])
   .some((n) => Number(n) === Number(number));
+// On owner-words hard-safety paths, Josh's words must explicitly grant approval or override for this PR number.
+const OWNER_APPROVAL_GRANT_RE = new RegExp(
+  '^(?:(?:yes|yep|yeah|ok|okay|sure|approved?)[,.!:]? )?'
+  + '(?:please |i )?(?:approve|approves|approved|merge|go ahead(?: with)?|proceed(?: with)?|do|ship|apply|land) '
+  + '(?:(?:the|my|this|that|hard[- ]?safety|guard|estop|patient[- ]?filter|secret[- ]?scan|approval|agent|independent|and|merge|on|for|of|with|prs?|pull requests?) )*'
+  + '(#?\\d+(?:(?:, and|,| and)(?: prs?| pull requests?)? #?\\d+)*)'
+  + '(?: and (?:merge|ship|land)(?: it| them| both)?)?(?:,? (?:please|now))?[.!]?$',
+  'i',
+);
+const grantsOwnerWords = (words, number) => {
+  if (!number) return false;
+  const clean = words.trim().replace(/\s+/g, ' ');
+  return grantsOverride(clean, number)
+    || (OWNER_APPROVAL_GRANT_RE.exec(clean)?.[1].match(/\d+/g) || []).some((n) => Number(n) === Number(number));
+};
 // Two rounds at most (Josh, 22 Dec 2026 22:36 AWST). Once two commits have had an independent verdict and the last one
 // was CHANGES, the author fixes each must-fix, proves it with a test, and posts these column-0 lines in one comment:
 //   MUST-FIX-CLOSED: <full head sha>
@@ -67,6 +84,14 @@ export const PAGE_LIMIT = 30;
 // Case-insensitive; trailing commentary on the marker line is ignored. The name is still a single token.
 const AUTHOR_AGENT_RE = /^AUTHOR-AGENT:[ \t]*([A-Za-z0-9._-]+)(?![A-Za-z0-9._-])/im;
 const REVIEWER_RE = /^REVIEWER:[ \t]*([A-Za-z0-9._-]+)(?![A-Za-z0-9._-])/im;
+// Words that read as a verdict or a retraction are never a reviewer's name (mirrors ai-rules agent_approved_merge.py).
+const NOT_REVIEWER_NAMES = new Set([
+  'approve', 'approved', 'approves', 'approving', 'approval', 'lgtm', 'sgtm', 'change', 'changes',
+  'changesrequested', 'changerequested', 'requestchanges', 'requestedchanges', 'requested', 'request', 'ok', 'okay',
+  'yes', 'no', 'accept', 'accepted', 'pass', 'passed', 'fine', 'good', 'ship', 'shipit', 'merge', 'merged', 'reject',
+  'rejected', 'block', 'blocked', 'blocking', 'hold', 'held', 'done', 'verified', 'none', 'null', 'na', 'retract',
+  'retracted', 'withdraw', 'withdrawn', 'ignore', 'ignored', 'superseded', 'void', 'revoked', 'cancelled', 'canceled',
+]);
 
 export function loadConfig(path = join(dirname(fileURLToPath(import.meta.url)), 'guard-review.config.json')) {
   return validateConfig(JSON.parse(readFileSync(path, 'utf8')));
@@ -282,18 +307,27 @@ export function ownerWordsPaths(files, config) {
 // Josh's words on an owner-words path must carry a real date, no later than the comment or review that quotes them, and
 // must not read as a refusal or a question ("no", "do not merge", "wait?"). The words are still copied in, not proven.
 // Curly and look-alike apostrophes are read as a plain one first, so "don’t merge" is a refusal, as is any "n't".
-const REFUSAL_RE = /\?|n't\b|\b(?:no|not|nope|dont|wont|cant|cannot|never|stop|wait|hold|holding|held|reject|rejected|refuse|refused|decline|declined|deny|denied|cancel|cancelled|canceled|revoke|revoked)\b/i;
+const REFUSAL_RE = /\?|n't\b|\b(?:no|not|nope|dont|wont|cant|cannot|never|stop|wait|hold|holding|held|reject|rejected|refuse|refused|decline|declined|deny|denied|cancel|cancelled|canceled|revoke|revoked|if|unless|except|only|maybe|later|pending|after|when|once|assuming|provided|before|until|but|unsure)\b/i;
 const plainQuotes = (text) => String(text).replace(/[\u2018\u2019\u201b\u02bc\u2032\uff07`\u00b4]/g, "'");
-const ownerWordsLine = (ls, postedAt) => ls.some((l) => {
+const ownerWordsLine = (ls, postedAt, cutoff = '', number = 0) => ls.some((l) => {
   const m = JOSH_WORDS_RE.exec(l);
   if (!m || REFUSAL_RE.test(plainQuotes(m[1]))) return false;
+  if (!grantsOwnerWords(m[1], number)) return false;
+  const posted = Date.parse(postedAt || '');
+  if (cutoff) {
+    const cut = Date.parse(cutoff);
+    if (!Number.isFinite(cut) || !Number.isFinite(posted) || !(posted > cut)) return false;
+    const spoken = spokenAt(m);
+    if (!Number.isFinite(spoken) || !(spoken > cut) || spoken > posted) return false;
+    return true;
+  }
+  if (m[7]) return true;
   const spoken = spokenAt(m);
   if (Number.isNaN(spoken)) return false;
-  const posted = Date.parse(postedAt || '');
   return Number.isNaN(posted) || spoken <= posted;
 });
-export function hasOwnerWords(comments, reviews, head, cutoff = '') {
-  if (typeof head !== 'string' || !/^[0-9a-f]{40}$/i.test(head)) return false;
+export function hasOwnerWords(comments, reviews, head, cutoff = '', number = 0) {
+  if (typeof head !== 'string' || !/^[0-9a-f]{40}$/i.test(head) || !number) return false;
   // Owner authorization on hard safety paths must come directly from a human repository OWNER
   // (never bigsimmo-agents[bot] or any other bot, even if OWNER association is set)
   // and match the exact current 40-char head SHA.
@@ -306,9 +340,9 @@ export function hasOwnerWords(comments, reviews, head, cutoff = '') {
   const commentOk = comments.some((c) => {
     if (!isHumanOwner(c)) return false;
     if (requestsChanges(c.body)) return false;
-    if (cutoff && !(effectiveAt(c) > cutoff)) return false;
+    if (cutoff && !(Date.parse(c.created_at || '') > Date.parse(cutoff))) return false;
     const ls = lines(c.body);
-    if (!ownerWordsLine(ls, c.created_at)) return false;
+    if (!ownerWordsLine(ls, c.created_at, cutoff, number)) return false;
     return ls.some((l) => {
       const m = OWNER_APPROVAL_RE.exec(l) || APPROVE_RE.exec(l);
       return Boolean(m) && shaMatches(m[1].toLowerCase(), head);
@@ -319,10 +353,10 @@ export function hasOwnerWords(comments, reviews, head, cutoff = '') {
     if (!isHumanOwner(r)) return false;
     if (r.state === 'PENDING' || r.state === 'DISMISSED' || r.state === 'CHANGES_REQUESTED') return false;
     if (requestsChanges(r.body)) return false;
-    if (cutoff && !((r.submitted_at || '') > cutoff)) return false;
+    if (cutoff && !(Date.parse(r.submitted_at || '') > Date.parse(cutoff))) return false;
     if (r.commit_id && !shaMatches(r.commit_id.toLowerCase(), head)) return false;
     const ls = lines(r.body);
-    if (!ownerWordsLine(ls, r.submitted_at)) return false;
+    if (!ownerWordsLine(ls, r.submitted_at, cutoff, number)) return false;
     if (r.state === 'APPROVED' && shaMatches((r.commit_id || '').toLowerCase(), head)) return true;
     return ls.some((l) => {
       const m = OWNER_APPROVAL_RE.exec(l) || APPROVE_RE.exec(l);
@@ -350,7 +384,10 @@ export function citedShas(comments, reviews = []) {
 
 export function declared(text, re) {
   const m = re.exec(String(text || '').replace(/\r/g, ''));
-  return m ? m[1].toLowerCase() : null;
+  if (!m) return null;
+  const val = m[1].toLowerCase();
+  if (re === REVIEWER_RE && NOT_REVIEWER_NAMES.has(val.replace(/[._-]/g, ''))) return null;
+  return val;
 }
 
 export const authorAgentOf = (body) => declared(body, AUTHOR_AGENT_RE);
@@ -443,6 +480,7 @@ export function ownerOverride(comments, head, author, after = '', number = 0) {
     if (!ls.some((l) => {
       const m = JOSH_WORDS_RE.exec(l);
       if (!m || !grantsOverride(m[1], number)) return false;
+      if (!after && m[7]) return true;
       const spoken = spokenAt(m);
       return spoken > last && spoken <= posted;
     })) return false;
@@ -707,7 +745,7 @@ export function evaluate({ pr, files, comments, reviews, config, sameDiff = [], 
     if (!reviewer) {
       return { state: 'failure', description: clip(`owner-words path (${needsOwnerWords[0]}); needs independent REVIEW: APPROVE <head sha> + JOSH-WORDS`) };
     }
-    if (!hasOwnerWords(comments, reviews, headSha, cutoff)) {
+    if (!hasOwnerWords(comments, reviews, headSha, cutoff, pr.number)) {
       return { state: 'failure', description: clip(`owner-words path (${needsOwnerWords[0]}); needs column-0 JOSH-WORDS bound to ${headSha.slice(0, 12)}`) };
     }
     return { state: 'success', description: clip(`independent approval by ${reviewer} + JOSH-WORDS for ${headSha.slice(0, 12)}`) };
