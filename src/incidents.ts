@@ -247,7 +247,7 @@ export async function runIncidentCycle(
   env: Env,
   observations: Array<{ key: string; ok: boolean }>,
   deps: IncidentDeps,
-  options: { nowMs?: number; estopped?: boolean } = {},
+  options: { nowMs?: number; leaseNowMs?: () => number; estopped?: boolean } = {},
 ): Promise<IncidentCycleResult> {
   const out: IncidentCycleResult = { skipped: null, repairs: 0, alerts: 0, recovered: 0, errors: 0 };
   if (options.estopped) {
@@ -261,7 +261,7 @@ export async function runIncidentCycle(
     let leaseToken: string | null = null;
     if (lockDb) {
       const token = crypto.randomUUID();
-      const leaseNow = options.nowMs ?? Date.now();
+      const leaseNow = (options.leaseNowMs ?? Date.now)();
       try {
         const lock = await lockDb
           .prepare(

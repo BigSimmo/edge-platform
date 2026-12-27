@@ -459,6 +459,73 @@ describe("hub audit races, validation, and ops hardening", () => {
     assert.ok(open.open.some((x) => x.key === "zzz-open"));
   });
 
+  it("bases each incident lease on acquisition time after an earlier key exceeds lease lifetime", async () => {
+    const { kv } = createMemoryKV();
+    const { d1, raw } = createMemoryD1();
+    const env = { OAUTH_KV: kv, OPS_DB: d1 } as unknown as Env;
+    await ensureOpsSchema(env);
+
+    const cycleStart = 1_700_000_000_000;
+    let clock = cycleStart;
+    const leaseNowMs = () => clock;
+    const repairs = new Map<string, number>();
+    const bump = (key: string) => repairs.set(key, (repairs.get(key) ?? 0) + 1);
+
+    let signalSecondEntered!: () => void;
+    const secondEntered = new Promise<void>((r) => { signalSecondEntered = r; });
+    let releaseSecond!: () => void;
+    const secondHold = new Promise<void>((r) => { releaseSecond = r; });
+
+    const c1 = runIncidentCycle(
+      env,
+      [
+        { key: "monitor:first-slow", ok: false },
+        { key: "monitor:second-shared", ok: false },
+      ],
+      {
+        async repair(key) {
+          bump(key);
+          if (key === "monitor:first-slow") {
+            clock += 61_000;
+            return { result: "slow-first" };
+          }
+          signalSecondEntered();
+          await secondHold;
+          return { result: "held-second" };
+        },
+        async alert() {},
+        async recovered() {},
+      },
+      { nowMs: cycleStart, leaseNowMs },
+    );
+
+    await secondEntered;
+    const r2 = await runIncidentCycle(
+      env,
+      [{ key: "monitor:second-shared", ok: false }],
+      {
+        async repair(key) {
+          bump(key);
+          return { result: "dup-second" };
+        },
+        async alert() {},
+        async recovered() {},
+      },
+      { nowMs: clock, leaseNowMs },
+    );
+
+    releaseSecond();
+    const r1 = await c1;
+
+    assert.equal(repairs.get("monitor:first-slow"), 1);
+    assert.equal(repairs.get("monitor:second-shared"), 1, "overlapping cycle must not double-repair shared second key");
+    assert.equal(r1.errors, 0);
+    assert.equal(r2.errors, 0);
+    const secondState = await loadIncident(env, "monitor:second-shared");
+    assert.equal(secondState?.opened_at, cycleStart, "incident timestamps stay on cycle nowMs clock");
+    assert.equal((raw.prepare("SELECT COUNT(*) AS n FROM incident_locks").get() as { n: number }).n, 0, "both locks released");
+  });
+
   it("renews claimed_at in alert_digest_sent between multi-part digest sends", async () => {
     const { d1, raw } = createMemoryD1();
     const { kv } = createMemoryKV();
