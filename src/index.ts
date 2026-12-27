@@ -16,8 +16,10 @@ import { resolvePaperclipKeySource } from "./paperclipKey";
 import {
   PayloadTooLargeError,
   assertSafePublicUrl,
+  checkCorePatientData,
   jsonResponse,
   matchesClinicalPolicy,
+  noticeBlocked,
   parseBoundedJsonObject,
   redactSecrets,
   reportWorkerCrash,
@@ -65,7 +67,7 @@ import { checkHubSnapshotFreshness, checkPaperclipBackupFreshness } from "./pape
 import { refreshPaperclipIssueCacheIfDue } from "./paperclipIssueCache";
 import { refreshMoneyIfDue } from "./hubMoney";
 import { runDependencyWatchIfDue } from "./dependencyWatch";
-import { createShareLink, revokeShareLink, servePublicShare } from "./shares";
+import { ShareBlockedError, createShareLink, revokeShareLink, servePublicShare } from "./shares";
 import { handleBackupGatePost } from "./backupGate";
 import { handleRegistryStatusPost } from "./registryStatus";
 import { handleTextKey, incidentsResponse } from "./textKey";
@@ -806,13 +808,33 @@ export default {
         });
         return jsonResponse(created, 201);
       } catch (err) {
-        const detail = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 240);
-        const status = /exceeds/i.test(detail) ? 413 : 400;
-        const code = /clinical privacy policy/i.test(detail)
+        if (err instanceof ShareBlockedError) {
+          return jsonResponse({ error: err.code, detail: err.message }, err.status);
+        }
+        const fullMsg = err instanceof Error ? err.message : String(err);
+        const redactedFull = redactSecrets(fullMsg);
+        const rawDetail = redactedFull.slice(0, 240);
+        const status = /exceeds/i.test(rawDetail) ? 413 : 400;
+        const code = /clinical privacy policy/i.test(rawDetail)
           ? "blocked_clinical_policy"
           : status === 413
             ? "payload_too_large"
             : "invalid_share";
+        let detail = rawDetail;
+        try {
+          if (
+            noticeBlocked(fullMsg)
+            || noticeBlocked(redactedFull)
+            || noticeBlocked(rawDetail)
+            || checkCorePatientData(fullMsg).reasons.includes("secret")
+            || checkCorePatientData(redactedFull).reasons.includes("secret")
+            || checkCorePatientData(rawDetail).reasons.includes("secret")
+          ) {
+            detail = "Share request rejected";
+          }
+        } catch {
+          detail = "Share request rejected";
+        }
         return jsonResponse({ error: code, detail }, status);
       }
     }

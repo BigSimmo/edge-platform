@@ -1,6 +1,6 @@
 /**
- * Patient-detail warning for PDF and Word files shared by hub link. It only warns: the link is made either way, and a
- * file that cannot be read in full also gets a warning. The warning is fixed wording, never text from the file.
+ * Patient-detail check for PDF and Word files shared by hub link. When patient details are found, shares.ts refuses to
+ * make the link. A file that cannot be read in full, or that has pictures, is also refused. The warning is fixed wording, never text from the file.
  * Word files are unzipped here, headers, footers and comments included. PDFs are read by Cloudflare's own converter
  * (env.AI.toMarkdown, free for PDFs). Pictures are never read, so a file that has any says so. Two gaps stay silent:
  * tiny pictures drawn inside a PDF page's own code, and comments added to a PDF.
@@ -9,11 +9,11 @@ import type { Env } from "./types";
 import { matchesClinicalPolicy } from "./security";
 
 export const SHARE_WARNING_FOUND =
-  "This file may contain patient details. The link still works: check the file, and revoke the link if it does.";
+  "This file may contain patient details, so no link was made. Check the file, take them out, then share it again.";
 export const SHARE_WARNING_UNREAD =
-  "Some or all of this file couldn't be read, so it wasn't fully checked for patient details. The link still works: check the file yourself.";
+  "Some or all of this file couldn't be read, so it wasn't fully checked for patient details. No link was made.";
 export const SHARE_WARNING_PICTURES =
-  "This file has pictures or embedded items, which aren't checked for patient details. No problem was found in its text. The link still works: look at the pictures yourself.";
+  "This file has pictures or embedded items, which aren't checked for patient details. No problem was found in its text. No link was made.";
 
 const READ_TIMEOUT_MS = 15_000;
 /** Text beyond this is not checked, and the file counts as partly unread. */
@@ -37,8 +37,19 @@ export function documentKind(bytes: Uint8Array, filename: string, contentType: s
   // Old and password-locked Word files share one container; its entry names are UTF-16.
   if (head.startsWith("\xd0\xcf\x11\xe0") && /W\0o\0r\0d\0D\0o\0c\0u\0m\0e\0n\0t|E\0n\0c\0r\0y\0p\0t\0e\0d\0P\0a\0c\0k\0a\0g\0e/.test(new TextDecoder("latin1").decode(bytes))) return "doc";
   // A Word file under another name: its parts are listed by name in the directory at the end.
-  if (isZip && new TextDecoder("latin1").decode(bytes.subarray(-65_536)).toLowerCase().includes("word/document")) return "docx";
+  if (isZip && /(?<![A-Za-z0-9_-])word[/\\]+(?:\.[/\\]+)*document/i.test(new TextDecoder("latin1").decode(bytes))) return "docx";
   return null;
+}
+
+function normalizeZipEntryName(raw: string): string {
+  if (raw.includes("\0")) throw new Error("bad_zip");
+  const clean: string[] = [];
+  for (const part of raw.replace(/\\/g, "/").split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") throw new Error("bad_zip");
+    clean.push(part);
+  }
+  return clean.join("/");
 }
 
 /** Word files in the shared-zip format: list the entries from the central directory at the end of the file. */
@@ -50,17 +61,21 @@ function zipEntries(bytes: Uint8Array): { name: string; locked: boolean; method:
   const entries = [];
   let at = view.getUint32(end + 16, true);
   for (let i = view.getUint16(end + 10, true); i > 0; i--) {
-    if (view.getUint32(at, true) !== 0x02014b50) throw new Error("bad_zip");
+    if (at + 46 > end || view.getUint32(at, true) !== 0x02014b50) throw new Error("bad_zip");
     const nameLength = view.getUint16(at + 28, true);
+    const extraLength = view.getUint16(at + 30, true);
+    const commentLength = view.getUint16(at + 32, true);
+    const next = at + 46 + nameLength + extraLength + commentLength;
+    if (at + 46 + nameLength > end || next > end) throw new Error("bad_zip");
     entries.push({
-      name: new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength)),
+      name: normalizeZipEntryName(new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength))),
       locked: (view.getUint16(at + 8, true) & 1) === 1,
       method: view.getUint16(at + 10, true),
       size: view.getUint32(at + 20, true),
       fullSize: view.getUint32(at + 24, true),
       offset: view.getUint32(at + 42, true),
     });
-    at += 46 + nameLength + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
+    at = next;
   }
   return entries;
 }
@@ -112,7 +127,10 @@ async function readWord(bytes: Uint8Array): Promise<ReadText> {
   const texts: string[] = [];
   let inserted = false; // another document inside this one, under any file name
   for (const { method, size, fullSize, offset } of parts) {
+    if (view.getUint32(offset, true) !== 0x04034b50) throw new Error("bad_zip");
+    if ((view.getUint16(offset + 6, true) & 1) === 1) throw new Error("unreadable");
     const start = offset + 30 + view.getUint16(offset + 26, true) + view.getUint16(offset + 28, true);
+    if (start + size > bytes.byteLength) throw new Error("bad_zip");
     const data = bytes.subarray(start, start + size);
     if (method !== 0 && method !== 8) throw new Error("unsupported_zip");
     const xml = method === 0 ? data : await inflate(data, left);
@@ -121,7 +139,7 @@ async function readWord(bytes: Uint8Array): Promise<ReadText> {
     if (left < 0) throw new Error("too_large");
     const decoded = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(xml);
     if (decoded.includes("\0")) throw new Error("unreadable"); // UTF-16
-    inserted ||= /<w:altChunk\b/.test(decoded);
+    inserted ||= /<(?:[A-Za-z0-9_-]+:)?altChunk\b/i.test(decoded);
     texts.push(wordXmlToText(decoded));
   }
   return {
@@ -138,14 +156,14 @@ async function readPdf(env: Env, bytes: Uint8Array): Promise<ReadText> {
     { name: "document.pdf", blob: new Blob([bytes as Uint8Array<ArrayBuffer>], { type: "application/pdf" }) },
     { conversionOptions: { pdf: { metadata: true, images: { convert: false } } } },
   );
-  if (result.format === "error" || typeof result.data !== "string") throw new Error("unreadable");
+  if (!result || result.format !== "markdown" || typeof result.data !== "string") throw new Error("unreadable");
   const [front, ...pages] = result.data.split(/^### Page \d+[ \t]*$/m); // front: title, author and so on
   return {
     text: [front, ...pages].join("\n"),
     // Typed-in form answers and portfolio files aren't in the converted text.
     complete: !/^- Is(?:AcroForm|XFA|Collection)Present=true/m.test(front) && pages.length > 0 && pages.every((page) => /[\p{L}\p{N}]/u.test(page)),
     // The labels of pictures and attached files are never compressed, so they can be found in the raw file.
-    pictures: /\/Subtype\s*\/Image\b|\/EmbeddedFile\b|\/EF\s*<</.test(new TextDecoder("latin1").decode(bytes)),
+    pictures: /\/Subtype\s*\/Image\b|\/ImageMask\s+true\b|\/EmbeddedFiles?\b|\/EF(?:\s*<<|\s+\d+\s+\d+\s+R\b)/.test(new TextDecoder("latin1").decode(bytes)),
   };
 }
 
@@ -153,14 +171,14 @@ async function readPdf(env: Env, bytes: Uint8Array): Promise<ReadText> {
 const mayHoldPatientDetails = (text: string) =>
   matchesClinicalPolicy(text) || matchesClinicalPolicy(text.replace(/[*_#|`\\>]+/g, " ").replace(/[ \t]+/g, " "));
 
-/** The warning to return with a share link, or null. Never throws. */
+/** The reason to refuse a share link, or null. Never throws. */
 export async function sharedDocumentWarning(
   env: Env, bytes: Uint8Array, filename: string, contentType: string, timeoutMs = READ_TIMEOUT_MS,
 ): Promise<string | null> {
-  const kind = documentKind(bytes, filename, contentType);
-  if (!kind) return null;
   let timer: number | null = null;
   try {
+    const kind = documentKind(bytes, filename, contentType);
+    if (!kind) return null;
     if (kind === "doc") return SHARE_WARNING_UNREAD;
     const { text, complete, pictures } = await Promise.race([
       kind === "pdf" ? readPdf(env, bytes) : readWord(bytes),
@@ -172,6 +190,6 @@ export async function sharedDocumentWarning(
   } catch {
     return SHARE_WARNING_UNREAD;
   } finally {
-    clearTimeout(timer);
+    if (timer !== null) clearTimeout(timer);
   }
 }

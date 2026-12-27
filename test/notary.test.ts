@@ -123,20 +123,102 @@ it("signs one record for the owner's reply to an open ask, and the hub verifies 
   } finally { n.restore(); }
 });
 
-it("calls only api.telegram.org, passes bodies through unchanged, and an unknown bot leaves no trace", async () => {
+it("calls only api.telegram.org for allowlisted bots, rejects unknown bots with 403, and caps text calls at 1 MiB but not uploads", async () => {
   const n = setup({});
   try {
-    await n.ask(ASK);
-    assert.ok(n.calls[0].startsWith(`https://api.telegram.org/bot${TOKEN}/sendMessage`));
+    const { body, res } = await n.call("sendMessage", { ok: true, result: {} });
+    assert.equal(res.status, 403);
+    assert.deepEqual(JSON.parse(body), { ok: false, error_code: 403, description: "Forbidden" });
+    assert.equal(n.calls.length, 0);
     assert.deepEqual(n.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all(), []);
   } finally { n.restore(); }
+  const other = setup({ "2222222": "hermes-cloud" });
+  try {
+    const { res } = await other.call("getUpdates", { ok: true, result: [] });
+    assert.equal(res.status, 403);
+    assert.equal(other.calls.length, 0);
+    const fileRes = await worker.fetch(new Request(`https://notary.example/file/bot${TOKEN}/voice/file_1.oga`), other.env, {} as ExecutionContext);
+    assert.equal(fileRes.status, 403);
+    assert.equal(other.calls.length, 0);
+  } finally { other.restore(); }
   const known = setup();
+  const noopCtx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
   try {
     const reply = { ok: true, result: { message_id: 9, date: 1, chat: { id: OWNER, type: "private" }, text: "hi \u00e9" } };
     const { body, res } = await known.call("sendMessage", reply);
+    assert.equal(res.status, 200);
+    assert.ok(known.calls[0].startsWith(`https://api.telegram.org/bot${TOKEN}/sendMessage`));
     assert.equal(body, JSON.stringify(reply));
     assert.equal(res.headers.get("content-length"), null);
-    const bad = await worker.fetch(new Request("https://notary.example/other"), known.env, {} as ExecutionContext);
+    const callsBeforeOversized = known.calls.length;
+    const tooLargeHeader = await worker.fetch(
+      new Request(`https://notary.example/bot${TOKEN}/sendMessage`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "content-length": String(1024 * 1024 + 1) },
+        body: "{}",
+      }),
+      known.env,
+      noopCtx,
+    );
+    assert.equal(tooLargeHeader.status, 413);
+    assert.equal(known.calls.length, callsBeforeOversized);
+    const chunkedStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(600 * 1024));
+        controller.enqueue(new Uint8Array(600 * 1024));
+        controller.close();
+      },
+    });
+    const tooLargeStream = await worker.fetch(
+      new Request(`https://notary.example/bot${TOKEN}/sendMessage`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: chunkedStream,
+        duplex: "half",
+      } as RequestInit),
+      known.env,
+      noopCtx,
+    );
+    assert.equal(tooLargeStream.status, 413);
+    assert.equal(known.calls.length, callsBeforeOversized);
+    const exactLimit = await worker.fetch(
+      new Request(`https://notary.example/bot${TOKEN}/sendMessage`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "a".repeat(1024 * 1024),
+      }),
+      known.env,
+      noopCtx,
+    );
+    assert.equal(exactLimit.status, 200);
+    assert.equal(known.calls.length, callsBeforeOversized + 1);
+    // A photo, voice note or document over the text cap still goes through.
+    const upload = await worker.fetch(
+      new Request(`https://notary.example/bot${TOKEN}/sendDocument`, {
+        method: "POST",
+        headers: { "content-type": "multipart/form-data; boundary=x", "content-length": String(3 * 1024 * 1024) },
+        body: new Uint8Array(3 * 1024 * 1024),
+      }),
+      known.env,
+      noopCtx,
+    );
+    assert.equal(upload.status, 200);
+    assert.equal(known.calls.length, callsBeforeOversized + 2);
+    // A declared upload is passed on as the same stream, so its length still reaches Telegram.
+    const declared = new Request(`https://notary.example/bot${TOKEN}/sendDocument`, {
+      method: "POST",
+      headers: { "content-type": "multipart/form-data; boundary=x", "content-length": "5" },
+      body: new Uint8Array(5),
+    });
+    const stub = globalThis.fetch;
+    let forwarded: BodyInit | null | undefined;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      forwarded = init?.body;
+      return new Response("{}", { headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    try { await worker.fetch(declared, known.env, noopCtx); } finally { globalThis.fetch = stub; }
+    assert.ok(forwarded && forwarded === declared.body);
+    const bad = await worker.fetch(new Request("https://notary.example/other"), known.env, noopCtx);
     assert.equal(bad.status, 404);
   } finally { known.restore(); }
 });
@@ -477,4 +559,267 @@ it("lines of combining marks alone count as blank; pre blocks are refused (revie
     await n.owner("yes", n.replyTo(id));
     assert.equal(n.records().length, 0);
   } finally { n.restore(); }
+});
+
+it("blocks path parsing bypasses, malformed framing headers, method/case cap evasions, and malformed NOTARY_BOTS", async () => {
+  const noopCtx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
+  const known = setup();
+  try {
+    // Path bypasses that previously evaded WATCHED and/or strict canonical routing.
+    const badPaths = [
+      `https://notary.example/bot${TOKEN}//sendMessage`,
+      `https://notary.example/bot${TOKEN}/\\sendMessage`,
+      `https://notary.example/bot${TOKEN}/sendMessage/`,
+      `https://notary.example/bot${TOKEN}/sendMessage/extra`,
+      `https://notary.example/bot${TOKEN}/test/sendMessage`,
+      `https://notary.example/bot${TOKEN}`,
+      `https://notary.example/bot${TOKEN}/`,
+      `https://notary.example/bot${TOKEN}/%73endMessage`,
+      `https://notary.example/bot${BOT}%3AAAsyntheticTokenForTestsOnly_1234567/sendMessage`,
+      `https://notary.example/%62ot${TOKEN}/sendMessage`,
+      `https://notary.example/Bot${TOKEN}/sendMessage`,
+      `https://notary.example/FILE/bot${TOKEN}/voice/file_1.oga`,
+      `https://notary.example/bot0${TOKEN}/sendMessage`,
+      `https://notary.example/bot${BOT}:/sendMessage`,
+      `https://notary.example/bot${BOT}:short/sendMessage`,
+      `https://notary.example/botabc:AAsyntheticTokenForTestsOnly_1234567/sendMessage`,
+      `https://notary.example/bot${TOKEN}/ sendMessage`,
+      `https://notary.example/file/bot${TOKEN}/`,
+      `https://notary.example/file/bot${TOKEN}/voice//file_1.oga`,
+      `https://notary.example/file/bot${TOKEN}/voice/file_1.oga/`,
+    ];
+    for (const url of badPaths) {
+      const res = await worker.fetch(new Request(url, { method: "POST", body: "x".repeat(1024 * 1024 + 16) }), known.env, noopCtx);
+      assert.equal(res.status, 404, url);
+    }
+    assert.equal(known.calls.length, 0);
+
+    // Dot-segment traversal toward an unlisted bot must fail closed with 403.
+    for (const url of [
+      `https://notary.example/bot${TOKEN}/../bot2222222:AAsyntheticTokenForTestsOnly_1234567/sendMessage`,
+      `https://notary.example/bot${TOKEN}/%2e%2e/bot2222222:AAsyntheticTokenForTestsOnly_1234567/sendMessage`,
+      `https://notary.example/file/bot${TOKEN}/voice/../../bot2222222:AAsyntheticTokenForTestsOnly_1234567/voice/a.oga`,
+    ]) {
+      const res = await worker.fetch(new Request(url, { method: "GET" }), known.env, noopCtx);
+      assert.equal(res.status, 403, url);
+    }
+    assert.equal(known.calls.length, 0);
+
+    // /file/bot routes allow GET/HEAD for allowlisted bots and refuse POST/PUT/PATCH.
+    const postFile = await worker.fetch(
+      new Request(`https://notary.example/file/bot${TOKEN}/voice/file_1.oga`, { method: "POST", body: "abc" }),
+      known.env,
+      noopCtx,
+    );
+    assert.equal(postFile.status, 405);
+    assert.equal(known.calls.length, 0);
+    const getFile = await worker.fetch(
+      new Request(`https://notary.example/file/bot${TOKEN}/voice/file_1.oga`, { method: "GET" }),
+      known.env,
+      noopCtx,
+    );
+    assert.equal(getFile.status, 200);
+    assert.equal(known.calls[0], `https://api.telegram.org/file/bot${TOKEN}/voice/file_1.oga`);
+
+    // Selective 1 MiB cap holds across case variations, query strings, multipart/form-data, and PUT/PATCH.
+    const callsBefore = known.calls.length;
+    const overBody = new Uint8Array(1024 * 1024 + 1);
+    for (const [url, method, contentType] of [
+      [`https://notary.example/bot${TOKEN}/SendMessage`, "POST", "application/json"],
+      [`https://notary.example/bot${TOKEN}/EDITMESSAGETEXT`, "POST", "multipart/form-data; boundary=b"],
+      [`https://notary.example/bot${TOKEN}/GetUpdates?timeout=30`, "POST", "application/json"],
+      [`https://notary.example/bot${TOKEN}/sendMessage`, "PUT", "application/json"],
+      [`https://notary.example/bot${TOKEN}/sendMessage`, "PATCH", "application/json"],
+    ] as const) {
+      const res = await worker.fetch(
+        new Request(url, { method, headers: { "content-type": contentType }, body: overBody }),
+        known.env,
+        noopCtx,
+      );
+      assert.equal(res.status, 413, `${method} ${url}`);
+    }
+    // Spoofed small Content-Length with a streaming body over 1 MiB is still rejected with 413.
+    const spoofedStream = new ReadableStream<Uint8Array>({
+      start(c) { c.enqueue(new Uint8Array(600 * 1024)); c.enqueue(new Uint8Array(600 * 1024)); c.close(); },
+    });
+    const spoofedRes = await worker.fetch(
+      new Request(`https://notary.example/bot${TOKEN}/sendMessage`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "content-length": "10" },
+        body: spoofedStream,
+        duplex: "half",
+      } as RequestInit),
+      known.env,
+      noopCtx,
+    );
+    assert.equal(spoofedRes.status, 413);
+    assert.equal(known.calls.length, callsBefore);
+
+    // Invalid, negative, scientific, duplicate Content-Length and CL+TE combinations are rejected with 400.
+    for (const badCl of ["-1", "abc", "", "1e7", "10.5", "+10", "Infinity"]) {
+      const res = await worker.fetch(
+        new Request(`https://notary.example/bot${TOKEN}/sendMessage`, {
+          method: "POST",
+          headers: { "content-length": badCl },
+          body: "{}",
+        }),
+        known.env,
+        noopCtx,
+      );
+      assert.equal(res.status, 400, `content-length=${badCl}`);
+    }
+    const dupHeaders = new Headers({ "content-type": "application/json" });
+    dupHeaders.append("content-length", "10");
+    dupHeaders.append("content-length", String(2 * 1024 * 1024));
+    const dupRes = await worker.fetch(
+      new Request(`https://notary.example/bot${TOKEN}/sendMessage`, { method: "POST", headers: dupHeaders, body: "{}" }),
+      known.env,
+      noopCtx,
+    );
+    assert.equal(dupRes.status, 400);
+    const clTeRes = await worker.fetch(
+      new Request(`https://notary.example/bot${TOKEN}/sendMessage`, {
+        method: "POST",
+        headers: { "content-length": "2", "transfer-encoding": "chunked" },
+        body: "{}",
+      }),
+      known.env,
+      noopCtx,
+    );
+    assert.equal(clTeRes.status, 400);
+    const getWithCl = await worker.fetch(
+      new Request(`https://notary.example/bot${TOKEN}/getUpdates`, { method: "GET", headers: { "content-length": "5" } }),
+      known.env,
+      noopCtx,
+    );
+    assert.equal(getWithCl.status, 400);
+    const getWithTe = await worker.fetch(
+      new Request(`https://notary.example/bot${TOKEN}/getUpdates`, { method: "GET", headers: { "transfer-encoding": "chunked" } }),
+      known.env,
+      noopCtx,
+    );
+    assert.equal(getWithTe.status, 400);
+    // Overflow Content-Length (beyond safe integer) is refused with 413.
+    const hugeClRes = await worker.fetch(
+      new Request(`https://notary.example/bot${TOKEN}/sendMessage`, {
+        method: "POST",
+        headers: { "content-length": "9".repeat(400) },
+        body: "{}",
+      }),
+      known.env,
+      noopCtx,
+    );
+    assert.equal(hugeClRes.status, 413);
+    // Streaming uploads above the 52 MiB ceiling are refused with 413 before reaching Telegram.
+    const hugeUploadHeader = await worker.fetch(
+      new Request(`https://notary.example/bot${TOKEN}/sendDocument`, {
+        method: "POST",
+        headers: { "content-type": "multipart/form-data; boundary=x", "content-length": String(52 * 1024 * 1024 + 1) },
+        body: "{}",
+      }),
+      known.env,
+      noopCtx,
+    );
+    assert.equal(hugeUploadHeader.status, 413);
+    assert.equal(known.calls.length, callsBefore);
+  } finally { known.restore(); }
+
+  // Chunked streaming upload exceeding the 52 MiB ceiling aborts mid-stream and returns 413.
+  const streamEnv = setup();
+  try {
+    let seenHeaders: Headers | null = null;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      seenHeaders = new Headers(init?.headers);
+      if (init?.body && typeof (init.body as ReadableStream<Uint8Array>).getReader === "function") {
+        const reader = (init.body as ReadableStream<Uint8Array>).getReader();
+        for (;;) {
+          const { done } = await reader.read();
+          if (done) break;
+        }
+      }
+      return new Response(JSON.stringify({ ok: true, result: {} }), { headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const chunk = new Uint8Array(4 * 1024 * 1024);
+    let sentChunks = 0;
+    const hugeStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sentChunks >= 14) { controller.close(); return; } // 56 MiB > 52 MiB
+        sentChunks++;
+        controller.enqueue(chunk);
+      },
+    });
+    const res = await worker.fetch(
+      new Request(`https://notary.example/bot${TOKEN}/sendDocument`, {
+        method: "POST",
+        headers: { "content-type": "multipart/form-data; boundary=x", "transfer-encoding": "chunked", "cf-connecting-ip": "1.2.3.4", "x-forwarded-for": "1.2.3.4" },
+        body: hugeStream,
+        duplex: "half",
+      } as RequestInit),
+      streamEnv.env,
+      noopCtx,
+    );
+    assert.equal(res.status, 413);
+    assert.equal(seenHeaders!.get("transfer-encoding"), null);
+    assert.equal(seenHeaders!.get("cf-connecting-ip"), null);
+    assert.equal(seenHeaders!.get("x-forwarded-for"), null);
+
+    // Even if upstream resolves with an early HTTP response while the stream overflows, return 413.
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.body && typeof (init.body as ReadableStream<Uint8Array>).getReader === "function") {
+        const reader = (init.body as ReadableStream<Uint8Array>).getReader();
+        try {
+          for (;;) {
+            const { done } = await reader.read();
+            if (done) break;
+          }
+        } catch { /* simulate upstream returning an early response instead of fetch rejecting */ }
+      }
+      return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    let earlyChunks = 0;
+    const earlyHugeStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (earlyChunks >= 14) { controller.close(); return; }
+        earlyChunks++;
+        controller.enqueue(chunk);
+      },
+    });
+    const earlyRes = await worker.fetch(
+      new Request(`https://notary.example/bot${TOKEN}/sendDocument`, {
+        method: "POST",
+        headers: { "content-type": "multipart/form-data; boundary=x", "transfer-encoding": "chunked" },
+        body: earlyHugeStream,
+        duplex: "half",
+      } as RequestInit),
+      streamEnv.env,
+      noopCtx,
+    );
+    assert.equal(earlyRes.status, 413);
+  } finally { streamEnv.restore(); }
+
+  // Malformed, empty, disabled, or non-canonical NOTARY_BOTS configs always fail closed with 403.
+  for (const rawConfig of [
+    undefined,
+    "",
+    "{bad json",
+    "null",
+    "[]",
+    JSON.stringify({ [BOT]: "" }),
+    JSON.stringify({ [BOT]: "disabled-agent" }),
+    JSON.stringify({ [BOT]: "HERMES-CLOUD" }),
+    JSON.stringify({ [BOT]: true }),
+    JSON.stringify({ [`0${BOT}`]: "hermes-cloud" }),
+  ]) {
+    const n = setup();
+    try {
+      n.env.NOTARY_BOTS = rawConfig;
+      const res = await worker.fetch(
+        new Request(`https://notary.example/bot${TOKEN}/getUpdates`, { method: "POST", body: "{}" }),
+        n.env,
+        noopCtx,
+      );
+      assert.equal(res.status, 403, String(rawConfig));
+      assert.equal(n.calls.length, 0);
+    } finally { n.restore(); }
+  }
 });
