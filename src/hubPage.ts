@@ -586,14 +586,16 @@ const personalLines=(id,d)=>{
     return ['Next 7 days, including today',...lines,'iCloud · incomplete discovery, check separately'];
   }
   const at=stamp(d?.read_at);
-  if(d?.state!=='ok'||!at)return [missing(d?.state)+' · open the source app'];
-  if(id==='mail'){
+  if(id==='mail'&&d?.accounts){
     if(!Array.isArray(d.unread))return ['Unavailable'];
     return [['personal','Outlook'],['stoicable','Gmail · Stoicable'],['examined_learning','Gmail · Examinedlearning'],['wa_health','WA Health']].map(([key,label])=>{
       const a=d.accounts?.[key];
-      return label+' · '+(a?.state!=='ok'?missing(a?.state):a.partial?'Incomplete coverage':d.unread.filter(m=>m.account===key).length+' unread listed')+' · '+at;
+      if(a?.state!=='ok')return label+' · '+missing(a?.state);
+      if(d.state!=='ok'||!at)return label+' · Unavailable';
+      return label+' · '+(a.partial?'Incomplete coverage':d.unread.filter(m=>m.account===key).length+' unread listed')+' · '+at;
     }).concat('Hostinger and AgentMail are not included.');
   }
+  if(d?.state!=='ok'||!at)return [missing(d?.state)+' · open the source app'];
   if(!Array.isArray(d.items))return ['Unavailable'];
   if(d.partial||d.truncated||d.withheld)return ['Incomplete task list · check Todoist for totals',at];
   const day=ms=>new Date(ms+8*3600000).toISOString().slice(0,10);

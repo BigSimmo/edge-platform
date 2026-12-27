@@ -14,7 +14,7 @@ import { verifyOwnerHubAuth } from "./dashboard";
 import { readEstopState } from "./estop";
 import { perthDay } from "./hubDaily";
 import { parseActionBody, readCappedText, resolveAccessAndBridgeAuth } from "./monitor";
-import { decodedSearchForms, isRecord, redactSearchSecrets } from "./searchEverywhere";
+import { WA_HEALTH_MAILBOX_RE, decodedSearchForms, isRecord, redactSearchSecrets } from "./searchEverywhere";
 import { assertSafePublicUrl, checkStoreSendPatientData, jsonResponse } from "./security";
 import type { Env } from "./types";
 
@@ -581,7 +581,7 @@ function mailRow(row: Record<string, unknown>, account: MailAccount): { row: Mai
   if (!isId(id) || !at || !optionalText(who) || !optionalText(subject) || !optionalFlag(held)) throw new Error("mail_row_unknown");
   const name = String(who ?? ""), title = String(subject ?? "");
   const blocked = held === true || patientLike(name, title);
-  return { held: blocked, row: { id, account, who: blocked ? "" : safeText(name), subject: blocked ? "Private email" : safeText(title) || "(no subject)", at, link: safeLink(row.link) } };
+  return { held: blocked, row: { id, account, who: blocked ? "" : safeText(name), subject: blocked ? "Private email" : safeText(title) || "(no subject)", at, link: account === "wa_health" ? null : safeLink(row.link) } };
 }
 
 const eachAccount = (state: GatewayState | "off") => ({
@@ -609,6 +609,12 @@ export function mailLists(data: Record<string, unknown>) {
       const name = isRecord(raw) ? MAIL_ACCOUNTS.find((a) => a === raw.account) : undefined;
       if (!isRecord(raw) || !name) { allPartial(); continue; }
       if (accounts[name].state !== "ok") continue;
+      // Only the PC's work account supplies work headings. A forwarded copy is not a personal total.
+      if (name !== "wa_health" && (raw.forwarded || /^(?:re:\s*)*fw(?:d)?:/i.test(String(raw.subject ?? "").trim()) ||
+          WA_HEALTH_MAILBOX_RE.test([raw.who, raw.subject, raw.from, raw.sender, raw.mailbox, raw.link].join(" ")))) {
+        accounts[name].partial = true;
+        continue;
+      }
       const n = used.get(name) ?? 0;
       if (n >= MAIL_LISTS[list]) { accounts[name].partial = true; continue; }
       used.set(name, n + 1);

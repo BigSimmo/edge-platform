@@ -639,14 +639,18 @@ describe("hub live reads: mail", () => {
     assert.deepEqual(await flags({ waiting: Array.from({ length: 16 }, () => message()), flagged: Array.from({ length: 25 }, () => message({ account: "stoicable" })) }), [true, false, false]);
   });
   it("keeps work headings in the owner feed and distinguishes a disconnected PC", async () => {
-    const work = message({ account: "wa_health", who: "Team desk", subject: "Roster", link: null });
+    const work = message({ account: "wa_health", who: "Team desk", subject: "Roster", link: "https://outlook.office.com/mail/?q=private%20details" });
     gate.mail = () => mailbox({ accounts: { ...ACC, wa_health: { state: "ok" } }, unread: [
       work, message({ ...work, held: true }), message({ subject: "Fwd: Roster" }),
+      message({ who: "desk@health.wa.gov.au" }), message({ forwarded: true }), message(),
     ] });
     const { body } = await read(setup().env, MAIL_PATH);
     assert.deepEqual(body.accounts.wa_health, { state: "ok", partial: true });
     assert.deepEqual(body.unread.map((m: any) => m.account), ["wa_health", "personal"]);
     assert.equal(body.unread[0].subject, "Roster");
+    assert.equal(body.unread[0].link, null);
+    assert.equal(body.unread[1].subject, "Book ready");
+    assert.equal(body.accounts.personal.partial, true);
     assert.equal(body.withheld, 1);
     gate.mail = () => mailbox({ accounts: { ...ACC, personal: { state: "pc_off" }, wa_health: { state: "pc_off" } }, unread: [work] });
     const offline = (await read(setup().env, MAIL_PATH)).body;
