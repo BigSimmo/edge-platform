@@ -4,6 +4,7 @@ import {
   PAPERCLIP_BACKUP_STATE_KEY,
   checkHubSnapshotFreshness,
   checkPaperclipBackupFreshness,
+  readPaperclipBackupObservation,
 } from "../src/paperclipBackups.ts";
 import type { Env } from "../src/types.ts";
 
@@ -122,6 +123,30 @@ const healthy = [
 ];
 
 describe("Paperclip missed-backup alarm", () => {
+  it("keeps the upload receipt separate from the daily monitor's own freshness", async () => {
+    const { kv, store } = memoryKV();
+    const b = bucket(healthy);
+    const deps = env(b.r2, kv);
+
+    store.set(PAPERCLIP_BACKUP_STATE_KEY, JSON.stringify({ last_checked_at: new Date(NOW), last_result_ok: true }));
+    assert.equal((await readPaperclipBackupObservation(deps, NOW)).state, "unknown", "an older result has no upload receipt");
+    await checkPaperclipBackupFreshness(deps, { nowMs: NOW, notify: false });
+    assert.equal((await readPaperclipBackupObservation(deps, NOW)).state, "unknown", "a read-only check does not report monitor health");
+
+    await withTelegram(async (sent) => {
+      await checkPaperclipBackupFreshness(deps, { nowMs: NOW });
+      assert.equal(sent.length, 0);
+    });
+    const calls = b.calls.length;
+    const receipt = await readPaperclipBackupObservation(deps, NOW);
+    assert.equal(receipt.state, "observed");
+    assert.equal(Date.parse(receipt.last_uploaded_at!), NOW - 6 * HOUR);
+    assert.equal(receipt.check_expires_at, NOW + 26 * HOUR);
+    const expired = await readPaperclipBackupObservation(deps, NOW + 26 * HOUR + 1);
+    assert.equal(expired.state, "unknown");
+    assert.equal(expired.last_uploaded_at, receipt.last_uploaded_at);
+    assert.equal(b.calls.length, calls, "the Hub only reads the persisted observation");
+  });
   it("passes for a fresh, normal-sized backup and sends nothing", async () => {
     const { kv } = memoryKV();
     const b = bucket(healthy);
@@ -144,6 +169,7 @@ describe("Paperclip missed-backup alarm", () => {
       const r1 = await checkPaperclipBackupFreshness(env(b.r2, kv), { nowMs: NOW });
       assert.equal(r1.problem, "stale");
       assert.equal(r1.alertSent, true);
+      assert.equal((await readPaperclipBackupObservation(env(b.r2, kv), NOW)).state, "missed");
       const r2 = await checkPaperclipBackupFreshness(env(b.r2, kv), { nowMs: NOW + HOUR });
       assert.equal(r2.problem, "stale");
       assert.equal(r2.alertSent, false);

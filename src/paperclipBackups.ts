@@ -14,6 +14,8 @@ import { listBackups } from "./backups";
 
 export const PAPERCLIP_BACKUP_PREFIX = "daily/";
 export const PAPERCLIP_BACKUP_MAX_AGE_HOURS = 26;
+// The monitor runs daily at 01:00 UTC. Allow two hours for a delayed check.
+const PAPERCLIP_BACKUP_CHECK_MAX_AGE_MS = 26 * 3_600_000;
 /** A dump smaller than this fraction of the recent largest is treated as suspect (e.g. an empty database). */
 export const PAPERCLIP_BACKUP_MIN_SIZE_RATIO = 0.5;
 /** An empty or near-empty file always fails, whatever came before it. Real dumps are many megabytes. */
@@ -68,6 +70,8 @@ interface StoredState {
   last_result_ok: boolean;
   last_checked_at: string;
   last_newest_key: string | null;
+  last_problem?: PaperclipBackupProblem;
+  last_uploaded_at?: string | null;
   /** The usual size that new backups are compared with. It falls only after a drop has been told and then lasted a week. */
   good_size_bytes?: number | null;
   /** Upload time of the newest bad file; only a later upload counts as a recovery. */
@@ -109,6 +113,30 @@ async function readState(env: Env): Promise<StoredState | null> {
   } catch {
     return null;
   }
+}
+
+/** Read the scheduled monitor's observation. No R2 scan or notification from the Hub page. */
+export async function readPaperclipBackupObservation(env: Env, nowMs: number) {
+  const stored = await readState(env).catch(() => null);
+  const checked = Date.parse(stored?.last_checked_at ?? "");
+  const uploaded = Date.parse(stored?.last_uploaded_at ?? "");
+  const checkedAt = Number.isFinite(checked) && checked <= nowMs ? new Date(checked).toISOString() : null;
+  const uploadedAt = Number.isFinite(uploaded) && uploaded <= checked && checkedAt ? new Date(uploaded).toISOString() : null;
+  const checkExpiresAt = checkedAt ? checked + PAPERCLIP_BACKUP_CHECK_MAX_AGE_MS : null;
+  let state: "unknown" | "observed" | "missed" | "suspect" = "unknown";
+  if (checkExpiresAt !== null && nowMs <= checkExpiresAt) {
+    if (stored?.last_problem === "no_backups" && stored.last_uploaded_at === null) state = "missed";
+    if (stored?.last_problem === "stale" && uploadedAt) state = "missed";
+    if (stored?.last_problem === "too_small" && uploadedAt) state = "suspect";
+    if (stored?.last_result_ok && stored.last_problem === null && uploadedAt) state = "observed";
+  }
+  return {
+    state,
+    checked_at: checkedAt,
+    check_expires_at: checkExpiresAt,
+    last_uploaded_at: uploadedAt,
+    expected_max_age_hours: PAPERCLIP_BACKUP_MAX_AGE_HOURS,
+  };
 }
 
 function describe(problem: PaperclipBackupProblem, r: PaperclipBackupCheckResult): string {
@@ -226,6 +254,8 @@ export async function checkPaperclipBackupFreshness(
       last_result_ok: result.ok,
       last_checked_at: result.checkedAt,
       last_newest_key: result.newestKey,
+      last_problem: result.problem,
+      last_uploaded_at: result.newestUploadedAt,
       good_size_bytes: result.ok ? Math.max(result.recentMaxSizeBytes ?? 0, result.newestSizeBytes ?? 0) : (result.recentMaxSizeBytes ?? prior?.good_size_bytes ?? null),
       alerted_uploaded_ms: keepAlert ? newestMs : result.ok ? null : (prior?.alerted_uploaded_ms ?? null),
       // Lowered only by a message that was sent, so a slow slide or a failed send can't hide the next collapse.
