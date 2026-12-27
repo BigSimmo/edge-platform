@@ -26,9 +26,9 @@ import { ensureOpsSchema } from "./opsDb";
 import { getHubState } from "./state";
 import { listOpenIncidents } from "./incidents";
 import { MONITOR_MAX_AGE_MS, observedMonitorStatus } from "./monitorStatus";
+import { agentWorkView, readAgentAnswers, withAnswer } from "./agentAnswers";
 import { AgentCredits } from "./agentCredits";
 import { oldestWaitingWork } from "./health";
-import { readAgentAnswers, withAnswer } from "./agentAnswers";
 import { buildMonitorTargets } from "./monitor";
 import { readStopGate } from "./estop";
 import { listBackups } from "./backups";
@@ -38,6 +38,7 @@ import type { DashboardAuthResult } from "./dashboard";
 import { handleHubSearch } from "./hubSearch";
 import { ALERTS_API_PATH, ALERTS_PAGE_PATH, handleAlertSettingsRoute } from "./hubAlerts";
 import { readHubDailyReport } from "./hubDaily";
+import { isLiveReadPath } from "./hubLiveReads";
 import { HUB_CSS, HUB_JS } from "./hubPage";
 import { readAgentTalk } from "./agentTalk";
 import { PAPERCLIP_AUTH_ERROR, PAPERCLIP_KEY_REJECTED, PaperclipKeyRejected } from "./paperclipAuth";
@@ -57,9 +58,11 @@ import { computeTracker, handleLiveReport, isLiveReport, listLiveReceipts, saveT
 import { PARKED_AGENTS, isPhaseCheckin, phaseStatus } from "./hubPlan";
 import { buildDocsRegisterView, isDocsRegisterCheckin } from "./docsRegister";
 import { readBackupsOpen, readRealDrill } from "./backupGate";
+import { readPaperclipBackupView } from "./paperclipBackups";
 import { readRegistryStatus } from "./registryStatus";
 import { decisionBatch, pcHealth, systemMap, withReasons } from "./hubInsights";
-import { BACKUP_MAX_AGE_H, backupKinds, buildOpenWork, collectNeedsYou, NEEDS_YOU_MAX_AGE_MS, needsSnapshot, truncateNeedsYou, expiryRadar, mergeRegistryExpiry, pendingPrompts, rulesNeeds, switchboardPanel, WEEKLY_BACKUP_MAX_AGE_H } from "./hubPanels";
+import { BACKUP_MAX_AGE_H, backupKinds, buildOpenWork, collectNeedsYou, NEEDS_YOU_MAX_AGE_MS, needsSnapshot, newestRegular, truncateNeedsYou, expiryRadar, mergeRegistryExpiry, pendingPrompts, rulesNeeds, switchboardPanel, WEEKLY_BACKUP_MAX_AGE_H } from "./hubPanels";
+import { readSwitchboardAgents } from "./switchboardAgents";
 import { readSwitchboardWatch } from "./switchboardMonitor";
 import { parseMetrics, storeMetrics, validateMetrics, type PcMetrics } from "./pcMetrics";
 import { isRulesFingerprint, listRulesFingerprints, readCanaryReceipt, RULES_SOURCE_ID, storeRulesFingerprint, validateRulesFingerprint } from "./rulesCheckin";
@@ -369,10 +372,15 @@ async function readTracker(env: Env, checkins: readonly CheckinView[], changes: 
   return computeTracker({ receipts, rulesHash, merges: changes?.items ?? [], truncated: changes?.truncated ?? [] }, nowMs);
 }
 
+/** A job that ran but wrote "RESULT: FAIL" in its note must not show as fine. Display only: alerts keep their own rules. */
+function failedByItsNote(row: CheckinView): CheckinView {
+  return row.observed === "ok" && /^\s*RESULT:\s*FAIL/i.test(row.note ?? "") ? { ...row, observed: "fail" } : row;
+}
+
 /** Read-only summary for the hub page. */
-export async function buildHubSummary(env: Env, nowMs = Date.now()) {
+export async function buildHubSummary(env: Env, nowMs = Date.now(), owner = false) {
   const nowIso = new Date(nowMs).toISOString();
-  const [stuckRes, checkins, summary, estop, backups, cache, changes, changeWindow, incidentList, backupsOpen, realDrill, registryStatus, daily, money, taskAuth, dependencyWatch, answers, credits, nightlyBackup] = await Promise.all([
+  const [stuckRes, checkins, summary, estop, backups, cache, changes, changeWindow, incidentList, backupsOpen, realDrill, registryStatus, daily, money, taskAuth, dependencyWatch, answers, paperclipCopy, credits, nightlyBackup] = await Promise.all([
     safe(() => getHubState(env).getInboxStuck(nowMs)),
     safe(() => listCheckins(env, nowMs)),
     safe(() => getHubState(env).getSummary()),
@@ -390,11 +398,12 @@ export async function buildHubSummary(env: Env, nowMs = Date.now()) {
     safe(() => getHubState(env).paperclipKeyRejected("tasks")),
     safe(() => dependencyWatchForHub(env)),
     readAgentAnswers(env, nowMs),
+    safe(() => readPaperclipBackupView(env, nowMs)),
     AgentCredits.load(env),
     readPaperclipBackupObservation(env, nowMs),
   ]);
 
-  const allCheckins = (checkins.value ?? []).map((c) => withAnswer(c, answers));
+  const allCheckins = (checkins.value ?? []).map((c) => failedByItsNote(withAnswer(c, answers)));
   const agentItems = allCheckins.filter((a) => a.kind !== "connection" && a.kind !== "service" && !isPhaseCheckin(a) && !isDocsRegisterCheckin(a));
   if (!agentItems.some((a) => a.agent === RULES_SOURCE_ID && a.kind === "source")) {
     agentItems.push(observeCheckin({
@@ -461,17 +470,22 @@ export async function buildHubSummary(env: Env, nowMs = Date.now()) {
     reason: estop.value?.stopped ? redactSecrets(String(estop.value.reason || "")).slice(0, 120) : null,
   };
 
-  const newest = backups.value?.[0] ?? null;
+  // Only regular copies count: a one-off copy taken before a change must not turn a late schedule green.
+  const newest = newestRegular(backups.value ?? []);
   const backupAgeH = newest ? (nowMs - Date.parse(newest.created_at)) / 3600000 : null;
   const backupKindRows = backupKinds(backups.value ?? [], nowMs);
   const backupMaxAgeH =
     newest && backupKindRows.length > 0 && backupKindRows.every((k) => k.max_age_hours === WEEKLY_BACKUP_MAX_AGE_H)
       ? WEEKLY_BACKUP_MAX_AGE_H
       : BACKUP_MAX_AGE_H;
-  const backupTile: Tile & { newest_at: string | null; age_hours: number | null; max_age_hours: number; kinds: ReturnType<typeof backupKinds> } = {
-    ok: backupAgeH !== null && backupAgeH <= backupMaxAgeH,
+  const copies: ReturnType<typeof backupKinds> = [...backupKindRows, ...(paperclipCopy.value ? [paperclipCopy.value] : [])];
+  // "unread" names a copy whose state could not be read, so a missing row never looks like "all on time".
+  const unread = paperclipCopy.value ? [] : ["paperclip"];
+  const backupTile: Tile & { unread: string[]; max_age_hours: number; newest_at: string | null; age_hours: number | null; kinds: ReturnType<typeof backupKinds> } = {
+    ok: backupAgeH !== null && backupAgeH <= backupMaxAgeH && unread.length === 0 && copies.every((k) => !k.stale),
+    unread,
     as_of: nowIso,
-    kinds: backupKindRows,
+    kinds: copies,
     newest_at: newest?.created_at ?? null,
     age_hours: backupAgeH === null ? null : Math.round(backupAgeH * 10) / 10,
     max_age_hours: backupMaxAgeH,
@@ -511,7 +525,9 @@ export async function buildHubSummary(env: Env, nowMs = Date.now()) {
     .map(([k]) => k);
   const snapshot = needsSnapshot(cache.value ?? null, nowMs);
   const prompts = pendingPrompts(snapshot.approvals, nowMs);
+  const agent_work = agentWorkView(answers);
   const needs_full = collectNeedsYou({
+    agentWork: agent_work.items,
     checkins: allCheckins,
     issues: snapshot.issues,
     issuesKnown: snapshot.issuesKnown,
@@ -538,9 +554,11 @@ export async function buildHubSummary(env: Env, nowMs = Date.now()) {
       ...decisionBatch(needs_full.items),
       expires_at: cache.value ? cache.value.built_at + NEEDS_YOU_MAX_AGE_MS : null,
     },
+    owner_tasks: owner ? needs_full.owner_tasks : { known: false, items: [] },
+    agent_work,
     pc_health: pcHealth(allCheckins, nowMs),
     system_map: systemMap(registry as unknown as Record<string, unknown>, allCheckins, monitorItems),
-    open_work: buildOpenWork(cache.value, nowMs),
+    open_work: buildOpenWork(cache.value, nowMs, owner),
     prompts,
     incidents: incidentList.value ?? { open: [], ...(incidentList.error ? { error: incidentList.error } : {}) },
     plan: phaseStatus(allCheckins),
@@ -636,7 +654,7 @@ export async function buildHubV3(env: Env, nowMs = Date.now()) {
   const [checkins, cache, backups, estop] = await Promise.all([
     safe(() => listCheckins(env, nowMs)),
     safe(() => readPaperclipIssueCache(env)),
-    safe(() => listBackups(env, 1)),
+    safe(() => listBackups(env, 30)),
     safe(() => readStopGate(env, nowMs)),
   ]);
   const rows = checkins.value ?? [];
@@ -647,7 +665,7 @@ export async function buildHubV3(env: Env, nowMs = Date.now()) {
   const shaRows = db ? ((await db.prepare("SELECT path, sha FROM rule_source WHERE stale = 0 LIMIT 600").all<{ path: string; sha: string }>()).results ?? []) : [];
   const docs = await safe(() => loadDocsReport(env, new Map(shaRows.map((r) => [r.path, r.sha] as const)), nowMs));
   const threads = openThreads(issues, 40, cache.value != null);
-  const newest = backups.value?.[0] ?? null;
+  const newest = newestRegular(backups.value ?? []);
   const agentItems = rows.filter((a) => a.kind === "agent" || a.kind === "host" || a.kind === "timer");
   const review =
     rules.value && docs.value
@@ -792,6 +810,7 @@ export async function handleRulesRefreshPost(env: Env): Promise<Response> {
 export function hubHostRouteAllowed(method: string, path: string): boolean {
   if (path === ALERTS_API_PATH && method === "POST") return true;
   if (path === "/hub-api/search" || path === "/hub-api/action") return method === "POST";
+  if (isLiveReadPath(path)) return method === "GET";
   if (method !== "GET" && method !== "HEAD") return false;
   return (
     path === "/" ||
@@ -838,8 +857,11 @@ export async function handleHubRoute(request: Request, env: Env, url: URL, auth:
   }
   if (url.pathname === "/hub-api/summary") {
     const nowMs = Date.now();
-    const [summary, watch] = await Promise.all([buildHubSummary(env, nowMs), safe(() => readSwitchboardWatch(env, nowMs))]);
-    return jsonResponse({ ...summary, switchboard_watchdog: switchboardPanel(watch.value, nowMs) });
+    const owner = url.hostname === HUB_HOST && auth.via === "access" && auth.person === true && Boolean(env.HUB_ACCESS_AUD?.trim());
+    const [summary, watch, talkers] = await Promise.all([
+      buildHubSummary(env, nowMs, owner), safe(() => readSwitchboardWatch(env, nowMs)), safe(() => readSwitchboardAgents(env, nowMs)),
+    ]);
+    return jsonResponse({ ...summary, switchboard_watchdog: switchboardPanel(watch.value, nowMs), switchboard_agents: { known: talkers.error === undefined, report: talkers.value } }, 200, { "cache-control": "no-store" });
   }
   if (url.pathname === "/hub-api/v3") return jsonResponse(await buildHubV3(env));
   if (url.pathname === "/hub-api/ledger") return jsonResponse(await loadLedger(env), 200, { "cache-control": "no-store" });

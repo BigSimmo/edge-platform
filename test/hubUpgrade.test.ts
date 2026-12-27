@@ -4,7 +4,7 @@ import { HUB_JS, HUB_LOGIC_JS } from "../src/hubPage.ts";
 import { HUB_SW_JS, HUB_SW_SHELL, HUB_OFFLINE_HTML } from "../src/hubPwa.ts";
 import { renderHubHtml, hubHostRouteAllowed } from "../src/hub.ts";
 import { PLAN_PHASES, phaseStatus, isPhaseCheckin } from "../src/hubPlan.ts";
-import { backupKinds, buildNeedsYou, expiryRadar, rulesNeeds } from "../src/hubPanels.ts";
+import { backupKinds, newestRegular, buildNeedsYou, expiryRadar, rulesNeeds } from "../src/hubPanels.ts";
 
 const L = new Function(`${HUB_LOGIC_JS}; return {themeColor,applyThemeMeta,freshness,matchesQuery,mergeNeeds,subLabel};`)() as any;
 const now = Date.parse("2026-12-19T12:00:00Z");
@@ -40,7 +40,7 @@ describe("needs you", () => {
     const n = buildNeedsYou({
       checkins: [ci("codex-cloud", "agent", "fail"), ci("dot", "agent", "ok", "stale", { age_min: 50 }), ci("mail-mcp", "connection", "fail"), ci("phase-1", "source", "fail")],
       issues: [{ id: "1", identifier: "JOSA-9", title: "Approve retention", status: "in_review", owner_waiting: true }, { id: "2", title: "x", status: "blocked", owner_waiting: false }] as any,
-      backupAgeHours: 50, estopStopped: true,
+      backupAgeHours: 171, estopStopped: true,
     });
     const kinds = n.items.map((i) => i.kind);
     assert.deepEqual(kinds.slice(0, 3).sort(), ["estop", "fault", "fault"]);
@@ -77,8 +77,11 @@ describe("stale greying and panels", () => {
   });
   it("keeps the newest backup per kind and marks old ones stale", () => {
     const mk = (label: string, h: number) => ({ id: label, label, created_at: new Date(now - h * 3600000).toISOString(), size_bytes: 1, sha256: "", storage_backend: "r2", key_version: "1" }) as any;
-    const k = backupKinds([mk("paperclip-db-2026-12-19", 5), mk("paperclip-db-2026-12-18", 29), mk("hermes-vault-2026-12-15", 90)], now);
+    const k = backupKinds([mk("paperclip-db-2026-12-19", 5), mk("paperclip-db-2026-12-18", 29), mk("hermes-vault-2026-12-15", 171), mk("before-5901fb6d", 1), mk("weekly-edge-backup-test", 1)], now);
+    // A stale daily copy stays stale. A copy taken before a change, or a test, is not a regular one.
     assert.deepEqual(k.map((x) => [x.kind, x.stale]), [["hermes-vault", true], ["paperclip-db", false]]);
+    assert.equal(newestRegular([mk("before-5901fb6d", 1), mk("snapshot-20261219-193021", 135)])!.label, "snapshot-20261219-193021");
+    assert.equal(newestRegular([mk("before-5901fb6d", 1)]), null);
     assert.equal(k[1].age_hours, 5);
   });
   it("expiry radar is not connected until the registry carries a date", () => {

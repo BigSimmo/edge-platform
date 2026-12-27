@@ -393,6 +393,16 @@ export interface PublicRagSearchBinding {
   stats(): Promise<{ completed?: number; running?: number } & Record<string, unknown>>;
 }
 
+/** josh-mcp-gateway's HubReads entrypoint. Replies are untrusted shapes: hubLiveReads.ts checks every field. */
+export interface GatewayReads {
+  calendars(args: { start: string; days: number }): Promise<unknown>;
+  todos(): Promise<unknown>;
+  mail(): Promise<unknown>;
+  /** The private library, by title. For the signed-in owner page alone: an agent's key must never reach it. */
+  searchLibrary(args: { query: string }): Promise<unknown>;
+  searchMail(args: { query: string }): Promise<unknown>;
+}
+
 export interface Env {
   CLOUD_RULES_CANARY_HOST?: string;
   /** Git commit and commit time of the checkout this worker was deployed from (set at deploy time; optional). */
@@ -464,6 +474,8 @@ export interface Env {
   MAIL_MCP_TOKEN?: string;
   /** Optional hub-only bearer for the clinical-rag `/mcp` tools/list real-action check. Unset = target not added. */
   CLINICAL_RAG_TOKEN?: string;
+  /** Private binding to the gateway's read-only calendars, tasks and mail headings. Unset = those read unavailable. */
+  GATEWAY_READS?: GatewayReads;
   /** Optional hub-only bearer for the zotero-mcp `/mcp` tools/list real-action check. Unset = target not added. */
   ZOTERO_MCP_TOKEN?: string;
   /** Optional Healthchecks.io ping URL (https://hc-ping.com/...) for the outside watch. Unset = do nothing. */

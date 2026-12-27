@@ -470,7 +470,7 @@ const LN=s=>s?s[0].toUpperCase()+s.slice(1):'System';
 const CAP=s=>String(s).replace(/_/g,' ').replace(/^./,c=>c.toUpperCase());
 const NC=[
 ['cal','Calendars','Calendar',L.cal,'Personal','Personal and project calendar detail (shown live, never stored). Work calendar titles and shift times.'],
-['mail','Mail','Mail',L.gmail,'Personal','Personal and project mail (shown live, never stored). WA Health mail never appears on this dashboard.'],
+['mail','Mail','Mail',L.gmail,'Personal','Personal and WA Health mail headings are read live for the signed-in owner.'],
 ['todoist','Todoist to-dos','To-dos',L.todo,'Personal','Today and upcoming to-dos.'],
 ['suggested','Suggested tasks','Tasks',L.pc,'System','Tasks agents suggest, for you to accept, defer or dismiss.'],
 ['deferred','Deferred tasks','Tasks',L.pc,'System','Deferred tasks and their revisit dates.'],
@@ -527,7 +527,7 @@ const libDailyAt=libDaily&&(libDaily.last_seen_at||libDaily.as_of);
 const libAge=libDailyAt?ageOf(libDailyAt,ref):libMon&&(libMon.last_checked_at||libMon.as_of)?ageOf(libMon.last_checked_at||libMon.as_of,ref):9999;
 add('library',{title:'Library search',kind:'Library status',lane:'Projects',status:libSt,gray:libSt==='off',age:libAge,link:L.cf,facts:[['Public search binding',lib?(lib.binding_configured?'Configured':'Not configured'):'Not reported'],['Written answers',lib?(lib.written_answers_off?'Off (passages only)':'Enabled or not overridden'):'Not reported'],['Edge monitor (clinical-rag)',libMonSt||'no data'],['Daily library test',libDaily?(libDaySt+(libDaily.note?' · '+libDaily.note:'')+(libDailyAt?' · '+perthStamp(libDailyAt):'')):'no check-in yet']],nx:libSt==='bad'?'Check clinical-rag and the daily library test check-in.':libSt==='warn'?'Check the library monitor or daily test note.':'Public library status is read-only. Written answers stay off until approved.',kw:'library clinical rag search'});
 add('board',{title:'Agent talk',kind:'Paperclip comments',lane:'System',status:'info',gray:false,age:0,link:L.pc,facts:[['View','Open Agent talk (#talk) to load recent non-private Paperclip comments'],['Access','Read-only via /hub-api/agent-talk; requires scoped PAPERCLIP_FEED_READ_KEY'],['Caching','Never cached; private issues and comments are filtered out']],nx:'Open the Agent talk view to read recent comments.',kw:'agent talk comments board paperclip'});
-[['priv-phi','Patient-detail (PHI) guard','Patient details never leave clinical repos or reach this dashboard.'],['priv-secrets','No secrets in Git or on screen','Keys and tokens stay in Cloudflare Secrets.'],['priv-live','Mail and calendar open in their own apps','Personal and project mail and calendar detail may be shown; nothing is saved. Work calendar titles and shift times may be shown.'],['priv-wa','WA Health mail never appears here','Excluded from every view, count and popup.']].forEach(p=>add(p[0],{title:p[1],kind:'Privacy rule',age:0,task:'done',facts:[['Rule',p[2]],['Dashboard','Read-only: no action buttons']],nx:'Set by Josh on 19 Dec 2026.'}));
+[['priv-phi','Patient-detail (PHI) guard','Patient details never leave clinical repos or reach this dashboard.'],['priv-secrets','No secrets in Git or on screen','Keys and tokens stay in Cloudflare Secrets.'],['priv-live','Mail and calendar open in their own apps','Personal and project mail and calendar detail may be shown; nothing is saved. Work calendar titles and shift times may be shown.'],['priv-wa','WA Health mail is owner-only','Read-only headings from Outlook on the PC.']].forEach(p=>add(p[0],{title:p[1],kind:'Privacy rule',age:0,task:'done',facts:[['Rule',p[2]],['Dashboard','Read-only: no action buttons']],nx:'Set by Josh on 19 Dec 2026.'}));
 const parked=arr(d.parked_agents);
 arr(d.plan).forEach(p=>{const gs=p.gate_state,st=gs==='passed'?'ok':gs==='failing'?'bad':p.status==='in_progress'?'info':'off';
 add('phase-'+p.n,{title:'Phase '+p.n+' · '+p.name,kind:'Plan phase',lane:'System',status:st,age:0,pstate:p.status,link:L.edge,kw:'plan phase gate '+(p.builds||[]).join(' '),
@@ -576,8 +576,61 @@ cal:[L.cal,['Outlook Calendar','https://outlook.live.com/calendar/'],['iCloud Ca
 todoist:[L.todo],
 mail:[L.gmail,['Outlook Mail','https://outlook.live.com/mail/'],['Hostinger Mail','https://mail.hostinger.com/']]
 };
+const personalLines=(id,d)=>{
+  const stamp=s=>typeof s==='string'&&Number.isFinite(Date.parse(s))?new Date(s).toLocaleString('en-AU',{timeZone:'Australia/Perth',dateStyle:'short',timeStyle:'short'})+' Perth':null;
+  const missing=s=>s==='sign_in_needed'?'Sign in required':s==='off'?'Switched off':s==='pc_off'?'PC offline':'Unavailable';
+  if(id==='cal'){
+    const lines=[['personal','Outlook'],['stoicable','Google · Stoicable'],['examined_learning','Google · Examinedlearning']].map(([key,label])=>{
+      const source=d?.sources?.[key],at=stamp(source?.read_at);
+      if(source?.state!=='ok'||!at||!Array.isArray(d.events))return label+' · '+missing(source?.state);
+      const n=d.events.filter(e=>e.source===key).length;
+      return label+' · '+(source.partial?(n?n+' listed, incomplete':'Incomplete coverage'):n+' events')+' · '+at;
+    });
+    return ['Next 7 days, including today',...lines,'iCloud · incomplete discovery, check separately'];
+  }
+  const at=stamp(d?.read_at);
+  if(id==='mail'&&d?.accounts){
+    if(!Array.isArray(d.unread))return ['Unavailable'];
+    return [['personal','Outlook'],['stoicable','Gmail · Stoicable'],['examined_learning','Gmail · Examinedlearning'],['wa_health','WA Health']].map(([key,label])=>{
+      const a=d.accounts?.[key];
+      if(a?.state!=='ok')return label+' · '+missing(a?.state);
+      if(d.state!=='ok'||!at)return label+' · Unavailable';
+      return label+' · '+(a.partial?'Incomplete coverage':d.unread.filter(m=>m.account===key).length+' unread listed')+' · '+at;
+    }).concat('Hostinger and AgentMail are not included.');
+  }
+  if(d?.state!=='ok'||!at)return [missing(d?.state)+' · open the source app'];
+  if(!Array.isArray(d.items))return ['Unavailable'];
+  if(d.partial||d.truncated||d.withheld)return ['Incomplete task list · check Todoist for totals',at];
+  const day=ms=>new Date(ms+8*3600000).toISOString().slice(0,10);
+  const now=Date.parse(d.read_at),today=day(now),end=day(now+7*86400000);
+  const count=f=>d.items.filter(f).length;
+  return ['Today '+count(t=>t.due===today)+' · Overdue '+count(t=>t.due&&t.due<today&&!t.parked),
+    'Next 7 days after today '+count(t=>t.due>today&&t.due<=end)+' · Recurring '+count(t=>t.recurring),
+    (d.items.some(t=>!t.project)?'Inbox unknown':'Inbox '+count(t=>t.project==='Inbox'))+' · '+at];
+};
+// Reuse each summary's controls so heartbeat redraws keep pending reads and display lines.
+const personalControls=new Map();
+const makePersonalControls=id=>{
+  const status=h('div',{c:'sm',role:'status','aria-live':'polite',t:'Private summary · select Refresh to check.'});
+  const button=h('button',{type:'button',c:'alt',t:'Refresh'});
+  button.addEventListener('click',async()=>{
+    button.disabled=true;
+    status.textContent='Checking…';
+    try{
+      const data=await getJ('/hub-api/'+({cal:'my-week?days=7',todoist:'todos',mail:'mail'})[id],16000);
+      status.replaceChildren(...personalLines(id,data).map(t=>h('p',{t})));
+    }catch{status.textContent='Unavailable · check your Hub sign-in or open the source app.'}
+    finally{button.disabled=false}
+  });
+  return {button,status};
+};
+const personalCard=(id,title,sources)=>{
+  if(!personalControls.has(id))personalControls.set(id,makePersonalControls(id));
+  const {button,status}=personalControls.get(id);
+  return h('section',{c:'card'},h('div',{c:'hd'},h('h2',{t:title}),button),status,h('div',{c:'list'},sources.map(([label,url])=>h('a',{c:'row',href:url,target:'_blank',rel:'noopener noreferrer'},h('b',{t:label}),ico('ext')))));
+};
 const ncCard=(id,title)=>{const o=R[id],sources=personalSources[id];
-if(sources)return card(title||o.title,'nc',h('div',{},h('p',{c:'sm',t:'Open the app for current details. No live feed in the Hub.'}),h('div',{c:'list'},sources.map(([label,url])=>h('a',{c:'row',href:url,target:'_blank',rel:'noopener noreferrer'},h('b',{t:label}),ico('ext'))))));
+if(sources)return personalCard(id,title||o.title,sources);
 return card(title||o.title,'nc',h('div',{c:'nc'},h('div',{c:'note'},ico('lock'),h('span',{t:'Not connected yet'})),h('p',{c:'sm',t:'Will show: '+o.facts[1][1],style:'margin:8px 0'}),h('div',{c:'list'},row(id,o.title,'Details',h('span',{c:'tag',t:'Not connected'})))))};
 const pinCols=items=>{const m=h('div',{c:'tcol'}),sd=h('div',{c:'tcol tpin'});items.forEach(([k,n],i)=>{n.style.order=String(i);(k==='s'?sd:m).append(n)});return h('div',{c:'tcols'},m,sd)};
 const mcols=nodes=>h('div',{c:'mcols'},...nodes);
@@ -810,7 +863,7 @@ h('div',{c:'cloud'},h('div',{c:'tl',t:'Cloud hub · behind Cloudflare Access'}),
 const hs=h('div',{c:'homes'}),hb=(t,k)=>hs.append(h('div',{c:'home'},h('small',{t}),k));
 hb('Rules',nd('home-rules','ai-rules','file'));hb('Files',nd('drive','Google Drive','folder'));hb('Docs',nd('notion','Notion','file'));hb('Library',nd('library','Library search','db'));hb('To-dos',nd('todoist','Todoist','check'));hb('Calendar',nd('cal','Calendars','cal'));hb('Agent talk',nd('board','Agent board','share'));
 m.append(hs);return[card('System map',minAge(agentIds().concat(connIds())),m),...estateInventory(),h('p',{c:'sm',t:'Every node opens its detail. Nodes outside the selected lane are dimmed. A dashed circle shows a source that is waiting for a connection.'})]}
-function mail(){if(!D)return loading();return[ncCard('mail'),h('div',{c:'card'},h('div',{c:'note'},ico('lock'),h('span',{t:'Mail opens in your chosen app. WA Health mail never appears on this dashboard.'})))]}
+function mail(){if(!D)return loading();return[ncCard('mail'),h('div',{c:'card'},h('div',{c:'note'},ico('lock'),h('span',{t:'Mail opens in your chosen app. WA Health headings come from Outlook on your PC.'})))]}
 function more(){const ds={plan:'Phases 1 to 7 and their gates',rules:'Agents vs canonical rules',rulescheck:'Four checks per file per agent',docs:'Six shelves, owners, review dates',threads:'Open work and owners',review:'One page for the week',money:'Subscriptions and keys',backups:'ESTOP, backups, privacy',structure:'Live system map',mail:'Shown live, never stored',talk:'Recent Paperclip comments',decide:'Open questions, oldest first',pctile:'Disk, CPU, sleep, helper versions',hostmap:'Registry by host',caps:'Who can do what, now',deps:'Outages and new versions',ledger:'Agents and all work done'};
 return[h('div',{c:'list',style:'gap:10px'},['plan','rules','rulescheck','docs','threads','review','money','backups','structure','mail','talk','decide','pctile','hostmap','caps','deps','ledger'].map(k=>{const v=V.find(x=>x[0]===k);return h('button',{c:'more-i',type:'button','data-go':k},ico(v[2]),h('span',{c:'t'},v[1],h('small',{t:ds[k],style:'display:block'})),ico('chev'))}))]}
 /* ===== F206 / F204 / F175 / F58: reasons, decisions, PC health, host map (text only, built with h()) ===== */
@@ -1028,7 +1081,7 @@ const find=async()=>{const query=inp.value.trim();if(!query)return;searchCtrl?.a
 try{const response=await fetch('/hub-api/search',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify({query}),signal:ctrl.signal});
 if(!response.ok)throw new Error('search');const data=await response.json();if(ctrl.signal.aborted||!results.isConnected)return;
 if(data.estop){results.replaceChildren(h('p',{c:'empty',t:'Search paused by ESTOP.'}));return}
-results.replaceChildren(...Object.entries(data.sources).map(([id,source])=>h('section',{},h('h3',{t:names[id]}),
+results.replaceChildren(...Object.entries(data.sources).map(([id,source])=>h('section',{},h('h3',{t:names[id]}),source.note&&h('p',{c:'sm',t:source.note}),
 source.status!=='ok'?h('p',{c:'empty',t:CAP(source.status)}):source.items.length?source.items.map(item=>{
 const title=item.subject||item.title;return h('div',{c:'po'},h('span',{c:'rm'},item.link?h('a',{href:item.link,target:'_blank',rel:'noopener noreferrer',t:title}):h('b',{t:title}),item.date&&h('small',{t:item.date})))
 }):h('p',{c:'empty',t:'No matches'}))));

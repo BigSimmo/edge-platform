@@ -267,7 +267,7 @@ export async function readCappedText(resp: Response, max: number): Promise<strin
 }
 
 /** JSON body, or the last `data:` JSON event when the server answers as text/event-stream (MCP streamable HTTP). */
-function parseActionBody(text: string, contentType: string): unknown {
+export function parseActionBody(text: string, contentType: string): unknown {
   if (!/text\/event-stream/i.test(contentType)) return JSON.parse(text);
   const data = text.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).filter(Boolean);
   return JSON.parse(data[data.length - 1] ?? "");
