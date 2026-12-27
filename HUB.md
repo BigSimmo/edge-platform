@@ -28,7 +28,7 @@ Record the new revision here and include the generated change in the same PR.
 ## Privacy rules (josh, 19 Dec 2026 14:57 AWST)
 - Personal and project mail and calendar detail may be shown live on the dashboard but are NEVER stored.
 - Work calendar titles and shift times may be shown.
-- The owner-only Mail view includes WA Health headings through the existing PC bridge when enabled. The classic summary counts these separately. Personal search and shared summaries remain separate.
+- The owner-only Mail view has separate personal and WA Health sections. The personal summary requires `workMailExcluded: true` and excludes work mail and forwarded rows. The WA Health section shows screened flagged and unread Inbox headings with its own source status and timestamp.
 - Hub search (`POST /hub-api/search`) is owner-only: it exists only on the hub hostname, needs `HUB_ACCESS_AUD` plus an Access assertion with an email (no service tokens, no Bearer) and fails closed (401) when `HUB_ACCESS_AUD` is unset. WA Health mail filtering relies on the PC endpoint `/api/mail/search/hub`, which returns only personal mail; the worker does not filter WA Health mail itself.
 - No secrets, no patient details, read-only (no action buttons).
 
