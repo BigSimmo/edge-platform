@@ -1300,3 +1300,15 @@ describe("8. L2-23 Real read-only Edge Hub bindings, scrubbing, and fail-closed 
     }
   });
 });
+
+it("bounds body consumption after headers and withholds upstream error text", async () => {
+  const responseEnv = (response: Response) => ({
+    ...BASE_ENV, EDGE_HUB: { fetch: async () => response },
+  });
+  const stalled = await fetchEdgeHubGet(responseEnv(new Response(new ReadableStream())), "/api/estop", undefined, { timeoutMs: 25 });
+  assert.equal(stalled.ok, false);
+  if (!stalled.ok) assert.equal(stalled.error, "edge_hub_timeout");
+  const refused = await fetchEdgeHubGet(responseEnv(new Response("private example", { status: 500 })), "/api/estop");
+  assert.equal(refused.ok, false);
+  if (!refused.ok) assert.equal(refused.detail, "Edge Hub returned HTTP 500");
+});
