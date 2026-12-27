@@ -262,6 +262,15 @@ describe("Wave 2 L1.8: Per-client tool allow-lists, readonly PC cmd, and Grok-bo
     });
     assert.equal(phiRes.ok, false);
     assert.equal(phiRes.error, "blocked_patient_store_send_filter");
+
+    // The same made-up details written as JSON escapes are caught after decoding.
+    const escaped = `{"ok":true,"note":"\\u0050atient: Jane Citizen \\u0055MRN A1234567"}`;
+    const escapedRes = await executeReadonlyPcCommand(enabledEnv, "health", {
+      route: "primary",
+      fetcher: (async () => new Response(escaped)) as typeof fetch,
+    });
+    assert.equal(escapedRes.ok, false);
+    assert.equal(escapedRes.error, "blocked_patient_store_send_filter");
   });
 });
 

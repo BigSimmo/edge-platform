@@ -10,7 +10,7 @@ import {
 import { readStopGate } from "./estop";
 import { resolveAccessAndBridgeAuth } from "./monitor";
 import { parseCheckinKeys, sha256Hex } from "./checkinKeys";
-import { fetchReadonlyPcResponse, protectReadonlyPcReceipt } from "./readonlyPcTransport";
+import { fetchReadonlyPcResponse, protectReadonlyPcReceipt } from "./readonly-pc-guard";
 
 export const READONLY_PC_CMD_TIMEOUT_MS = 20_000;
 

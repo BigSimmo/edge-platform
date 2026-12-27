@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fetchReadonlyPcResponse, parseReadonlyPcReceipt, protectReadonlyPcReceipt } from "../src/readonlyPcTransport.ts";
+import { fetchReadonlyPcResponse, parseReadonlyPcReceipt, protectReadonlyPcReceipt } from "../src/readonly-pc-guard.ts";
 const url = "https://synthetic.invalid/api/pc-cmd/readonly";
 const init: RequestInit = { method: "POST", body: "{}" };
 const fake = (response: Response): typeof fetch => (async () => response) as typeof fetch;
