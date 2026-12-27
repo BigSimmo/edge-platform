@@ -551,6 +551,7 @@ describe("search_everywhere: 14 Dec 2026 filters", () => {
 
 describe("search_everywhere: GitHub excludes PsychSift (Josh, 14 Dec 2026)", () => {
   it("drops PsychSift results and results with no GitHub repo link", () => {
+    assert.equal(isAllowedGithubResult({ link: "https://github.com/BigSimmo/demo", url: "https://github.com/BigSimmo/PsychSift" }), false);
     assert.equal(isAllowedGithubResult({ link: "https://github.com/BigSimmo/demo/issues/1" }), true);
     assert.equal(isAllowedGithubResult({ link: "https://github.com/BigSimmo/PsychSift/pull/2" }), false);
     assert.equal(isAllowedGithubResult({ url: "https://github.com/bigsimmo/psychsift/blob/x/a.ts" }), false);

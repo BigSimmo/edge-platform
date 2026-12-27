@@ -36,7 +36,7 @@ try {
         }
     }
     $intake = @($queues | Where-Object queue_name -eq 'josh-edge-intake')
-    $hub = @($intake.consumers | Where-Object script -eq 'josh-edge-hub')
+    $hub = @($intake.consumers | Where-Object { $_.script_name -eq 'josh-edge-hub' -or ($null -eq $_.script_name -and $_.script -eq 'josh-edge-hub') })
     if ($hub.Count -ne 1) { $issues += 'Intake consumer missing or ambiguous' }
     elseif ($hub[0].dead_letter_queue -ne 'josh-edge-intake-failed' -or
             $queues.queue_name -notcontains 'josh-edge-intake-failed') {
