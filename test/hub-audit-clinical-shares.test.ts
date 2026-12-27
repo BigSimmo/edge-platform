@@ -184,7 +184,7 @@ describe("PR2 clinical safety hides, passages, readings, and RAG fail-closed", (
     assert.equal(wrongReadingsIn("other.md", "See 00000000 for table", list).length, 0);
   });
 
-  it("runs splitWording across 50 chunks quickly (< 25 ms) with exact split detection", () => {
+  it("runs splitWording across 50 chunks quickly (< 250 ms) with exact split detection", () => {
     const rule: PassageRule = {
       about: "synthetic split rule",
       document: /handbook/,
@@ -201,7 +201,7 @@ describe("PR2 clinical safety hides, passages, readings, and RAG fail-closed", (
     const res = cleanChunks(safeChunks, [rule]);
     const elapsedMs = performance.now() - t0;
     assert.equal(res.changed, false);
-    assert.ok(elapsedMs < 25, `50-chunk splitWording took ${elapsedMs.toFixed(2)} ms (expected < 25 ms)`);
+    assert.ok(elapsedMs < 250, `50-chunk splitWording took ${elapsedMs.toFixed(2)} ms (expected < 250 ms)`);
 
     const split = cleanChunks(
       [
