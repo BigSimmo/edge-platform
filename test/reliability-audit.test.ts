@@ -13,6 +13,7 @@ import { listCheckins } from "../src/hub.ts";
 import { ensureOpsSchema } from "../src/opsDb.ts";
 import { runFinishedTaskCopyCheck } from "../src/finishedTaskCopy.ts";
 import { redeliverFailedGithubWebhooks } from "../src/webhookRedelivery.ts";
+import { sendTelegramMessage } from "../src/telegram.ts";
 import type { Env } from "../src/types.ts";
 
 function memoryD1() {
@@ -341,3 +342,34 @@ describe("schema.sql parity, finishedTaskCopy bounds, and webhookRedelivery fetc
     }
   });
 });
+
+describe("telegram error redaction and default timeout", () => {
+  it("strips bot token and secrets from HTTP and network errors while keeping Telegram HTTP prefix and AbortSignal", async () => {
+    const origFetch = globalThis.fetch;
+    const token = "syn-bot-token-000";
+    const env = { TELEGRAM_BOT_TOKEN: token, TELEGRAM_CHAT_ID: "12345" } as unknown as Env;
+    try {
+      let seenSignal: AbortSignal | null | undefined;
+      globalThis.fetch = async (_url, init) => {
+        seenSignal = init?.signal;
+        return new Response(`bad https://api.telegram.org/bot${token}/sendMessage`, { status: 401 });
+      };
+      const httpErr = await sendTelegramMessage(env, "hi");
+      assert.equal(httpErr.ok, false);
+      assert.ok(seenSignal instanceof AbortSignal);
+      assert.match(httpErr.error ?? "", /^Telegram HTTP 401: /);
+      assert.equal((httpErr.error ?? "").includes(token), false);
+
+      globalThis.fetch = async () => {
+        throw new Error(`connect failed for https://api.telegram.org/bot${token}/sendMessage`);
+      };
+      const netErr = await sendTelegramMessage(env, "hi");
+      assert.equal(netErr.ok, false);
+      assert.equal((netErr.error ?? "").includes(token), false);
+      assert.match(netErr.error ?? "", /\[REDACTED\]/);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});
+

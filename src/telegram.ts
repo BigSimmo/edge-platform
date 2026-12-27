@@ -11,6 +11,13 @@ export function getApprovalTelegramChatId(env: Env): string {
   return (env.TELEGRAM_APPROVAL_CHAT_ID || "").trim() || (env.TELEGRAM_CHAT_ID || "").trim();
 }
 
+const DEFAULT_TELEGRAM_TIMEOUT_MS = 10_000;
+
+function sanitizeTelegramError(raw: string, token: string): string {
+  const withoutToken = token ? raw.split(token).join("[REDACTED]") : raw;
+  return redactSecrets(withoutToken).slice(0, 160);
+}
+
 export async function sendTelegramMessage(
   env: Env,
   text: string,
@@ -22,6 +29,7 @@ export async function sendTelegramMessage(
     return { ok: false, error: "TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not configured" };
   }
   const safeText = redactSecrets(text).slice(0, 3800);
+  const timeoutMs = options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : DEFAULT_TELEGRAM_TIMEOUT_MS;
   try {
     const payload: Record<string, unknown> = { chat_id: chatId, text: safeText };
     if (options.replyMarkup) {
@@ -29,18 +37,19 @@ export async function sendTelegramMessage(
     }
     const resp = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: "POST",
-      ...(options.timeoutMs ? { signal: AbortSignal.timeout(options.timeoutMs) } : {}),
+      signal: AbortSignal.timeout(timeoutMs),
       headers: { "content-type": "application/json; charset=utf-8" },
       body: JSON.stringify(payload),
     });
     if (!resp.ok) {
       const errText = await resp.text().catch(() => "");
-      return { ok: false, error: `Telegram HTTP ${resp.status}: ${errText.slice(0, 160)}` };
+      return { ok: false, error: `Telegram HTTP ${resp.status}: ${sanitizeTelegramError(errText, token)}` };
     }
     const data = (await resp.json().catch(() => null)) as { ok?: boolean; result?: { message_id?: number } } | null;
     return { ok: data?.ok !== false, messageId: data?.result?.message_id };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: sanitizeTelegramError(msg, token) };
   }
 }
 
@@ -64,6 +73,7 @@ export async function answerTelegramCallback(
   try {
     const resp = await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
       method: "POST",
+      signal: AbortSignal.timeout(DEFAULT_TELEGRAM_TIMEOUT_MS),
       headers: { "content-type": "application/json; charset=utf-8" },
       body: JSON.stringify({
         callback_query_id: callbackQueryId,
@@ -89,6 +99,7 @@ export async function editApprovalTelegramMessage(
   try {
     const resp = await fetch(`https://api.telegram.org/bot${token}/editMessageText`, {
       method: "POST",
+      signal: AbortSignal.timeout(DEFAULT_TELEGRAM_TIMEOUT_MS),
       headers: { "content-type": "application/json; charset=utf-8" },
       body: JSON.stringify({
         chat_id: chatId,
@@ -112,6 +123,7 @@ export async function sendApprovalChatAction(env: Env, action: "typing" | "uploa
   try {
     const resp = await fetch(`https://api.telegram.org/bot${token}/sendChatAction`, {
       method: "POST",
+      signal: AbortSignal.timeout(DEFAULT_TELEGRAM_TIMEOUT_MS),
       headers: { "content-type": "application/json; charset=utf-8" },
       body: JSON.stringify({ chat_id: chatId, action }),
     });
