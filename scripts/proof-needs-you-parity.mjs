@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // B11 gate (JOSA-1020): the hub's Needs-you list must match Paperclip's open tasks assigned to josh, exactly.
 // Run daily; the gate passes after 3 consecutive days of [PROOF] ... MATCH.
-// Env: HUB_URL (default https://hub.joshsimpson.me), EDGE_HUB_TOKEN, PAPERCLIP_URL, PAPERCLIP_API_KEY, PAPERCLIP_COMPANY_ID.
+// Env: HUB_URL (default https://edge.joshsimpson.me), EDGE_HUB_TOKEN, PAPERCLIP_URL, PAPERCLIP_API_KEY, PAPERCLIP_COMPANY_ID.
 // Prints identifiers only (never titles). Exit 0 = match, 1 = mismatch, 2 = could not read a side.
 //
 // Optional: --ledger <file> appends today's result (Perth day, result, count; no ids or titles) to a JSON-lines
@@ -109,7 +109,7 @@ const rows = (v) => (Array.isArray(v) ? v : v?.issues ?? v?.items ?? v?.data ?? 
 async function check(env) {
   const need = ["EDGE_HUB_TOKEN", "PAPERCLIP_URL", "PAPERCLIP_API_KEY", "PAPERCLIP_COMPANY_ID"].filter((k) => !env[k]);
   if (need.length) return { code: 2, result: "SKIPPED", line: `[PROOF] needs-you-parity: SKIPPED (missing ${need.join(", ")})` };
-  const hub = (env.HUB_URL || "https://hub.joshsimpson.me").replace(/\/+$/, "");
+  const hub = (env.HUB_URL || "https://edge.joshsimpson.me").replace(/\/+$/, "");
   const pc = env.PAPERCLIP_URL.replace(/\/+$/, "");
   try {
     const want = new Set();

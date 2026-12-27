@@ -1341,6 +1341,39 @@ it("bounds body consumption after headers and withholds upstream error text", as
     assert.equal(tooLargeStream.status, 502);
     assert.equal(tooLargeStream.error, "edge_hub_response_too_large");
   }
+
+  // Timeout cancels the stream reader and absorbs a rejecting cancel() without leaking.
+  let cancelledOnTimeout = false;
+  const cancellingStream = new ReadableStream({
+    cancel() {
+      cancelledOnTimeout = true;
+      return Promise.reject(new Error("cancel_failed"));
+    },
+  });
+  const timeoutCancelRes = await fetchEdgeHubGet(responseEnv(new Response(cancellingStream)), "/api/estop", undefined, { timeoutMs: 25 });
+  assert.equal(timeoutCancelRes.ok, false);
+  if (!timeoutCancelRes.ok) assert.equal(timeoutCancelRes.error, "edge_hub_timeout");
+  assert.equal(cancelledOnTimeout, true);
+
+  // AbortError from reader.read() cancels the reader before releasing its lock.
+  const events: string[] = [];
+  const abortBody = {
+    getReader() {
+      return {
+        read: async () => { throw new DOMException("aborted", "AbortError"); },
+        cancel: async () => { events.push("cancel"); throw new Error("cancel_failed"); },
+        releaseLock: () => { events.push("release"); },
+      };
+    },
+  };
+  const abortRes = await fetchEdgeHubGet(
+    responseEnv({ ok: true, status: 200, headers: new Headers(), body: abortBody } as unknown as Response),
+    "/api/estop",
+  );
+  assert.equal(abortRes.ok, false);
+  if (!abortRes.ok) assert.equal(abortRes.error, "edge_hub_invalid_json");
+  assert.deepEqual(events, ["cancel", "release"]);
+  await new Promise((resolve) => setTimeout(resolve, 10));
 });
 
 it("redacts string arrays under secret keys and exposes agent_stops, retired Crosswalk flag, and stuck queue counts", async () => {

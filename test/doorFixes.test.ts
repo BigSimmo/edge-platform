@@ -156,9 +156,10 @@ describe("ops query and share links (EF-job2-06)", () => {
 
   it("still reads the other tables, with joins and subqueries", async () => {
     const { env } = setup();
-    for (const table of ["monitor_history", "webhook_audit", "watcher_snapshots", "alert_digest_queue", "alert_digest_sent", "rule_source", "approvals"]) {
+    for (const table of ["monitor_history", "webhook_audit", "watcher_snapshots", "alert_digest_queue", "alert_digest_sent", "rule_source"]) {
       assert.equal((await runReadOnlyOpsQuery(env, `SELECT COUNT(*) AS c FROM ${table}`)).count, 1, table);
     }
+    assert.throws(() => validateReadOnlySelectSql("SELECT COUNT(*) AS c FROM approvals"), /not readable/);
     const joined = await runReadOnlyOpsQuery(env, "SELECT w.id FROM watcher_snapshots w LEFT JOIN monitor_history m ON m.target = w.id WHERE w.id IN (SELECT id FROM watcher_snapshots)");
     assert.equal(joined.count, 3);
   });
@@ -233,6 +234,56 @@ describe("shared files (A1-SEC-03)", () => {
       assert.match(res.headers.get("content-disposition") ?? "", /^attachment;/);
       assert.equal(res.headers.get("x-content-type-options"), "nosniff");
     }
+  });
+
+  it("strips CR/LF from share contentType on store/return and deletes expired R2 objects on 410", async () => {
+    const { env, r2 } = setup();
+    const made = await createShareLink(env, {
+      filename: "note.txt",
+      content_type: "text/plain\r\nX-Injected: bad\n",
+      content: "harmless note",
+    });
+    assert.doesNotMatch(made.contentType, /[\r\n]/);
+    const storedRow = await env.OPS_DB!.prepare("SELECT content_type, r2_key FROM share_links WHERE token = ?")
+      .bind(made.token)
+      .first<{ content_type: string; r2_key: string }>();
+    assert.ok(storedRow);
+    assert.doesNotMatch(storedRow.content_type, /[\r\n]/);
+    const okRes = await servePublicShare(env, made.token);
+    assert.equal(okRes.status, 200);
+    assert.doesNotMatch(okRes.headers.get("content-type") ?? "", /[\r\n]/);
+
+    // Legacy rows containing CR/LF are also sanitised on return.
+    await env.OPS_DB!.prepare("UPDATE share_links SET content_type = ? WHERE token = ?")
+      .bind("text/plain\r\nX-Legacy: 1", made.token)
+      .run();
+    const legacyRes = await servePublicShare(env, made.token);
+    assert.equal(legacyRes.status, 200);
+    assert.equal(legacyRes.headers.get("content-type"), "text/plainX-Legacy: 1");
+
+    await env.OPS_DB!.prepare("UPDATE share_links SET content_type = ? WHERE token = ?")
+      .bind("\r\n", made.token)
+      .run();
+    const fallbackRes = await servePublicShare(env, made.token);
+    assert.equal(fallbackRes.status, 200);
+    assert.equal(fallbackRes.headers.get("content-type"), "application/octet-stream");
+
+    // Expired links opportunistically delete their R2 object before returning 410.
+    assert.equal(r2.objects.has(storedRow.r2_key), true);
+    await env.OPS_DB!.prepare("UPDATE share_links SET expires_at = ? WHERE token = ?")
+      .bind("2020-01-01T00:00:00.000Z", made.token)
+      .run();
+    const expiredRes = await servePublicShare(env, made.token);
+    assert.equal(expiredRes.status, 410);
+    assert.equal(r2.objects.has(storedRow.r2_key), false);
+
+    // Failed R2 delete does not block the 410 response.
+    const failingDeleteEnv = {
+      ...env,
+      BACKUPS_R2: { ...r2, async delete() { throw new Error("r2_unavailable"); } },
+    } as unknown as Env;
+    const still410 = await servePublicShare(failingDeleteEnv, made.token);
+    assert.equal(still410.status, 410);
   });
 });
 

@@ -22,6 +22,7 @@ const READ_TIMEOUT_MS = 15_000;
 const MAX_TEXT = 400_000;
 const MAX_XML_BYTES = 4 * 1024 * 1024;
 const MAX_PARTS = 200;
+const MAX_ZIP_ENTRIES = 2000;
 const WORD_PART = /^(word\/(glossary\/)?(document|header|footer|footnotes|endnotes|comments|commentsIds|commentsExtended|people|numbering)\d*|docProps\/(core|app|custom)|customXml\/item\d+)\.xml$/i;
 /** Everything else in a Word file that can hold content but isn't read. */
 const WORD_UNREAD = /^(word\/)?(glossary\/)?(media|embeddings|charts|diagrams|graphics|activeX)\/.|afchunk/i;
@@ -60,9 +61,11 @@ function zipEntries(bytes: Uint8Array): { name: string; locked: boolean; method:
   let end = bytes.length - 22;
   while (end >= 0 && view.getUint32(end, true) !== 0x06054b50) end--;
   if (end < 0) throw new Error("not_a_zip");
+  const count = view.getUint16(end + 10, true);
+  if (count > MAX_ZIP_ENTRIES) throw new Error("too_many_entries");
   const entries = [];
   let at = view.getUint32(end + 16, true);
-  for (let i = view.getUint16(end + 10, true); i > 0; i--) {
+  for (let i = count; i > 0; i--) {
     if (at + 46 > end || view.getUint32(at, true) !== 0x02014b50) throw new Error("bad_zip");
     const nameLength = view.getUint16(at + 28, true);
     const extraLength = view.getUint16(at + 30, true);

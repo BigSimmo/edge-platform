@@ -144,12 +144,15 @@ export async function createShareLink(env: Env, input: CreateShareInput) {
     throw new Error(`Share payload exceeds ${MAX_SHARE_BYTES} byte limit`);
   }
 
-  const contentType =
-    typeof input.content_type === "string" && input.content_type.trim()
-      ? input.content_type.trim().slice(0, 120)
-      : hasText
-        ? "text/plain; charset=utf-8"
-        : "application/octet-stream";
+  const rawContentType =
+    typeof input.content_type === "string"
+      ? input.content_type.replace(/[\r\n]/g, "").trim().slice(0, 120)
+      : "";
+  const contentType = rawContentType
+    ? rawContentType
+    : hasText
+      ? "text/plain; charset=utf-8"
+      : "application/octet-stream";
 
   const binary = !hasText && hasBinaryHeader(bytes);
   const namedAsText = isTextContentType(contentType, safeFilename);
@@ -264,6 +267,9 @@ export async function servePublicShare(env: Env, token: string): Promise<Respons
 
   const expired = Date.now() >= Date.parse(row.expires_at);
   if (row.revoked_at || expired) {
+    if (expired && typeof env.BACKUPS_R2.delete === "function") {
+      await env.BACKUPS_R2.delete(row.r2_key).catch(() => {});
+    }
     return jsonResponse(
       { error: "share_gone", detail: row.revoked_at ? "Share link was revoked" : "Share link expired" },
       410,
@@ -278,10 +284,12 @@ export async function servePublicShare(env: Env, token: string): Promise<Respons
   await db.prepare("UPDATE share_links SET downloads = downloads + 1 WHERE token = ?").bind(token).run();
 
   const headerFilename = row.filename.replace(/["\\\r\n]/g, "_");
+  const safeContentType =
+    (row.content_type || "").replace(/[\r\n]/g, "").trim() || "application/octet-stream";
   return new Response(obj.body, {
     status: 200,
     headers: {
-      "content-type": row.content_type || "application/octet-stream",
+      "content-type": safeContentType,
       "content-disposition": `attachment; filename="${headerFilename}"`,
       "cache-control": "no-store, no-cache, must-revalidate",
       pragma: "no-cache",
