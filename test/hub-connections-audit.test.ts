@@ -165,5 +165,61 @@ describe("hub connections and UI audit fixes", () => {
     assert.equal(summary.library.binding_configured, true);
     assert.equal(summary.library.written_answers_off, true);
     assert.equal(summary.needs_you.items.some((i) => i.kind === "backup"), false);
+
+    // >12 backup kinds: 12 weekly kinds alphabetically before a daily kind must still use 36 h.
+    const kvEnv = {
+      OAUTH_KV: {
+        get: async (key: string) => key === PAPERCLIP_BACKUP_STATE_KEY ? JSON.stringify({
+          last_result_ok: true, last_checked_at: stamp, last_newest_key: "daily/paperclip-cloud-" + name + ".tar.gz.age"
+        }) : null,
+      } as unknown as KVNamespace,
+    };
+    const twelveWeekly = Array.from({ length: 12 }, (_, i) => mkSnap(`${String.fromCharCode(97 + i)}-weekly-2026-12-25`, 50));
+    const mixedEnv = {
+      ...weeklyOnlyEnv,
+      ...kvEnv,
+      HUB_STATE: {
+        idFromName: () => "p",
+        get: () => ({
+          getSummary: async () => ({ monitors: [], inboxQueued: 0 }),
+          listBackupSnapshots: async () => [...twelveWeekly, mkSnap("z-daily-2026-12-25", 50)],
+        }),
+      },
+    } as unknown as Env;
+    const mixed = await buildHubSummary(mixedEnv, NOW);
+    assert.equal(mixed.tiles.backups.max_age_hours, BACKUP_MAX_AGE_H);
+    assert.equal(mixed.tiles.backups.ok, false);
+
+    // A 13th one-off copy must not force daily policy when all regular kinds are weekly.
+    const withOneOffEnv = {
+      ...weeklyOnlyEnv,
+      ...kvEnv,
+      HUB_STATE: {
+        idFromName: () => "p",
+        get: () => ({
+          getSummary: async () => ({ monitors: [], inboxQueued: 0 }),
+          listBackupSnapshots: async () => [...twelveWeekly, mkSnap("z-manual-2026-12-25", 50)],
+        }),
+      },
+    } as unknown as Env;
+    const withOneOff = await buildHubSummary(withOneOffEnv, NOW);
+    assert.equal(withOneOff.tiles.backups.max_age_hours, WEEKLY_BACKUP_MAX_AGE_H);
+    assert.equal(withOneOff.tiles.backups.ok, true);
+
+    // 13 regular weekly kinds stay on the 192 h weekly window.
+    const allWeeklyEnv = {
+      ...weeklyOnlyEnv,
+      ...kvEnv,
+      HUB_STATE: {
+        idFromName: () => "p",
+        get: () => ({
+          getSummary: async () => ({ monitors: [], inboxQueued: 0 }),
+          listBackupSnapshots: async () => [...twelveWeekly, mkSnap("m-weekly-2026-12-25", 50)],
+        }),
+      },
+    } as unknown as Env;
+    const allWeekly = await buildHubSummary(allWeeklyEnv, NOW);
+    assert.equal(allWeekly.tiles.backups.max_age_hours, WEEKLY_BACKUP_MAX_AGE_H);
+    assert.equal(allWeekly.tiles.backups.ok, true);
   });
 });

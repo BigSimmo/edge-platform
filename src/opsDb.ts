@@ -304,10 +304,10 @@ export async function runReadOnlyOpsQuery(
 export async function pruneOpsDb(
   env: Env,
   options: { monitorRetentionDays?: number; noiseRetentionDays?: number; nowMs?: number } = {},
-): Promise<{ ok: boolean; monitorDeleted: number; noiseDeleted: number }> {
+): Promise<{ ok: boolean; monitorDeleted: number; noiseDeleted: number; sharesDeleted: number }> {
   const db = await ensureOpsSchema(env);
   if (!db) {
-    return { ok: false, monitorDeleted: 0, noiseDeleted: 0 };
+    return { ok: false, monitorDeleted: 0, noiseDeleted: 0, sharesDeleted: 0 };
   }
   const nowMs = options.nowMs ?? Date.now();
   const monitorDays = Math.max(1, Math.min(365, Math.floor(options.monitorRetentionDays ?? 30)));
@@ -336,9 +336,39 @@ export async function pruneOpsDb(
     if (!/no such table/i.test(err instanceof Error ? err.message : String(err))) throw err;
   }
 
+  let sharesDeleted = 0;
+  const staleShares = await db
+    .prepare(
+      "SELECT token, r2_key FROM share_links WHERE expires_at < ? OR (revoked_at IS NOT NULL AND revoked_at < ?) LIMIT 200",
+    )
+    .bind(noiseCutoff, noiseCutoff)
+    .all<{ token: string; r2_key: string }>();
+  const shareRows = Array.isArray(staleShares.results) ? staleShares.results : [];
+  if (shareRows.length > 0) {
+    if (env.BACKUPS_R2 && typeof env.BACKUPS_R2.delete === "function") {
+      for (const row of shareRows) {
+        if (row.r2_key) {
+          await env.BACKUPS_R2.delete(row.r2_key).catch(() => {});
+        }
+      }
+    }
+    for (let i = 0; i < shareRows.length; i += 50) {
+      const chunk = shareRows.slice(i, i + 50);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const delRes = await db
+        .prepare(
+          `DELETE FROM share_links WHERE token IN (${placeholders}) AND (expires_at < ? OR (revoked_at IS NOT NULL AND revoked_at < ?))`,
+        )
+        .bind(...chunk.map((r) => r.token), noiseCutoff, noiseCutoff)
+        .run();
+      sharesDeleted += Number(delRes.meta?.changes ?? 0);
+    }
+  }
+
   return {
     ok: true,
     monitorDeleted: Number(monRes.meta?.changes ?? 0),
     noiseDeleted: Number(noiseRes.meta?.changes ?? 0),
+    sharesDeleted,
   };
 }

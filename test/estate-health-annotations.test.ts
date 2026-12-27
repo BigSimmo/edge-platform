@@ -18,7 +18,7 @@ type Summary = {
   monitors: { total: number; up: number; degraded: number; down: number; unknown: number; maxLatencyMs: number | null; avgLatencyMs: number | null; targets: Array<{ target: string; status: string; latencyMs: number }> };
   inbox: { known: boolean; total: number | null; pending: number | null; delivered: number | null; acked: number | null; expired: number | null; queuedWithFailedAttempts: number | null; byTarget: Record<string, Record<string, number>> | null };
   alertEvents: { known: boolean; pending: number | null };
-  queues: { deadLetter: string; depthAvailable: boolean };
+  queues: { deadLetter: string; depthAvailable: boolean; intakeBacklog: number | null; deadLetterBacklog: number | null; note: string };
   problems: string[];
 };
 
@@ -297,8 +297,49 @@ describe("estate_health_summary", () => {
     assert.equal(s.inbox.pending, 0);
     assert.equal(s.queues.deadLetter, "josh-edge-intake-failed");
     assert.equal(s.queues.depthAvailable, false);
+    assert.equal(s.queues.intakeBacklog, null);
+    assert.equal(s.queues.deadLetterBacklog, null);
     assert.ok(!Number.isNaN(Date.parse(s.generatedAt)));
     assert.deepEqual(s.problems, []);
+  });
+
+  it("reads optional queue metrics bindings and fails safe when absent, invalid, or throwing", async () => {
+    const f = createRealStateFixture();
+    const bothEnv = {
+      ...f.env,
+      INTAKE_QUEUE: { metrics: async () => ({ backlogCount: 4 }) },
+      RECOVERY_QUEUE: { metrics: async () => ({ backlogCount: 1 }) },
+    } as unknown as Env;
+    const both = await summary(bothEnv);
+    assert.equal(both.queues.depthAvailable, true);
+    assert.equal(both.queues.intakeBacklog, 4);
+    assert.equal(both.queues.deadLetterBacklog, 1);
+
+    const partialEnv = {
+      ...f.env,
+      INTAKE_QUEUE: { metrics: async () => ({ backlogCount: 0 }) },
+      RECOVERY_QUEUE: { metrics: async () => { throw new Error("secret queue error"); } },
+    } as unknown as Env;
+    const partial = await summary(partialEnv);
+    assert.equal(partial.queues.depthAvailable, true);
+    assert.equal(partial.queues.intakeBacklog, 0);
+    assert.equal(partial.queues.deadLetterBacklog, null);
+    assert.ok(!JSON.stringify(partial).includes("secret queue error"));
+
+    const invalidEnv = {
+      ...f.env,
+      INTAKE_QUEUE: { metrics: async () => ({ backlogCount: -1 }) },
+      RECOVERY_QUEUE: { metrics: async () => ({ backlogCount: 1.5 }) },
+    } as unknown as Env;
+    const invalid = await summary(invalidEnv);
+    assert.equal(invalid.queues.depthAvailable, false);
+    assert.equal(invalid.queues.intakeBacklog, null);
+    assert.equal(invalid.queues.deadLetterBacklog, null);
+
+    const tools = await listAll(f.env);
+    const desc = tools.get("estate_health_summary")?.description ?? "";
+    assert.match(desc, /metrics\(\)/);
+    assert.doesNotMatch(desc, /not readable from the Worker/);
   });
 
   it("happy path: all monitors up, inbox counts by status and target", async () => {
