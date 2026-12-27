@@ -204,6 +204,20 @@ it("calls only api.telegram.org for allowlisted bots, rejects unknown bots with 
     );
     assert.equal(upload.status, 200);
     assert.equal(known.calls.length, callsBeforeOversized + 2);
+    // A declared upload is passed on as the same stream, so its length still reaches Telegram.
+    const declared = new Request(`https://notary.example/bot${TOKEN}/sendDocument`, {
+      method: "POST",
+      headers: { "content-type": "multipart/form-data; boundary=x", "content-length": "5" },
+      body: new Uint8Array(5),
+    });
+    const stub = globalThis.fetch;
+    let forwarded: BodyInit | null | undefined;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      forwarded = init?.body;
+      return new Response("{}", { headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    try { await worker.fetch(declared, known.env, noopCtx); } finally { globalThis.fetch = stub; }
+    assert.ok(forwarded && forwarded === declared.body);
     const bad = await worker.fetch(new Request("https://notary.example/other"), known.env, noopCtx);
     assert.equal(bad.status, 404);
   } finally { known.restore(); }

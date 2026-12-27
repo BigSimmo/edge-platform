@@ -37,7 +37,7 @@ export function documentKind(bytes: Uint8Array, filename: string, contentType: s
   // Old and password-locked Word files share one container; its entry names are UTF-16.
   if (head.startsWith("\xd0\xcf\x11\xe0") && /W\0o\0r\0d\0D\0o\0c\0u\0m\0e\0n\0t|E\0n\0c\0r\0y\0p\0t\0e\0d\0P\0a\0c\0k\0a\0g\0e/.test(new TextDecoder("latin1").decode(bytes))) return "doc";
   // A Word file under another name: its parts are listed by name in the directory at the end.
-  if (isZip && /word[/\\]+(?:\.[/\\]+)*document/i.test(new TextDecoder("latin1").decode(bytes))) return "docx";
+  if (isZip && /(?<![A-Za-z0-9_-])word[/\\]+(?:\.[/\\]+)*document/i.test(new TextDecoder("latin1").decode(bytes))) return "docx";
   return null;
 }
 

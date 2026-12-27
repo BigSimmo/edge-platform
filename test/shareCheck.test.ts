@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { deflateRawSync } from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
-import { SHARE_WARNING_FOUND, SHARE_WARNING_PICTURES, SHARE_WARNING_UNREAD, sharedDocumentWarning } from "../src/shareCheck.ts";
+import { SHARE_WARNING_FOUND, SHARE_WARNING_PICTURES, SHARE_WARNING_UNREAD, documentKind, sharedDocumentWarning } from "../src/shareCheck.ts";
 import { SHARE_DOCUMENT_REFUSED, ShareBlockedError, createShareLink } from "../src/shares.ts";
 import worker from "../src/index.ts";
 import type { Env } from "../src/types.ts";
@@ -118,6 +118,8 @@ describe("shared PDF and Word files (item 35)", () => {
     assert.equal(await word({ "word/document.xml": para("Agenda"), "word/Header1.xml": para(PATIENT) }), SHARE_WARNING_FOUND, "capitals in a part's name");
     assert.equal(await word({ "word/document.xml": para("Agenda"), "docProps/core.xml": `<dc:title>Patient: Jane Citizen</dc:title><dc:subject>UMRN A1234567</dc:subject>` }), SHARE_WARNING_FOUND);
     assert.equal(await sharedDocumentWarning(none, docx({ "word/document.xml": para(PATIENT) }), "notes", "application/octet-stream"), SHARE_WARNING_FOUND);
+    assert.equal(documentKind(docx({ "password/documentation.md": "x" }), "notes.zip", "application/zip"), null, "an ordinary zip with a similar name inside");
+    assert.equal(documentKind(docx({ "word/document.xml": para("Agenda") }), "notes.zip", "application/zip"), "docx");
     assert.equal(await sharedDocumentWarning(none, docx({ "word/document.xml": para("Agenda") }, 0, true), "a.docx", ""), SHARE_WARNING_UNREAD, "password");
     assert.equal(await word({ "word/document.xml": Buffer.from(para(PATIENT), "utf16le") }), SHARE_WARNING_UNREAD, "other text encoding");
     for (const name of ["WordDocument", "EncryptedPackage"]) {

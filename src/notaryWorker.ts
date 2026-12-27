@@ -678,6 +678,9 @@ export default {
           if (bodyBytes === null) return notaryError(413, "Payload Too Large");
           init.body = bodyBytes;
         }
+      } else if (request.body && typeof declaredLength === "number") {
+        // The runtime holds the body to its declared length, and passing the same stream on keeps that length upstream.
+        init.body = request.body;
       } else if (request.body) {
         let total = 0;
         init.body = request.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
