@@ -83,3 +83,18 @@ test("SWITCHBOARD_EXPECT_RUNNING=false silences warnings while unset/true keeps 
   );
   assert.equal(switchboardPanel(null, START, { expectRunning: true })?.title, "Switchboard monitor unreadable");
 });
+
+test("the summary route suppresses switchboard_watchdog when SWITCHBOARD_EXPECT_RUNNING=false", async () => {
+  const env = {
+    SWITCHBOARD_EXPECT_RUNNING: "false",
+    BACKUPS_R2: {
+      get: async () => { throw new Error("synthetic R2 failure"); },
+      head: async () => { throw new Error("synthetic R2 failure"); },
+      list: async () => { throw new Error("synthetic R2 failure"); },
+    },
+  } as unknown as Env;
+  const url = new URL("https://hub.joshsimpson.me/hub-api/summary");
+  const res = await handleHubRoute(new Request(url), env, url, {} as Parameters<typeof handleHubRoute>[3]);
+  const { switchboard_watchdog } = await res.json() as { switchboard_watchdog: unknown };
+  assert.equal(switchboard_watchdog, null);
+});

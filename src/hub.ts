@@ -61,7 +61,7 @@ import { readBackupsOpen, readRealDrill } from "./backupGate";
 import { readPaperclipBackupView } from "./paperclipBackups";
 import { readRegistryStatus } from "./registryStatus";
 import { decisionBatch, pcHealth, systemMap, withReasons, type DailyChecksLite } from "./hubInsights";
-import { BACKUP_MAX_AGE_H, backupKindOf, backupKinds, backupMaxAgeHours, buildOpenWork, collectNeedsYou, NEEDS_YOU_MAX_AGE_MS, needsSnapshot, newestRegular, truncateNeedsYou, expiryRadar, mergeRegistryExpiry, pendingPrompts, rulesNeeds, switchboardPanel, WEEKLY_BACKUP_MAX_AGE_H } from "./hubPanels";
+import { BACKUP_MAX_AGE_H, backupKindOf, backupKinds, backupMaxAgeHours, buildOpenWork, collectNeedsYou, isSwitchboardExpectedRunning, NEEDS_YOU_MAX_AGE_MS, needsSnapshot, newestRegular, truncateNeedsYou, expiryRadar, mergeRegistryExpiry, pendingPrompts, rulesNeeds, switchboardPanel, WEEKLY_BACKUP_MAX_AGE_H } from "./hubPanels";
 import { readSwitchboardAgents } from "./switchboardAgents";
 import { readSwitchboardWatch } from "./switchboardMonitor";
 import { parseMetrics, storeMetrics, validateMetrics, type PcMetrics } from "./pcMetrics";
@@ -895,7 +895,13 @@ export async function handleHubRoute(request: Request, env: Env, url: URL, auth:
     const [summary, watch, talkers] = await Promise.all([
       buildHubSummary(env, nowMs, owner), safe(() => readSwitchboardWatch(env, nowMs)), safe(() => readSwitchboardAgents(env, nowMs)),
     ]);
-    return jsonResponse({ ...summary, switchboard_watchdog: switchboardPanel(watch.value, nowMs), switchboard_agents: { known: talkers.error === undefined, report: talkers.value } }, 200, { "cache-control": "no-store" });
+    return jsonResponse({
+      ...summary,
+      switchboard_watchdog: switchboardPanel(watch.value, nowMs, {
+        expectRunning: isSwitchboardExpectedRunning(env.SWITCHBOARD_EXPECT_RUNNING),
+      }),
+      switchboard_agents: { known: talkers.error === undefined, report: talkers.value },
+    }, 200, { "cache-control": "no-store" });
   }
   if (url.pathname === "/hub-api/v3") return jsonResponse(await buildHubV3(env));
   if (url.pathname === "/hub-api/ledger") return jsonResponse(await loadLedger(env), 200, { "cache-control": "no-store" });
