@@ -452,4 +452,24 @@ describe("Edge Hub R2 head() verification and Hermes daily+weekly checks", () =>
     });
     assert.ok(store.has(HERMES_BACKUP_STATE_KEY));
   });
+
+  it("ignores newer .sha256 and manifest.json sidecars so real daily and weekly archives stay healthy", async () => {
+    const { kv } = memoryKV();
+    const withSidecars = bucket([
+      { key: "hermes/daily-20261227.tar.gz.age", hoursAgo: 4, size: 50_000 },
+      { key: "hermes/daily-20261227.tar.gz.age.sha256", hoursAgo: 3.9, size: 95 },
+      { key: "hermes/weekly-20261225.tar.gz.age", hoursAgo: 48, size: 500_000 },
+      { key: "hermes/weekly-20261225.tar.gz.age.sha256", hoursAgo: 47.9, size: 95 },
+      { key: "hermes/manifest.json", hoursAgo: 1, size: 120 },
+    ]);
+    await withTelegram(async (sent) => {
+      const r = await checkHermesBackupFreshness(env(withSidecars.r2, kv), { nowMs: NOW });
+      assert.equal(r.ok, true);
+      assert.equal(r.problem, null);
+      assert.equal(r.dailyNewestKey, "hermes/daily-20261227.tar.gz.age");
+      assert.equal(r.weeklyNewestKey, "hermes/weekly-20261225.tar.gz.age");
+      assert.equal(r.objectCount, 2);
+      assert.equal(sent.length, 0);
+    });
+  });
 });

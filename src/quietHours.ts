@@ -107,6 +107,20 @@ function parseShiftDays(raw: unknown): Set<number> | null | "invalid" {
   return days.size > 0 ? days : "invalid";
 }
 
+function parseStrictIsoShiftMs(raw: string): number | null {
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/.exec(raw.trim());
+  if (!m) return null;
+  const datePart = m[1];
+  const hour = Number(m[2]);
+  const minute = Number(m[3]);
+  const second = m[4] === undefined ? 0 : Number(m[4]);
+  if (hour > 23 || minute > 59 || second > 59) return null;
+  const dateCheck = new Date(`${datePart}T00:00:00Z`);
+  if (!Number.isFinite(dateCheck.getTime()) || dateCheck.toISOString().slice(0, 10) !== datePart) return null;
+  const ms = Date.parse(raw.trim());
+  return Number.isFinite(ms) ? ms : null;
+}
+
 function parseShiftEntry(entry: unknown): ParsedShift | null {
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
   const rec = entry as Record<string, unknown>;
@@ -120,9 +134,9 @@ function parseShiftEntry(entry: unknown): ParsedShift | null {
     return { kind: "recurring", startMin, endMin, days };
   }
   if (typeof rec.start !== "string" || typeof rec.end !== "string") return null;
-  const startMs = Date.parse(rec.start);
-  const endMs = Date.parse(rec.end);
-  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs >= endMs) return null;
+  const startMs = parseStrictIsoShiftMs(rec.start);
+  const endMs = parseStrictIsoShiftMs(rec.end);
+  if (startMs === null || endMs === null || startMs >= endMs) return null;
   return { kind: "absolute", startMs, endMs };
 }
 

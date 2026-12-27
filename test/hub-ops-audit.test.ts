@@ -195,5 +195,12 @@ describe("hub-ops disjoint audit regressions", () => {
       { target: "clinical-rag", last_ok: 0, consecutive_failures: 3, last_code: 502, last_checked_at: fresh },
     ]), { nowMs: now });
     assert.equal(down.pc.status, "down");
+
+    const stale = new Date(now - 30 * 60_000).toISOString();
+    const staleRows = await collectHealth(makeEnv([
+      { target: "mail-mcp", last_ok: 0, consecutive_failures: 3, last_code: 502, last_checked_at: stale },
+      { target: "clinical-rag", last_ok: 0, consecutive_failures: 3, last_code: 502, last_checked_at: stale },
+    ]), { nowMs: now });
+    assert.equal(staleRows.pc.status, "stale");
   });
 });

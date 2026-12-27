@@ -236,8 +236,11 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
   if (pcLinkRows.length > 0) {
     const observed = pcLinkRows.map((row) => ({ row, status: observedMonitorStatus(row, nowMs) }));
     const up = observed.find((o) => o.status === "up");
+    const freshRows = observed
+      .filter((o) => o.status !== "stale" && o.status !== "unknown")
+      .map((o) => o.row);
     const linkDown = pcLinkDown(
-      pcLinkRows.map((m) => ({
+      freshRows.map((m) => ({
         target: m.target,
         ok: Boolean(m.last_ok) || m.consecutive_failures < failuresBeforeAlert(m.target),
         code: m.last_code,

@@ -240,7 +240,17 @@ describe("shouldHold clinical shift windows", () => {
     for (const cat of ["estop", "safety", "critical", "security", "owner_reply", "outage", "phi_stop", "secret_leak", "failed_backup", "failed_restore", "unknown"]) {
       assert.equal(shouldHold(cat, duringShift, cfg), false, `${cat} must stay instant during clinical shift`);
     }
-    const onlyBad = { tz: "AWST", start: "21:00", end: "07:00", shifts: [{ start: "10:00", end: "10:00" }, null] };
+    const onlyBad = {
+      tz: "AWST",
+      start: "21:00",
+      end: "07:00",
+      shifts: [
+        { start: "10:00", end: "10:00" },
+        { start: "2026-02-31T08:00:00+08:00", end: "2026-03-04T18:00:00+08:00" },
+        null,
+      ],
+    };
     assert.equal(shouldHold("routine_notice", duringShift, onlyBad), false);
+    assert.equal(shouldHold("routine_notice", awst("2026-03-03", "12:00"), onlyBad), false);
   });
 });
