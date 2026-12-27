@@ -6,7 +6,7 @@ Agreed by josh on 19 Dec 2026 ("Yes to all recommendations" on the central hub d
 - `https://hub.joshsimpson.me/` (and `/hub` on `edge.joshsimpson.me`): the hub page. its own owner-only Cloudflare Access app: with `HUB_ACCESS_AUD` set, only an Access JWT for that app carrying josh's email is accepted (no service tokens, no bearer token on the hub host). Fails closed (401) otherwise. The edge Access app (`ACCESS_AUD`) is separate and unchanged.
 - `GET /hub-api/summary`: the JSON behind the page (refetched every 60 s). Includes status data and rule fingerprints, with no mail text, patient details or secrets.
 - PWA assets: `/manifest.webmanifest`, `/icon.svg`, `/apple-touch-icon.png` (public, no data; iOS fetches them without cookies) and `/sw.js` (same auth as `/hub`). Served on both hosts. The page code lives in `src/hubPage.ts`, PWA assets in `src/hubPwa.ts`.
-- Views not wired yet (calendar, mail, Todoist, subscriptions, keys, Drive, Notion, library) show "Not connected yet" with what they will show.
+- Views not wired yet (calendar, mail, Todoist, subscriptions, keys, Drive, Notion) show "Not connected yet" with what they will show. `library` shows live monitor/daily-test/read-only state, and Agent talk links to `#talk`.
 - `GET /hub-api/agent-talk` serves a read-only sample of Paperclip discussions. It reads up to five comments each from the recent issue list and the current Agent lounge, skips private issues and conversations, screens complete comments before shortening them, and returns at most 20 previews. It requires a dedicated server-side `PAPERCLIP_FEED_READ_KEY` with GET-only issue and comment access and has no fallback to the general Paperclip key. Bind the scoped secret before activating the feed. Responses are never cached.
 - On `hub.joshsimpson.me` nothing else on this Worker is reachable (`/`, `/hub`, `/hub-api/summary`, `/hub-api/agent-talk`, `/hub-api/v3`, `/health`, `/manifest.webmanifest`, `/sw.js`, `/icon.svg`, `/apple-touch-icon.png` only; all other paths 404).
 
@@ -16,7 +16,7 @@ Structure shows the generated estate inventory inside the existing authenticated
 Agent records join check-ins by ID; entries without a check-in show that explicitly.
 
 The snapshot in `src/estate-registry.generated.json` was built from agent-estate
-revision `0ebe9e2ad40ca0d654defce6e0f5d7d148bb58ea`. To refresh it, use a clean
+revision `876e86d77754775827fe52185d99a2927c3b9afc`. To refresh it, use a clean
 checkout of the reviewed registry revision and run:
 
 ```sh
@@ -252,12 +252,14 @@ An unset input leaves the check idle. Expiry reminders use stable 30- and
 stable key per registered identity. Missing expected versions and stale
 check-ins do not generate a drift task.
 
-The Paperclip, public clinical library and Outlook probes make read-only calls with
-the existing bindings. The Outlook probe runs the store-list tool and retains only
-the probe status. Other connection IDs show as unconfigured until
-they have a supported read-only probe. Task creation requires the dedicated
-Paperclip alerts credential and service binding. The summary shows the
-Perth check date and unconfirmed task writes. The daily job observes ESTOP.
+The Paperclip, public clinical library, Outlook, Zotero (`/health`), Edge Hub (self-check),
+`josh-gateway` (`https://mcp.joshsimpson.me/health`), and — when their optional URL or secret is
+bound — `openclaw-cloud`, `hermes-cloud`, `telegram` (`getMe`), and `notion` (`users/me`) probes
+make strictly read-only calls with bounded timeouts and `redirect: "manual"`. The Outlook probe
+runs the store-list tool and retains only the probe status. Other connection IDs show as
+unconfigured until they have a supported read-only probe. Task creation requires the dedicated
+Paperclip alerts credential and service binding. The summary shows the Perth check date and
+unconfirmed task writes. The daily job observes ESTOP.
 
 ## Rules refresh never deletes (B8 F78b, JOSA-1146)
 - `refreshRulesSource` upserts `rule_source` (`INSERT ... ON CONFLICT DO UPDATE`) and flags paths missing from the newest GitHub snapshot `stale = 1`; a path that returns is revived. It never deletes. Readers (rules report, drift, docs sha map) only read `stale = 0`.

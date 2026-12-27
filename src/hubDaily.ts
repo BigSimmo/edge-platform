@@ -2,13 +2,19 @@ import type { CheckinView } from "./hub";
 import { readStopGate } from "./estop";
 import { runFinishedTaskCopyCheck } from "./finishedTaskCopy";
 import { runLibraryDaily } from "./libraryDaily";
-import { resolveAccessAndBridgeAuth } from "./monitor";
+import { readCappedText, resolveAccessAndBridgeAuth, type MonitorAuthHeaders } from "./monitor";
 import { buildCloudSearchAdapters } from "./searchEverywhere";
 import { redactSecrets, resolveSecret } from "./security";
+import { getHubState } from "./state";
 import type { Env } from "./types";
 
 const REPORT_KEY = "hub-daily:report";
 const DAY = 86_400_000;
+const DAILY_PROBE_TIMEOUT_MS = 10_000;
+const DAILY_JSON_MAX_BYTES = 64 * 1024;
+const DAILY_HTML_MAX_BYTES = 512 * 1024;
+const JOSH_GATEWAY_HEALTH_URL = "https://mcp.joshsimpson.me/health";
+const NOTION_VERSION = "2026-03-11";
 /** Most Paperclip tasks one daily run may create, so switching the checks on can never flood the board. */
 export const MAX_NEW_TASKS_PER_RUN = 5;
 const ID = /^[a-z][a-z0-9_-]{0,47}$/;
@@ -91,16 +97,95 @@ async function paperclip(env: Env) {
   });
 }
 
-async function outlookProbe(env: Env) {
+const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+
+function httpsUrl(raw: string | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readJsonProbe(
+  url: string,
+  headers: Record<string, string>,
+  check: (data: unknown) => boolean,
+  errorCode: string,
+): Promise<void> {
+  const safeUrl = httpsUrl(url);
+  if (!safeUrl) throw new Error(errorCode);
+  let response: Response;
+  try {
+    response = await fetch(safeUrl, {
+      method: "GET",
+      redirect: "manual",
+      signal: AbortSignal.timeout(DAILY_PROBE_TIMEOUT_MS),
+      headers,
+    });
+  } catch {
+    throw new Error(errorCode);
+  }
+  if (response.status !== 200) {
+    await response.body?.cancel?.().catch(() => {});
+    throw new Error(errorCode);
+  }
+  let text: string | null;
+  try {
+    text = await readCappedText(response, DAILY_JSON_MAX_BYTES);
+  } catch {
+    throw new Error(errorCode);
+  }
+  if (text === null) throw new Error(errorCode);
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error(errorCode);
+  }
+  if (!check(data)) throw new Error(errorCode);
+}
+
+async function readMarkerProbe(url: string, marker: string, errorCode: string): Promise<void> {
+  const safeUrl = httpsUrl(url);
+  if (!safeUrl) throw new Error(errorCode);
+  let response: Response;
+  try {
+    response = await fetch(safeUrl, {
+      method: "GET",
+      redirect: "manual",
+      signal: AbortSignal.timeout(DAILY_PROBE_TIMEOUT_MS),
+      headers: { "cache-control": "no-cache, no-store" },
+    });
+  } catch {
+    throw new Error(errorCode);
+  }
+  if (response.status !== 200) {
+    await response.body?.cancel?.().catch(() => {});
+    throw new Error(errorCode);
+  }
+  let text: string | null;
+  try {
+    text = await readCappedText(response, DAILY_HTML_MAX_BYTES);
+  } catch {
+    throw new Error(errorCode);
+  }
+  if (text === null || !text.includes(marker)) throw new Error(errorCode);
+}
+
+async function outlookProbe(env: Env, auth?: MonitorAuthHeaders) {
   const base = env.MAIL_MCP_URL?.trim().replace(/\/+$/, "");
   if (!base) return undefined;
-  const { mailMcpToken, accessClientId, accessClientSecret } = await resolveAccessAndBridgeAuth(env);
+  const { mailMcpToken, accessClientId, accessClientSecret } = auth ?? await resolveAccessAndBridgeAuth(env);
   if (!mailMcpToken || !accessClientId || !accessClientSecret) return undefined;
   return async () => {
     const response = await fetch(`${base}/mcp`, {
       method: "POST",
       redirect: "manual",
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(DAILY_PROBE_TIMEOUT_MS),
       headers: {
         accept: "application/json, text/event-stream",
         "content-type": "application/json",
@@ -148,11 +233,65 @@ export async function runHubDailyChecks(env: Env, loadCheckins: () => Promise<Ch
   const existing = await env.OAUTH_KV.get<{ day: string; taskErrors: number }>(REPORT_KEY, "json");
   if (existing?.day === day && existing.taskErrors === 0) return;
 
+  const wanted = new Set(registry.connections);
+  const needsAccessAuth = wanted.has("outlook-local") || wanted.has("zotero");
+  const accessAuth = needsAccessAuth ? await resolveAccessAndBridgeAuth(env) : undefined;
   const pc = await paperclip(env);
-  const outlook = registry.connections.includes("outlook-local") ? await outlookProbe(env) : undefined;
+  const outlook = wanted.has("outlook-local") ? await outlookProbe(env, accessAuth) : undefined;
+  const zoteroBase = env.ZOTERO_MCP_URL?.trim().replace(/\/+$/, "");
+  const zoteroProbe = zoteroBase && accessAuth?.accessClientId && accessAuth?.accessClientSecret
+    ? () => readJsonProbe(
+      `${zoteroBase}/health`,
+      { "CF-Access-Client-Id": accessAuth.accessClientId!, "CF-Access-Client-Secret": accessAuth.accessClientSecret! },
+      (d) => isObj(d) && d.ok === true,
+      "zotero_read_failed",
+    )
+    : undefined;
+  const hubStateStub = wanted.has("edge-hub") && typeof env.HUB_STATE?.idFromName === "function" && typeof env.HUB_STATE?.get === "function"
+    ? getHubState(env)
+    : null;
+  const edgeHubProbe = hubStateStub && typeof hubStateStub.getSummary === "function"
+    ? async () => {
+      const summary = await hubStateStub.getSummary();
+      if (!summary || !Array.isArray(summary.monitors)) throw new Error("edge_hub_self_check_failed");
+    }
+    : undefined;
+  const openclawUrl = wanted.has("openclaw-cloud") ? httpsUrl(env.OPENCLAW_PUBLIC_URL) : null;
+  const hermesUrl = wanted.has("hermes-cloud") ? httpsUrl(env.HERMES_AGENT_HEALTH_URL) : null;
+  const telegramToken = wanted.has("telegram")
+    ? (await resolveSecret(env.TELEGRAM_BOT_TOKEN, env.SS_TELEGRAM_BOT_TOKEN))?.trim()
+    : undefined;
+  const notionToken = wanted.has("notion") ? env.NOTION_SEARCH_TOKEN?.trim() : undefined;
   const { adapters } = buildCloudSearchAdapters(env);
   const probes: Partial<Record<string, () => Promise<void>>> = {
     "outlook-local": outlook,
+    zotero: zoteroProbe,
+    "edge-hub": edgeHubProbe,
+    ...(wanted.has("josh-gateway") ? {
+      "josh-gateway": () => readJsonProbe(JOSH_GATEWAY_HEALTH_URL, {}, (d) => isObj(d) && d.ok === true, "josh_gateway_read_failed"),
+    } : {}),
+    ...(openclawUrl ? {
+      "openclaw-cloud": () => readMarkerProbe(openclawUrl, "OpenClaw", "openclaw_read_failed"),
+    } : {}),
+    ...(hermesUrl ? {
+      "hermes-cloud": () => readJsonProbe(hermesUrl, {}, (d) => isObj(d) && d.ok === true, "hermes_cloud_read_failed"),
+    } : {}),
+    ...(telegramToken ? {
+      telegram: () => readJsonProbe(
+        `https://api.telegram.org/bot${telegramToken}/getMe`,
+        {},
+        (d) => isObj(d) && d.ok === true && isObj(d.result) && d.result.is_bot === true,
+        "telegram_read_failed",
+      ),
+    } : {}),
+    ...(notionToken ? {
+      notion: () => readJsonProbe(
+        "https://api.notion.com/v1/users/me",
+        { authorization: `Bearer ${notionToken}`, "notion-version": NOTION_VERSION },
+        (d) => isObj(d) && (d.object === "user" || typeof d.id === "string"),
+        "notion_read_failed",
+      ),
+    } : {}),
     ...(pc ? { paperclip: async () => {
       const response = await pc("/agents");
       if (!response.ok) {

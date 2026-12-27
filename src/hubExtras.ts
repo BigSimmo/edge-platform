@@ -68,5 +68,6 @@ export function weeklyReview(input: {
 }
 
 export const NOT_CONNECTED = {
-  pending_prompts: nc("Prompts agents are waiting on you for, by agent, oldest first."),
+  // Kept for /hub-api/v3 callers (test/hubV3.test.ts pins connected: false); live prompts are served in /hub-api/summary.
+  pending_prompts: nc("Prompts agents are waiting on you for, by agent, oldest first (served live in /hub-api/summary when readable)."),
 };

@@ -51,6 +51,16 @@ describe("what breaks if this is down: static map", () => {
     assert.ok(names.length >= 7);
     for (const n of names) assert.notEqual(impactFor(n), IMPACT_FALLBACK, `${n} has no impact entry`);
   });
+  it("covers every registry connection in estate-registry.generated.json plus library-daily-test and sibling workers", async () => {
+    const { default: reg } = await import("../src/estate-registry.generated.json", { with: { type: "json" } });
+    assert.ok(reg.connections.length >= 49);
+    for (const c of reg.connections) {
+      assert.notEqual(impactFor(c.id), IMPACT_FALLBACK, `connection ${c.id} has no impact entry`);
+    }
+    for (const id of ["library-daily-test", "josh-mcp-gateway", "josh-telegram-bots", "josh-approval-notary"]) {
+      assert.notEqual(impactFor(id), IMPACT_FALLBACK, `${id} has no impact entry`);
+    }
+  });
   it("entries are short, single-line, plain text", () => {
     for (const [id, line] of Object.entries(IMPACTS)) {
       assert.ok(line.length > 0 && line.length <= 90, `${id}: ${line.length}`);
