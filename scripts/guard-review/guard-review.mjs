@@ -54,20 +54,30 @@ const GRANT_RE = new RegExp('^(?:(?:yes|ok|okay)[,.!:]? )?(?:please |i )?overrid
   + '(#?\\d+(?:(?:, and|,| and)(?: prs?| pull requests?)? #?\\d+)*)(?: and merge(?: it| them| both)?)?(?:,? (?:please|now))?[.!]?$', 'i');
 const grantsOverride = (words, number) => (GRANT_RE.exec(words.trim().replace(/\s+/g, ' '))?.[1].match(/\d+/g) || [])
   .some((n) => Number(n) === Number(number));
-// On owner-words hard-safety paths, Josh's words must explicitly grant approval or override for this PR number.
-const OWNER_APPROVAL_GRANT_RE = new RegExp(
-  '^(?:(?:yes|yep|yeah|ok|okay|sure|approved?)[,.!:]? )?'
-  + '(?:please |i )?(?:approve|approves|approved|merge|go ahead(?: with)?|proceed(?: with)?|do|ship|apply|land) '
-  + '(?:(?:the|my|this|that|hard[- ]?safety|guard|estop|patient[- ]?filter|secret[- ]?scan|approval|agent|independent|and|merge|on|for|of|with|prs?|pull requests?) )*'
-  + '(#?\\d+(?:(?:, and|,| and)(?: prs?| pull requests?)? #?\\d+)*)'
-  + '(?: and (?:merge|ship|land)(?: it| them| both)?)?(?:,? (?:please|now))?[.!]?$',
-  'i',
-);
+const RELAYED_GRANT_RE = /^\s*(?:>|['"\u2018\u201c])|\b(?:josh|he|she|they|owner|agent|user)\s+(?:said|wrote|replied|approved|quoted)\b|"[^"]{2,}"|\u201c[^\u201d]{2,}\u201d/i;
+const EXCLUSION_OR_CAVEAT_RE = /\b(?:skip|close|closing|leave|ignore|instead|except|apart from|excluding|without)\b|\bbut\s+(?:not|check|wait|hold|first|leave|skip|don'?t)\b/i;
+const DANGEROUS_GIT_GRANT_RE = /\bforce[\s._-]?push\b|\badmin[\s._-]?merge\b/i;
+const OWNER_GRANT_VERB_RE = /\b(?:i (?:hereby )?give(?: you)?(?: my)? explicit permission|you have my (?:explicit )?permission|i grant(?: you)?(?: my)? explicit permission|explicit permission(?: to)?|override(?: (?:the|this|that|my|agent|guard|outside|independent))? (?:reviews?|checks?|blockers?)|approve[ds]?|merge|go ahead|proceed|ship|apply|land)\b/i;
+// Extract PR numbers from "PR 7", "PR #7", "#7", "PRs 6 and 7", "pull requests #6, #7 and #9" (avoids `\b#` failure after whitespace).
+const PR_LIST_RE = /(?:(?:\b(?:prs?|pull requests?)\s*#?|(?:^|(?<!\w))#)(\d+(?:(?:\s*,\s*and|\s*,\s*|\s+and\s+)(?:(?:prs?|pull requests?)\s*)?#?\d+)*))\b/gi;
+const extractPrNumbers = (text) => {
+  const nums = [];
+  for (const m of text.matchAll(PR_LIST_RE)) {
+    for (const d of m[1].match(/\d+/g) || []) nums.push(Number(d));
+  }
+  return nums;
+};
+// On owner-words hard-safety paths, Josh's words must explicitly grant approval, override, or permission for this PR number
+// (supporting his natural typed explicit permission while refusing unnamed, wrong-PR, relayed, conditional, or exclusion text).
 const grantsOwnerWords = (words, number) => {
   if (!number) return false;
-  const clean = words.trim().replace(/\s+/g, ' ');
-  return grantsOverride(clean, number)
-    || (OWNER_APPROVAL_GRANT_RE.exec(clean)?.[1].match(/\d+/g) || []).some((n) => Number(n) === Number(number));
+  const clean = String(words ?? '').trim().replace(/\s+/g, ' ');
+  if (!clean) return false;
+  if (RELAYED_GRANT_RE.test(clean) || EXCLUSION_OR_CAVEAT_RE.test(plainQuotes(clean))) return false;
+  if (DANGEROUS_GIT_GRANT_RE.test(clean) || (/\bpush\b/i.test(clean) && /\bmain\b/i.test(clean))) return false;
+  if (grantsOverride(clean, number)) return true;
+  if (!OWNER_GRANT_VERB_RE.test(clean)) return false;
+  return extractPrNumbers(clean).includes(Number(number));
 };
 // Two rounds at most (Josh, 22 Dec 2026 22:36 AWST). Once two commits have had an independent verdict and the last one
 // was CHANGES, the author fixes each must-fix, proves it with a test, and posts these column-0 lines in one comment:
@@ -307,7 +317,7 @@ export function ownerWordsPaths(files, config) {
 // Josh's words on an owner-words path must carry a real date, no later than the comment or review that quotes them, and
 // must not read as a refusal or a question ("no", "do not merge", "wait?"). The words are still copied in, not proven.
 // Curly and look-alike apostrophes are read as a plain one first, so "don’t merge" is a refusal, as is any "n't".
-const REFUSAL_RE = /\?|n't\b|\b(?:no|not|nope|dont|wont|cant|cannot|never|stop|wait|hold|holding|held|reject|rejected|refuse|refused|decline|declined|deny|denied|cancel|cancelled|canceled|revoke|revoked|if|unless|except|only|maybe|later|pending|after|when|once|assuming|provided|before|until|but|unsure)\b/i;
+const REFUSAL_RE = /\?|n't\b|\b(?:no|not|nope|dont|wont|cant|cannot|never|stop|wait|hold|holding|held|reject|rejected|refuse|refused|decline|declined|deny|denied|cancel|cancelled|canceled|revoke|revoked|if|unless|except|maybe|later|pending|after|when|once|assuming|provided|before|until|unsure)\b/i;
 const plainQuotes = (text) => String(text).replace(/[\u2018\u2019\u201b\u02bc\u2032\uff07`\u00b4]/g, "'");
 const ownerWordsLine = (ls, postedAt, cutoff = '', number = 0) => ls.some((l) => {
   const m = JOSH_WORDS_RE.exec(l);

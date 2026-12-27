@@ -30,7 +30,7 @@ test('ADV-GOV-01: hasOwnerWords rejects conditionals and deferrals', () => {
     'Yes, merge PR 7 if tests pass',
     'Yes, merge PR 7 unless CI fails',
     'Yes, merge PR 7 except backups',
-    'Yes, merge PR 7 only',
+    'Yes, merge PR 7 only if green',
     'Maybe merge PR 7',
     'Merge PR 7 later',
     'Merge PR 7 pending review',
@@ -48,7 +48,7 @@ test('ADV-GOV-01: hasOwnerWords rejects conditionals and deferrals', () => {
   }
 });
 
-test('ADV-GOV-01: hasOwnerWords requires PR/grant binding matching PR number', () => {
+test('ADV-GOV-01: hasOwnerWords requires PR/grant binding and accepts Josh typed explicit permission', () => {
   const cutoff = '2026-12-27T11:00:00Z';
   for (const text of [
     'Yes, go ahead',
@@ -57,11 +57,30 @@ test('ADV-GOV-01: hasOwnerWords requires PR/grant binding matching PR number', (
     'Yes, merge PR 17',
     'I checked PR 7 earlier',
     'override review on PR 9',
+    'I give explicit permission to merge PR 9, skip PR 7',
+    'I approve merge of PR 9, close PR 7',
+    'I give explicit permission to merge PR 9 instead of PR 7',
+    'Josh said: I give explicit permission to merge PR 7',
+    '> I give explicit permission to merge PR 7',
+    'I give explicit permission to force-push PR 7',
+    'I give explicit permission to admin merge PR 7',
+    'I give explicit permission to push PR 7 to main',
   ]) {
     assert.equal(hasOwnerWords([mkWords(text)], [], HEAD, cutoff, 7), false, text);
   }
-  assert.equal(hasOwnerWords([mkWords('Yes, merge PR 7')], [], HEAD, cutoff, 7), true);
-  assert.equal(hasOwnerWords([mkWords('override review on PR 7')], [], HEAD, cutoff, 7), true);
+  for (const text of [
+    'Yes, merge PR 7',
+    'Yes, merge PR 7 only',
+    'override review on PR 7',
+    'I give explicit permission to merge PR 7',
+    'I give you explicit permission to merge #7',
+    'you have my explicit permission to merge PR 7',
+    'override the blocker and merge PR 7',
+    'I give explicit permission to merge PRs 6 and 7',
+    'I approve the clinical filter update on PR 7',
+  ]) {
+    assert.equal(hasOwnerWords([mkWords(text)], [], HEAD, cutoff, 7), true, text);
+  }
   assert.equal(hasOwnerWords([mkWords('Yes, merge PR 7')], [], HEAD, cutoff, 0), false);
   assert.equal(hasOwnerWords([mkWords('Yes, merge PR 7')], [], HEAD), false);
 });
