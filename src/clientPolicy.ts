@@ -2,6 +2,7 @@ import type { ClientProfileId, Env, ReadonlyPcCommandName } from "./types";
 import {
   assertSafePublicUrl,
   checkStoreSendPatientData,
+  checkObjectStoreSendPatientData,
   redactSecrets,
   resolveSecret,
   timingSafeEqualStr,
@@ -9,6 +10,7 @@ import {
 import { readStopGate } from "./estop";
 import { resolveAccessAndBridgeAuth } from "./monitor";
 import { parseCheckinKeys, sha256Hex } from "./checkinKeys";
+import { fetchReadonlyPcResponse, protectReadonlyPcReceipt } from "./readonlyPcTransport";
 
 export const READONLY_PC_CMD_TIMEOUT_MS = 20_000;
 
@@ -377,65 +379,20 @@ export async function executeReadonlyPcCommand(
   if (auth.accessClientSecret) headers["CF-Access-Client-Secret"] = auth.accessClientSecret;
   if (auth.mailMcpToken) headers["Authorization"] = `Bearer ${auth.mailMcpToken}`;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), READONLY_PC_CMD_TIMEOUT_MS);
-  const doFetch = options.fetcher ?? fetch;
-  try {
-    const resp = await doFetch(`${targetBase}/api/pc-cmd/readonly`, {
-      method: "POST",
-      redirect: "manual",
-      signal: controller.signal,
-      headers,
-      body: JSON.stringify({ cmd, timeout_ms: READONLY_PC_CMD_TIMEOUT_MS }),
-    });
-    const rawText = await resp.text().catch(() => "");
-    const phiCheck = checkStoreSendPatientData(rawText);
-    if (phiCheck.blocked) {
-      return {
-        ok: false,
-        route,
-        cmd,
-        timeoutMs: READONLY_PC_CMD_TIMEOUT_MS,
-        status: 403,
-        error: "blocked_patient_store_send_filter",
-      };
-    }
-    const safeText = redactSecrets(rawText).slice(0, 4000);
-    if (!resp.ok) {
-      return {
-        ok: false,
-        route,
-        cmd,
-        timeoutMs: READONLY_PC_CMD_TIMEOUT_MS,
-        status: resp.status,
-        error: `HTTP ${resp.status}: ${safeText.slice(0, 200)}`,
-      };
-    }
-    let parsed: unknown = safeText;
-    try {
-      parsed = JSON.parse(safeText);
-    } catch {
-      // keep redacted text
-    }
-    return {
-      ok: true,
-      route,
-      cmd,
-      timeoutMs: READONLY_PC_CMD_TIMEOUT_MS,
-      status: resp.status,
-      output: parsed,
-    };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return {
-      ok: false,
-      route,
-      cmd,
-      timeoutMs: READONLY_PC_CMD_TIMEOUT_MS,
-      status: 0,
-      error: redactSecrets(msg).slice(0, 200),
-    };
-  } finally {
-    clearTimeout(timer);
-  }
+  const result = await fetchReadonlyPcResponse(
+    `${targetBase}/api/pc-cmd/readonly`,
+    { method: "POST", headers, body: JSON.stringify({ cmd, timeout_ms: READONLY_PC_CMD_TIMEOUT_MS }) },
+    options.fetcher ?? fetch,
+    READONLY_PC_CMD_TIMEOUT_MS,
+  );
+  const common = { route, cmd, timeoutMs: READONLY_PC_CMD_TIMEOUT_MS, status: result.status };
+  if (!result.ok) return { ...common, ok: false, error: result.failure };
+  const receipt = protectReadonlyPcReceipt(result.rawText, {
+    checkRaw: checkStoreSendPatientData,
+    checkObject: checkObjectStoreSendPatientData,
+    redact: redactSecrets,
+  });
+  return receipt.ok
+    ? { ...common, ok: true, output: receipt.output }
+    : { ...common, ok: false, status: receipt.failure === "blocked_patient_store_send_filter" ? 403 : result.status, error: receipt.failure };
 }
