@@ -254,4 +254,47 @@ describe("Hub daily checks switched on (A11-24, A27-5)", () => {
     assert.equal(JSON.stringify(report).includes(secretToken), false);
     assert.equal(seenUrls.length, 6);
   });
+
+  it("uses MCP_GATEWAY_HEALTH_URL when set and rejects oversized outlook/paperclip probe bodies", async (t) => {
+    const stored = new Map<string, string>();
+    const seenUrls: string[] = [];
+    const oversized = JSON.stringify({ pad: "x".repeat(70 * 1024) });
+    t.mock.method(globalThis, "fetch", async (input: string | URL) => {
+      const u = String(input);
+      seenUrls.push(u);
+      if (u === "https://gateway-override.example.test/health") return Response.json({ ok: true });
+      if (u === "https://mail.example.test/mcp") return new Response(oversized, { status: 200 });
+      return new Response("unexpected", { status: 404 });
+    });
+    const env = {
+      HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null }) },
+      HUB_REGISTRY_CHECKS: JSON.stringify({ agents: [], connections: ["josh-gateway", "outlook-local", "paperclip"], expiries: [] }),
+      OAUTH_KV: {
+        get(key: string, type?: string) { const v = stored.get(key); return v && type === "json" ? JSON.parse(v) : v ?? null; },
+        put(key: string, value: string) { stored.set(key, value); },
+        delete(key: string) { stored.delete(key); },
+      },
+      MCP_GATEWAY_HEALTH_URL: "https://gateway-override.example.test/health",
+      MAIL_MCP_URL: "https://mail.example.test",
+      MAIL_MCP_TOKEN: "fixture",
+      CF_ACCESS_CLIENT_ID: "cid",
+      CF_ACCESS_CLIENT_SECRET: "csec",
+      PAPERCLIP_API_KEY: "shared-fixture",
+      PAPERCLIP_ALERTS_API_KEY: "dedicated-fixture",
+      PAPERCLIP_PUBLIC_URL: "https://paperclip.example.test",
+      PAPERCLIP_COMPANY_ID: "company",
+      PAPERCLIP_SERVICE: { async fetch(_url: string, init?: RequestInit) {
+        if (init?.method === "POST") return Response.json({ id: "t1" });
+        return new Response(oversized, { status: 200 });
+      } },
+    } as unknown as Env;
+    await runHubDailyChecks(env, async () => [], now);
+    const report = JSON.parse(stored.get("hub-daily:report")!);
+    assert.deepEqual(seenUrls.sort(), ["https://gateway-override.example.test/health", "https://mail.example.test/mcp"]);
+    assert.deepEqual(report.connections, [
+      { id: "josh-gateway", state: "ok" },
+      { id: "outlook-local", state: "failed" },
+      { id: "paperclip", state: "failed" },
+    ]);
+  });
 });

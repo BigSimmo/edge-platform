@@ -200,3 +200,47 @@ describe("registry status: real build.py output shape", () => {
     assert.deepEqual(v.items.map((i) => [i.id, i.owner]), [["renewals:example-b", "unknown"]]);
   });
 });
+
+describe("registry status: optional renew* counts", () => {
+  it("accepts absent renew* counts without adding keys", async () => {
+    const s = setup();
+    assert.equal((await post(s, good({ counts: counts({}), items: [] }))).status, 200);
+    const sum = (await buildHubSummary(s.env, NOW)).registry_status;
+    assert.equal(sum.state, "green");
+    assert.equal("renewOverdue" in sum.counts!, false);
+    assert.equal("renewDue14" in sum.counts!, false);
+    assert.equal("renewDue30" in sum.counts!, false);
+  });
+
+  it("stores and round-trips present renew* counts while keeping state green", async () => {
+    const s = setup();
+    const withRenew = good({
+      counts: { ...counts({}), renewOverdue: 2, renewDue14: 3, renewDue30: 5 },
+      items: [],
+    });
+    assert.equal((await post(s, withRenew)).status, 200);
+    const stored = JSON.parse(s.kv.store.get(REGISTRY_STATUS_KEY)!);
+    assert.equal(stored.counts.renewOverdue, 2);
+    assert.equal(stored.counts.renewDue14, 3);
+    assert.equal(stored.counts.renewDue30, 5);
+    const sum = (await buildHubSummary(s.env, NOW)).registry_status;
+    assert.equal(sum.state, "green");
+    assert.equal(sum.counts?.renewOverdue, 2);
+    assert.equal(sum.counts?.renewDue14, 3);
+    assert.equal(sum.counts?.renewDue30, 5);
+    assert.match(HUB_JS, /renewOverdue/);
+    assert.match(HUB_JS, /renewDue14/);
+    assert.match(HUB_JS, /renewDue30/);
+  });
+
+  it("rejects invalid renew* count values with 400", async () => {
+    const s = setup();
+    for (const key of ["renewOverdue", "renewDue14", "renewDue30"] as const) {
+      for (const bad of [-1, 1.5, "3", null]) {
+        const res = await post(s, good({ counts: { ...counts({}), [key]: bad }, items: [] }));
+        assert.equal(res.status, 400, `${key}=${JSON.stringify(bad)}`);
+      }
+    }
+    assert.equal(s.kv.store.size, 0);
+  });
+});

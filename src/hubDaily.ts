@@ -202,7 +202,9 @@ async function outlookProbe(env: Env, auth?: MonitorAuthHeaders) {
       await response.body?.cancel();
       throw new Error("outlook_read_failed");
     }
-    const { id, error, result } = await response.json() as {
+    const raw = await readCappedText(response, DAILY_JSON_MAX_BYTES);
+    if (raw === null) throw new Error("outlook_read_failed");
+    const { id, error, result } = JSON.parse(raw) as {
       id?: unknown;
       error?: unknown;
       result?: { isError?: boolean; content?: { type?: string; text?: string }[] };
@@ -268,7 +270,7 @@ export async function runHubDailyChecks(env: Env, loadCheckins: () => Promise<Ch
     zotero: zoteroProbe,
     "edge-hub": edgeHubProbe,
     ...(wanted.has("josh-gateway") ? {
-      "josh-gateway": () => readJsonProbe(JOSH_GATEWAY_HEALTH_URL, {}, (d) => isObj(d) && d.ok === true, "josh_gateway_read_failed"),
+      "josh-gateway": () => readJsonProbe(env.MCP_GATEWAY_HEALTH_URL?.trim() || JOSH_GATEWAY_HEALTH_URL, {}, (d) => isObj(d) && d.ok === true, "josh_gateway_read_failed"),
     } : {}),
     ...(openclawUrl ? {
       "openclaw-cloud": () => readMarkerProbe(openclawUrl, "OpenClaw", "openclaw_read_failed"),
@@ -298,7 +300,9 @@ export async function runHubDailyChecks(env: Env, loadCheckins: () => Promise<Ch
         await response.body?.cancel();
         throw new Error("paperclip_read_failed");
       }
-      const data: unknown = await response.json();
+      const raw = await readCappedText(response, DAILY_JSON_MAX_BYTES);
+      if (raw === null) throw new Error("paperclip_read_failed");
+      const data: unknown = JSON.parse(raw);
       if (!Array.isArray(data)) throw new Error("paperclip_read_unverified");
     } } : {}),
     ...(adapters.clinical_rag ? { "clinical-rag": async () => {
