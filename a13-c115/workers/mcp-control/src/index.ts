@@ -12,6 +12,8 @@ import {
   mcpToolSuccess,
 } from "../../shared/edge-client.ts";
 
+import { summarizeMonitorRows } from "./monitor-summary.ts";
+
 export type Env = GuardEnv;
 
 export const REGISTERED_TOOLS = [
@@ -96,7 +98,7 @@ export function buildServer(env: Env, allowedTools?: readonly string[]): McpServ
   if (canExpose("control_monitor_summary")) {
     server.tool(
       "control_monitor_summary",
-      "Read-only live monitor summary from Edge Hub (deferred targets excluded).",
+      "Read-only stored monitor receipts from Edge Hub. observedStatus/currentOk are authoritative; last_ok is historical; last_error is a fixed category; configured target coverage is not verified; unrecognised routes are withheld and never current-green.",
       { includeHistory: z.boolean().optional().default(false) },
       READ_ONLY_ANNOTATIONS,
       async (args) => {
@@ -106,6 +108,7 @@ export function buildServer(env: Env, allowedTools?: readonly string[]): McpServ
           return mcpToolError(res);
         }
         const monitors = Array.isArray(res.data.monitors) ? res.data.monitors : [];
+        const observed = summarizeMonitorRows(monitors, Date.now());
         return mcpToolSuccess({
           ok: true,
           source: "/api/status",
@@ -115,7 +118,7 @@ export function buildServer(env: Env, allowedTools?: readonly string[]): McpServ
           inboxDelivered: res.data.inboxDelivered ?? 0,
           inboxAcked: res.data.inboxAcked ?? 0,
           backupCount: res.data.backupCount ?? 0,
-          monitors,
+          ...observed,
         });
       },
     );
