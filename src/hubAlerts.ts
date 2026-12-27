@@ -33,9 +33,9 @@ export async function handleAlertSettingsRoute(request: Request, env: Env, path:
 }
 
 const CSS = `:root{color-scheme:light dark;--bg:light-dark(#eceff3,#0e1217);--card:light-dark(#fff,#171d25);--line:light-dark(#d5dce4,#2b3541);--ink:light-dark(#18202c,#e7ecf2);--mu:light-dark(#566173,#9aa7b6);--accent:light-dark(#7a5f26,#d9b67c);--ok:light-dark(#23704f,#6cc79c);--warn:light-dark(#8f5d0a,#e5b45c)}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
-main{max-width:860px;margin:0 auto;padding:20px max(16px,env(safe-area-inset-right)) 64px max(16px,env(safe-area-inset-left))}
-a{color:var(--accent)}h1{font-size:26px;line-height:1.2;margin:12px 0 6px;letter-spacing:-.02em}h2{font-size:17px;margin:28px 0 8px}p{margin:0}[hidden]{display:none!important}h2+.mu{margin-bottom:8px}.mu{color:var(--mu);font-size:14px}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:hidden}
+main{max-width:860px;margin:0 auto;padding:max(20px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(64px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+a{color:var(--accent)}main>a{display:inline-flex;align-items:center;min-height:44px}h1{font-size:26px;line-height:1.2;margin:12px 0 6px;letter-spacing:-.02em}h2{font-size:17px;margin:28px 0 8px}p{margin:0}[hidden]{display:none!important}h2+.mu{margin-bottom:8px}.mu{color:var(--mu);font-size:14px}
 .list{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
 .row{padding:14px 16px;border-top:1px solid var(--line)}.row:first-child{border-top:0}
 .name{font-weight:600}.txt{overflow-wrap:anywhere}.state{font-size:14px;margin-top:4px}.state.off{color:var(--warn);font-weight:600}
@@ -108,7 +108,10 @@ export const ALERTS_JS = JS;
 export function renderAlertsPage(nonce: string): Response {
   const html = `<!doctype html>
 <html lang="en-AU"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="robots" content="noindex, nofollow"><title>Alert settings</title><link rel="icon" href="/icon.svg" type="image/svg+xml">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#eceff3" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e1217" media="(prefers-color-scheme: dark)">
+<meta name="robots" content="noindex, nofollow"><title>Alert settings</title><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.svg" type="image/svg+xml">
 <style nonce="${nonce}">${CSS}</style></head><body><main><a href="/">Back to the hub</a><h1>Alert settings</h1>
 <p class="mu">Silence an alert, or choose how and when it reaches you. Every silence ends by itself, and so does moving an urgent alert to this page or the brief (after a day, or up to 7 days). You get a message when a silence you set ends with something held back, or when a server silence ends.</p>
 <div id="msg" role="status">Loading…</div><div id="view"></div><noscript>This page needs JavaScript.</noscript></main>
@@ -117,7 +120,7 @@ export function renderAlertsPage(nonce: string): Response {
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
-      "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+      "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
       "x-content-type-options": "nosniff",
       "referrer-policy": "no-referrer",
       "x-robots-tag": "noindex, nofollow",

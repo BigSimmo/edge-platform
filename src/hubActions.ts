@@ -1,6 +1,7 @@
 import { verifyOwnerHubAuth } from "./dashboard";
 import { readStopGate } from "./estop";
 import { fetchTarget } from "./monitor";
+import { ensureOpsSchema } from "./opsDb";
 import { jsonResponse, parseBoundedJsonObject, redactSecrets, resolveSecret } from "./security";
 import type { Env } from "./types";
 
@@ -12,7 +13,8 @@ import type { Env } from "./types";
  *   cross-site form cannot send, and a same-origin check on Origin / Sec-Fetch-Site.
  * - The client sends only an item id and a verb. The task text is built here from the hub's own redacted
  *   title and reason, never from client text.
- * - Dedupe: the same item + verb creates at most one task per hour (KV claim). Global cap per hour as a rate limit.
+ * - Dedupe: the same item + verb creates at most one task per hour. Enforced atomically in D1 when OPS_DB is present
+ *   (with a KV fallback when OPS_DB is absent). Global cap per hour as a rate limit.
  */
 export const ACTION_HEADER = "x-hub-action";
 export const DEDUPE_TTL_S = 3600;
@@ -44,7 +46,7 @@ export function buildActionTask(verb: ActionVerb, item: ActionItem): { title: st
 /** Pure: CSRF checks that need no secrets. Returns an error code or null. */
 export function csrfProblem(request: Request): string | null {
   if (request.headers.get(ACTION_HEADER) !== "1") return "missing_action_header";
-  if (request.headers.get("content-type")?.split(";")[0].trim() !== "application/json") return "json_required";
+  if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") return "json_required";
   const site = request.headers.get("sec-fetch-site");
   if (site && site !== "same-origin") return "cross_site";
   const origin = request.headers.get("origin");
@@ -122,15 +124,73 @@ export async function handleHubAction(request: Request, env: Env, summaryFn: (en
   }
   if (!id || !Object.hasOwn(ACTION_VERBS, verb)) return jsonResponse({ ok: false, error: "invalid_body" }, 400, headers);
 
-  const estop = await readStopGate(env, Date.now()).catch(() => null);
+  const nowMs = Date.now();
+  const estop = await readStopGate(env, nowMs).catch(() => null);
   if (!estop || estop.stopped || estop.corrupt) return jsonResponse({ ok: false, error: "estop_active" }, 423, headers);
+
+  const dedupeKey = `hub-action:${await sha256Hex(`${id}|${verb}`)}`;
+  const hourBucket = Math.floor(nowMs / 3600000);
+
+  if (env.OPS_DB) {
+    let db: D1Database | null;
+    try {
+      db = await ensureOpsSchema(env);
+    } catch {
+      return jsonResponse({ ok: false, error: "dedupe_store_unavailable" }, 503, headers);
+    }
+    if (!db) return jsonResponse({ ok: false, error: "dedupe_store_unavailable" }, 503, headers);
+
+    const item = findActionItem(await summaryFn(env), id);
+    if (!item) return jsonResponse({ ok: false, error: "unknown_item" }, 404, headers);
+
+    // Atomic dedupe claim first (reclaiming any expired row for this key).
+    const claim = await db
+      .prepare(
+        `INSERT INTO hub_action_dedupe (dedupe_key, task_ref, expires_at) VALUES (?, NULL, ?)
+         ON CONFLICT(dedupe_key) DO UPDATE SET task_ref = NULL, expires_at = excluded.expires_at
+         WHERE hub_action_dedupe.expires_at <= ?`,
+      )
+      .bind(dedupeKey, nowMs + DEDUPE_TTL_S * 1000, nowMs)
+      .run();
+    if (Number(claim.meta?.changes ?? 0) !== 1) {
+      const existing = await db.prepare("SELECT task_ref FROM hub_action_dedupe WHERE dedupe_key = ?").bind(dedupeKey).first<{ task_ref: string | null }>();
+      const task = existing?.task_ref || null;
+      return task
+        ? jsonResponse({ ok: true, duplicate: true, created: false, task }, 200, headers)
+        : jsonResponse({ ok: false, error: NOT_CONFIRMED, may_have_been_created: true }, 409, headers);
+    }
+
+    // Atomic 20/hr rate limit increment.
+    const rate = await db
+      .prepare(
+        `INSERT INTO hub_action_rate (bucket, count, expires_at) VALUES (?, 1, ?)
+         ON CONFLICT(bucket) DO UPDATE SET count = count + 1
+         WHERE hub_action_rate.count < ?`,
+      )
+      .bind(hourBucket, (hourBucket + 2) * 3600000, RATE_MAX_PER_HOUR)
+      .run();
+    if (Number(rate.meta?.changes ?? 0) !== 1) {
+      await db.prepare("DELETE FROM hub_action_dedupe WHERE dedupe_key = ? AND task_ref IS NULL").bind(dedupeKey).run().catch(() => undefined);
+      return jsonResponse({ ok: false, error: "rate_limited" }, 429, { ...headers, "retry-after": "3600" });
+    }
+
+    const made = await createPaperclipTask(env, buildActionTask(verb as ActionVerb, item), await actionIdempotencyKey(id, verb, nowMs));
+    if (!made.ok) {
+      if (!made.ambiguous) {
+        await db.prepare("DELETE FROM hub_action_dedupe WHERE dedupe_key = ? AND task_ref IS NULL").bind(dedupeKey).run().catch(() => undefined);
+      }
+      return jsonResponse({ ok: false, error: made.ambiguous ? NOT_CONFIRMED : made.error ?? "create_failed", ...(made.ambiguous ? { reason: made.error, may_have_been_created: true } : {}) }, 502, headers);
+    }
+    await db.prepare("UPDATE hub_action_dedupe SET task_ref = ? WHERE dedupe_key = ?").bind(made.ref ?? "", dedupeKey).run().catch(() => undefined);
+    return jsonResponse({ ok: true, created: true, task: made.ref }, 200, headers);
+  }
+
   const kv = env.OAUTH_KV;
   if (!kv) return jsonResponse({ ok: false, error: "dedupe_store_unavailable" }, 503, headers);
 
   const item = findActionItem(await summaryFn(env), id);
   if (!item) return jsonResponse({ ok: false, error: "unknown_item" }, 404, headers);
 
-  const dedupeKey = `hub-action:${await sha256Hex(`${id}|${verb}`)}`;
   // Its own key: KV refuses a second write to the claim within a second.
   const madeKey = `${dedupeKey}:made`;
   if (await kv.get(dedupeKey)) {
@@ -140,17 +200,17 @@ export async function handleHubAction(request: Request, env: Env, summaryFn: (en
       ? jsonResponse({ ok: true, duplicate: true, created: false, task }, 200, headers)
       : jsonResponse({ ok: false, error: NOT_CONFIRMED, may_have_been_created: true }, 409, headers);
   }
-  const rateKey = `hub-action-rate:${Math.floor(Date.now() / 3600000)}`;
+  const rateKey = `hub-action-rate:${hourBucket}`;
   const used = Number((await kv.get(rateKey)) || 0);
   if (used >= RATE_MAX_PER_HOUR) return jsonResponse({ ok: false, error: "rate_limited" }, 429, { ...headers, "retry-after": "3600" });
 
   // Claim first so a double click cannot create two tasks. Every attempt (including failures) counts toward the hourly cap.
   // A definite failure releases the claim so a retry works; an ambiguous one (response lost or unreadable) keeps it until it
   // expires, and the stable idempotencyKey makes Paperclip replay the original issue if the create had in fact happened.
-  // KV is not atomic, so a near-simultaneous double submit could still race; the claim narrows that to a few ms.
+  // KV is not atomic when OPS_DB is absent, so this fallback narrows the race window rather than eliminating it.
   await kv.put(dedupeKey, "1", { expirationTtl: DEDUPE_TTL_S });
   await kv.put(rateKey, String(used + 1), { expirationTtl: 7200 });
-  const made = await createPaperclipTask(env, buildActionTask(verb as ActionVerb, item), await actionIdempotencyKey(id, verb, Date.now()));
+  const made = await createPaperclipTask(env, buildActionTask(verb as ActionVerb, item), await actionIdempotencyKey(id, verb, nowMs));
   if (!made.ok) {
     if (!made.ambiguous) await kv.delete(dedupeKey).catch(() => undefined);
     return jsonResponse({ ok: false, error: made.ambiguous ? NOT_CONFIRMED : made.error ?? "create_failed", ...(made.ambiguous ? { reason: made.error, may_have_been_created: true } : {}) }, 502, headers);

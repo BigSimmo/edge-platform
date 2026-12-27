@@ -93,9 +93,10 @@ function Invoke-EdgeJson {
   )
 
   $invokeParams = @{
-    Method  = $Method
-    Uri     = $Uri
-    Headers = $Headers
+    Method     = $Method
+    Uri        = $Uri
+    Headers    = $Headers
+    TimeoutSec = 30
   }
 
   if ($Method -eq 'POST' -or $Method -eq 'PUT') {
@@ -199,6 +200,10 @@ function Invoke-EmailTestAction {
 $cleanBaseUrl = $BaseUrl.Trim().TrimEnd('/')
 if ([string]::IsNullOrWhiteSpace($cleanBaseUrl)) {
   throw 'Parameter -BaseUrl cannot be empty.'
+}
+$parsedBaseUri = $null
+if (-not [uri]::TryCreate($cleanBaseUrl, [UriKind]::Absolute, [ref]$parsedBaseUri) -or $parsedBaseUri.Scheme -ne 'https') {
+  throw 'Parameter -BaseUrl must be an https:// URL.'
 }
 
 $token = Get-EdgeHubToken

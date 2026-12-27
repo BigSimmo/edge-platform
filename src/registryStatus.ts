@@ -30,10 +30,16 @@ const count = (v: unknown, field: string): number => {
   if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > COUNT_MAX) throw new Error(`invalid_${field}`);
   return v;
 };
+function isRealCalendarDate(year: number, month: number, day: number): boolean {
+  const cal = new Date(Date.UTC(year, month - 1, day));
+  return cal.getUTCFullYear() === year && cal.getUTCMonth() === month - 1 && cal.getUTCDate() === day;
+}
 function dateOrNull(v: unknown, field: string): string | null {
   if (v === null) return null;
-  if (typeof v !== "string" || !DATE_RE.test(v) || !Number.isFinite(Date.parse(v + "T00:00:00Z"))) throw new Error(`invalid_${field}`);
-  return v;
+  const m = typeof v === "string" ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(v) : null;
+  if (!m || !isRealCalendarDate(Number(m[1]), Number(m[2]), Number(m[3]))) throw new Error(`invalid_${field}`);
+  if (!Number.isFinite(Date.parse(v + "T00:00:00Z"))) throw new Error(`invalid_${field}`);
+  return v as string;
 }
 /** Redact first, then trim and cap, so a secret cut by the cap cannot slip past the patterns. */
 function plain(v: unknown, field: string): string {
@@ -47,9 +53,10 @@ export function validateRegistryStatus(body: unknown, nowMs = Date.now()): Regis
   if (!isObj(body)) throw new Error("invalid_body");
   // build.py emits a bare date (as_of.isoformat()); accept that as midnight UTC, or a full ISO timestamp.
   let rawAt = body.generatedAt;
-  if (typeof rawAt === "string" && /^\d{4}-\d{2}-\d{2}$/.test(rawAt)) rawAt = `${rawAt}T00:00:00Z`;
-  if (typeof rawAt !== "string" || !/^\d{4}-\d{2}-\d{2}T/.test(rawAt)) throw new Error("invalid_generatedAt");
-  const at = Date.parse(rawAt);
+  if (typeof rawAt === "string" && DATE_RE.test(rawAt)) rawAt = `${rawAt}T00:00:00Z`;
+  const m = typeof rawAt === "string" ? /^(\d{4})-(\d{2})-(\d{2})T/.exec(rawAt) : null;
+  if (!m || !isRealCalendarDate(Number(m[1]), Number(m[2]), Number(m[3]))) throw new Error("invalid_generatedAt");
+  const at = Date.parse(rawAt as string);
   if (!Number.isFinite(at) || at > nowMs + FUTURE_SKEW_MS) throw new Error("invalid_generatedAt");
   if (!isObj(body.counts)) throw new Error("invalid_counts");
   const counts = {} as RegistryCounts;

@@ -1,7 +1,7 @@
 import type { Env } from "./types";
 import { checkStoreSendPatientData, matchesClinicalPolicy, redactSecrets } from "./security";
 import { sendTelegramMessage } from "./telegram";
-import { readEstopState } from "./estop";
+import { readStopGate } from "./estop";
 import {
   cleanText,
   isAlertsToPaperclipEnabled,
@@ -317,7 +317,7 @@ async function applyAlertSettings(
 ): Promise<AlertDispatchResult | null> {
   if (!env.OPS_DB) return null;
   const { decision, name } = await decideHubAlert(env, category, text, nowMs, async () => {
-    const stop = await readEstopState(env, nowMs).catch(() => null);
+    const stop = await readStopGate(env, nowMs).catch(() => null);
     return !stop || stop.stopped || Boolean(stop.corrupt);
   }, fullText);
   if (decision === "default") return null;
@@ -354,7 +354,7 @@ async function dispatchByBudget(env: Env, text: string, options: AlertBudgetOpti
     };
   }
 
-  const estop = await readEstopState(env, nowMs).catch(() => ({
+  const estop = await readStopGate(env, nowMs).catch(() => ({
     stopped: true,
     corrupt: true,
   }));
@@ -420,6 +420,7 @@ export async function flushAlertDigest(
 
   let claimed = false;
   let anySent = false;
+  const wallStart = Date.now();
   // claimed_at 0 = finished. Anything else is a run still going, or one that crashed part-way.
   const finishClaim = () =>
     db!.prepare("UPDATE alert_digest_sent SET claimed_at = 0 WHERE awst_date = ?").bind(awstDate).run().catch(() => undefined);
@@ -492,7 +493,7 @@ export async function flushAlertDigest(
 
     let paperclipRecorded = false;
     try {
-      const estop = await readEstopState(env, nowMs).catch(() => ({ stopped: true, corrupt: true }));
+      const estop = await readStopGate(env, nowMs).catch(() => ({ stopped: true, corrupt: true }));
       const viaPaperclip = isAlertsToPaperclipEnabled(env) && !isHealthOnly(env);
       if (viaPaperclip && !estop.stopped && !estop.corrupt && env.HUB_STATE) {
         const hubState = getHubState(env);
@@ -515,6 +516,13 @@ export async function flushAlertDigest(
     }
 
     for (const [i, { ids }] of parts.entries()) {
+      if (i > 0) {
+        await db
+          .prepare("UPDATE alert_digest_sent SET claimed_at = ? WHERE awst_date = ? AND claimed_at > 0")
+          .bind(dispatchNowMs + Math.max(0, Date.now() - wallStart), awstDate)
+          .run()
+          .catch(() => undefined);
+      }
       let tgRes: { ok: boolean; error?: string };
       try {
         tgRes = await sendTelegramMessage(env, texts[i]);
