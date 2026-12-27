@@ -173,7 +173,7 @@ test("short hub names grok and claude stop their agents", async () => {
   }
 });
 
-test("pausing Codex stops only Codex, and the main emergency stop still stops all nine", async () => {
+test("pausing Codex stops only Codex, and the main emergency stop still stops all ten", async () => {
   const { env } = fixture();
   assert.ok((await stopAgent(env, { agent: "codex", reason: "internal fixture", setBy: "test" })).ok);
   const paused = await status(env);
@@ -183,7 +183,8 @@ test("pausing Codex stops only Codex, and the main emergency stop still stops al
   await setGlobalEstop(env, { reason: "internal fixture", setBy: "test", source: "edge-api" });
   const stopped = await status(env);
   assert.equal(stopped.pair.global, true);
-  assert.equal(SWITCHBOARD_AGENTS.length, 9);
+  assert.equal(SWITCHBOARD_AGENTS.length, 10);
+  assert.ok(SWITCHBOARD_AGENTS.includes("paperclip"));
   assert.ok(SWITCHBOARD_AGENTS.every(id => stopped.agents[id] === true));
   // So does the main stop on its own.
   const fresh = fixture();

@@ -6,7 +6,7 @@ import type { Env } from "./types";
 // Matches the hub's known agent list in approvals.ts. Each gets its own stop flag.
 export const SWITCHBOARD_AGENTS = [
   "antigravity", "claude-cli", "codex", "dot", "grok-bot",
-  "hermes-cloud", "hermes-local", "openclaw-cloud", "openclaw-local",
+  "hermes-cloud", "hermes-local", "openclaw-cloud", "openclaw-local", "paperclip",
 ] as const;
 
 // Private service binding only. The public handler does not route to this reader.

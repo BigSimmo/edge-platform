@@ -104,13 +104,29 @@ export async function putEncryptedBackup(env: Env, input: BackupUploadRequest): 
     ciphertextB64: input.ciphertextB64.trim(),
   });
 
+  // Stores only the encrypted snapshot payload passed here; full Cloudflare account/Access/DNS/Secrets Store config
+  // must be exported separately outside the Worker snapshot.
   const key = storageKey(meta.id);
   await env.BACKUPS_R2.put(key, blob, {
     httpMetadata: { contentType: "application/json; charset=utf-8" },
   });
 
   const state = getHubState(env);
-  return await state.recordBackupSnapshot(meta);
+  try {
+    return await state.recordBackupSnapshot(meta);
+  } catch (err) {
+    // Only delete the newly uploaded R2 object when D1 definitively reports no row for this id;
+    // on an ambiguous read failure, keep the ciphertext rather than risk a dangling record or lost backup.
+    let existing: BackupSnapshotMeta | null | undefined;
+    try {
+      existing = await state.getBackupSnapshot(meta.id);
+    } catch {
+      existing = undefined;
+    }
+    if (existing) return existing;
+    if (existing === null) await env.BACKUPS_R2.delete(key).catch(() => {});
+    throw err;
+  }
 }
 
 export async function listBackups(env: Env, limit = 20): Promise<BackupSnapshotMeta[]> {

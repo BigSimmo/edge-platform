@@ -34,7 +34,15 @@ export async function checkHubSnapshotFreshness(env: Env, nowMs = Date.now()): P
   const [newest] = await listBackups(env, 1);
   const createdMs = newest ? Date.parse(newest.created_at) : NaN;
   const ageHours = (nowMs - createdMs) / 3_600_000;
-  const stale = !Number.isFinite(ageHours) || ageHours < 0 || ageHours > HUB_SNAPSHOT_MAX_AGE_HOURS;
+  let objectPresent = Boolean(newest);
+  if (newest && newest.storage_backend === "r2") {
+    if (!env.BACKUPS_R2 || typeof env.BACKUPS_R2.head !== "function") {
+      objectPresent = false;
+    } else {
+      objectPresent = (await env.BACKUPS_R2.head(`backups/${newest.id}.json`)) !== null;
+    }
+  }
+  const stale = !objectPresent || !Number.isFinite(ageHours) || ageHours < 0 || ageHours > HUB_SNAPSHOT_MAX_AGE_HOURS;
   const alertActive = (await kv.get(HUB_SNAPSHOT_ALERT_KEY)) === "1";
   if (stale === alertActive) return;
 
@@ -276,6 +284,191 @@ export async function checkPaperclipBackupFreshness(
       next.alerted_size_bytes = prior.alerted_size_bytes ?? null;
     }
     await env.OAUTH_KV.put(PAPERCLIP_BACKUP_STATE_KEY, JSON.stringify(next));
+  }
+  return result;
+}
+
+export const HERMES_BACKUP_PREFIX = "hermes/";
+export const HERMES_BACKUP_MAX_AGE_HOURS = 26;
+export const HERMES_WEEKLY_BACKUP_MAX_AGE_HOURS = 7 * 24 + 2;
+export const HERMES_BACKUP_MIN_BYTES = 1024;
+export const HERMES_BACKUP_STATE_KEY = "hermes_backup_freshness_v1";
+const WEEKLY_KEY_RE = /(?:^|\/|[_-])weekly(?:\/|[_.-]|$)/i;
+
+export type HermesBackupProblem =
+  | "binding_missing"
+  | "no_backups"
+  | "daily_stale"
+  | "daily_too_small"
+  | "no_weekly_backups"
+  | "weekly_stale"
+  | "weekly_too_small"
+  | null;
+
+export interface HermesBackupCheckResult {
+  ok: boolean;
+  problem: HermesBackupProblem;
+  checkedAt: string;
+  objectCount: number;
+  dailyNewestKey: string | null;
+  dailyNewestUploadedAt: string | null;
+  dailyAgeHours: number | null;
+  dailySizeBytes: number | null;
+  weeklyNewestKey: string | null;
+  weeklyNewestUploadedAt: string | null;
+  weeklyAgeHours: number | null;
+  weeklySizeBytes: number | null;
+  alertSent: boolean;
+  recoverySent: boolean;
+  dryRun: boolean;
+}
+
+interface HermesStoredState {
+  alerted_problem: HermesBackupProblem;
+  alerted_at: string | null;
+  last_checked_at: string;
+  last_result_ok: boolean;
+}
+
+async function listAllPrefix(bucket: R2Bucket, prefix: string): Promise<ListedObject[]> {
+  const out: ListedObject[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < 50; page++) {
+    const res = await bucket.list({ prefix, cursor, limit: 1000 });
+    for (const obj of res.objects) {
+      const uploadedMs = obj.uploaded instanceof Date ? obj.uploaded.getTime() : Date.parse(String(obj.uploaded));
+      if (!Number.isFinite(uploadedMs)) continue;
+      out.push({ key: obj.key, uploadedMs, size: Number(obj.size) || 0 });
+    }
+    if (!res.truncated) break;
+    cursor = (res as { cursor?: string }).cursor;
+    if (!cursor) break;
+  }
+  return out;
+}
+
+function describeHermesProblem(r: HermesBackupCheckResult): string {
+  switch (r.problem) {
+    case "binding_missing":
+      return "RED: Hermes backup check cannot run: the edge hub has no binding to the paperclip-backups bucket.";
+    case "no_backups":
+      return "RED: No Hermes backups found in paperclip-backups (hermes/).";
+    case "daily_stale":
+      return `RED: Hermes daily backup missed. Newest is ${r.dailyAgeHours}h old (${r.dailyNewestKey}, uploaded ${r.dailyNewestUploadedAt}).`;
+    case "daily_too_small":
+      return `RED: Hermes daily backup looks too small (${r.dailySizeBytes} bytes; ${r.dailyNewestKey}).`;
+    case "no_weekly_backups":
+      return "RED: No Hermes weekly backup found in paperclip-backups (hermes/).";
+    case "weekly_stale":
+      return `RED: Hermes weekly backup missed. Newest is ${r.weeklyAgeHours}h old (${r.weeklyNewestKey}, uploaded ${r.weeklyNewestUploadedAt}).`;
+    case "weekly_too_small":
+      return `RED: Hermes weekly backup looks too small (${r.weeklySizeBytes} bytes; ${r.weeklyNewestKey}).`;
+    default:
+      return "";
+  }
+}
+
+/** Metadata-only freshness check for hermes/ daily and weekly backups. No blind retryRefused: failed sends stay unalerted for the next run. */
+export async function checkHermesBackupFreshness(
+  env: Env,
+  options: { nowMs?: number; dailyMaxAgeHours?: number; weeklyMaxAgeHours?: number; notify?: boolean } = {},
+): Promise<HermesBackupCheckResult> {
+  const nowMs = options.nowMs ?? Date.now();
+  const dailyMaxAgeHours = options.dailyMaxAgeHours ?? HERMES_BACKUP_MAX_AGE_HOURS;
+  const weeklyMaxAgeHours = options.weeklyMaxAgeHours ?? HERMES_WEEKLY_BACKUP_MAX_AGE_HOURS;
+  const notify = options.notify !== false;
+  const result: HermesBackupCheckResult = {
+    ok: false,
+    problem: null,
+    checkedAt: new Date(nowMs).toISOString(),
+    objectCount: 0,
+    dailyNewestKey: null,
+    dailyNewestUploadedAt: null,
+    dailyAgeHours: null,
+    dailySizeBytes: null,
+    weeklyNewestKey: null,
+    weeklyNewestUploadedAt: null,
+    weeklyAgeHours: null,
+    weeklySizeBytes: null,
+    alertSent: false,
+    recoverySent: false,
+    dryRun: !notify,
+  };
+
+  let prior: HermesStoredState | null = null;
+  if (env.OAUTH_KV) {
+    try {
+      const raw = await env.OAUTH_KV.get(HERMES_BACKUP_STATE_KEY);
+      prior = raw ? (JSON.parse(raw) as HermesStoredState) : null;
+    } catch {
+      prior = null;
+    }
+  }
+
+  const bucket = env.PAPERCLIP_BACKUPS_R2;
+  if (!bucket || typeof bucket.list !== "function") {
+    result.problem = "binding_missing";
+  } else {
+    const objects = await listAllPrefix(bucket, HERMES_BACKUP_PREFIX);
+    result.objectCount = objects.length;
+    if (objects.length === 0) {
+      result.problem = "no_backups";
+    } else {
+      objects.sort((a, b) => b.uploadedMs - a.uploadedMs);
+      const daily = objects[0];
+      result.dailyNewestKey = daily.key;
+      result.dailyNewestUploadedAt = new Date(daily.uploadedMs).toISOString();
+      result.dailyAgeHours = Math.round(((nowMs - daily.uploadedMs) / 3_600_000) * 10) / 10;
+      result.dailySizeBytes = daily.size;
+
+      const weekly = objects.find((o) => WEEKLY_KEY_RE.test(o.key)) ?? null;
+      if (weekly) {
+        result.weeklyNewestKey = weekly.key;
+        result.weeklyNewestUploadedAt = new Date(weekly.uploadedMs).toISOString();
+        result.weeklyAgeHours = Math.round(((nowMs - weekly.uploadedMs) / 3_600_000) * 10) / 10;
+        result.weeklySizeBytes = weekly.size;
+      }
+
+      if (nowMs - daily.uploadedMs > dailyMaxAgeHours * 3_600_000) {
+        result.problem = "daily_stale";
+      } else if (daily.size < HERMES_BACKUP_MIN_BYTES) {
+        result.problem = "daily_too_small";
+      } else if (!weekly) {
+        result.problem = "no_weekly_backups";
+      } else if (nowMs - weekly.uploadedMs > weeklyMaxAgeHours * 3_600_000) {
+        result.problem = "weekly_stale";
+      } else if (weekly.size < HERMES_BACKUP_MIN_BYTES) {
+        result.problem = "weekly_too_small";
+      } else {
+        result.ok = true;
+      }
+    }
+  }
+
+  if (!notify) return result;
+
+  const alreadyAlerted = !result.ok && prior?.alerted_problem === result.problem;
+  if (!result.ok) {
+    if (!alreadyAlerted) {
+      result.alertSent = await sendTelegramAlert(env, describeHermesProblem(result), { category: "failed_backup", nowMs });
+    }
+  } else if (prior?.alerted_problem) {
+    result.recoverySent = await sendTelegramAlert(
+      env,
+      `OK: Hermes backups recovered. Daily ${result.dailyNewestKey} (${result.dailyAgeHours}h old), weekly ${result.weeklyNewestKey} (${result.weeklyAgeHours}h old).`,
+      { category: "failed_backup", nowMs },
+    );
+  }
+
+  if (env.OAUTH_KV) {
+    const keepAlert = !result.ok && (result.alertSent || alreadyAlerted);
+    const next: HermesStoredState = {
+      alerted_problem: keepAlert ? result.problem : result.ok ? (prior?.alerted_problem && !result.recoverySent ? prior.alerted_problem : null) : (prior?.alerted_problem ?? null),
+      alerted_at: result.alertSent ? result.checkedAt : (result.ok && result.recoverySent ? null : (prior?.alerted_at ?? null)),
+      last_checked_at: result.checkedAt,
+      last_result_ok: result.ok,
+    };
+    await env.OAUTH_KV.put(HERMES_BACKUP_STATE_KEY, JSON.stringify(next));
   }
   return result;
 }

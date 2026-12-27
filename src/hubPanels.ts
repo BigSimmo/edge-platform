@@ -38,7 +38,18 @@ export function switchboardWatchdogPanel(heartbeat: unknown, nowMs: number) {
   return { title: "Switchboard watchdog", detail: "No heartbeat for at least five minutes", last_heartbeat_at: lastHeartbeatAt };
 }
 
-export function switchboardPanel(watch: { heartbeat: unknown; backupOverdue: boolean } | null, nowMs: number) {
+/** True unless SWITCHBOARD_EXPECT_RUNNING is explicitly disabled ("false", "0", or "off"). */
+export function isSwitchboardExpectedRunning(flag: string | undefined): boolean {
+  const v = (flag ?? "").trim().toLowerCase();
+  return v !== "false" && v !== "0" && v !== "off";
+}
+
+export function switchboardPanel(
+  watch: { heartbeat: unknown; backupOverdue: boolean } | null,
+  nowMs: number,
+  options?: { expectRunning?: boolean },
+) {
+  if (options?.expectRunning === false) return null;
   if (!watch) return { title: "Switchboard monitor unreadable", detail: "Its stored state could not be checked" };
   return switchboardWatchdogPanel(watch.heartbeat, nowMs) ??
     (watch.backupOverdue ? { title: "Switchboard backup overdue", detail: "No receipt backup for more than 48 hours" } : null);
