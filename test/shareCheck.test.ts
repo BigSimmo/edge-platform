@@ -128,6 +128,10 @@ describe("shared PDF and Word files (item 35)", () => {
     }
     const many = Object.fromEntries(Array.from({ length: 201 }, (_, i) => [`word/header${i}.xml`, ""]));
     assert.equal(await word({ "word/document.xml": para("Agenda"), ...many }), SHARE_WARNING_UNREAD);
+    const atEntryLimit = Object.fromEntries(Array.from({ length: 1999 }, (_, i) => [`dummy${i}.txt`, ""]));
+    assert.equal(await word({ "word/document.xml": para("Agenda"), ...atEntryLimit }, 0), null, "2000 entries allowed");
+    const overEntryLimit = Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`dummy${i}.txt`, ""]));
+    assert.equal(await word({ "word/document.xml": para("Agenda"), ...overEntryLimit }, 0), SHARE_WARNING_UNREAD, "2001 entries rejected");
   });
 
   it("leaves other files alone", async () => {
