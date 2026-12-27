@@ -55,10 +55,21 @@ const GRANT_RE = new RegExp('^(?:(?:yes|ok|okay)[,.!:]? )?(?:please |i )?overrid
 const RELAYED_GRANT_RE = /^\s*(?:>|'|\u2018)|\b(?:josh|he|she|they|owner|agent|user)\s+(?:said|wrote|replied|approved|quoted)\b|"[^"]{2,}"|\u201c[^\u201d]{2,}\u201d/i;
 const GRANT_CONDITION_RE = /\b(?:if|once|when|unless|assuming|provided|pending|after|until|but not|not yet|tomorrow)\b/i;
 const GRANT_EXCLUSION_RE = /\b(?:skip|close|leave|ignore|instead|except|only|apart from|excluding|without)\b/i;
-const PERMISSION_GRANT_RE = /\b(?:i (?:hereby )?give(?: you)?(?: my)?(?: explicit| full)? permission|you have my(?: explicit| full)? permission|i grant(?: you)?(?: my)?(?: explicit| full)? permission|explicit permission|full permission|permission granted|(?:i )?approve[ds]?|override (?:the |this |that )?blockers?)\b/i;
-// Bare "merge" counts only as an instruction, not as a description such as "merge conflict" or "merging broke CI".
-const MERGE_GRANT_RE = /^(?:(?:yes|yep|yeah|ok|okay|sure|go ahead|proceed)[,.!:]?\s+(?:and\s+|to\s+)?)?(?:please\s+)?merge\b/i;
-const OTHER_STEP_RE = /\b(?:review|test|comment|read)\b/i;
+const PR_LIST = String.raw`(?:(?:prs?|pull requests?)\s*)?#?\d+(?:\s*(?:,|and|&)\s*(?:(?:prs?|pull requests?)\s*)?#?\d+)*`;
+// The whole sentence must be the grant. A later clause such as "PR 7 is broken" or "fixes #7" is not permission for that PR.
+const WHOLE_GRANT_RE = new RegExp(
+  String.raw`^(?:(?:yes|yep|yeah|ok|okay|sure)[,.!:]?\s+)?(?:please\s+)?(?:` +
+  String.raw`i (?:hereby )?give(?: you)?(?: my)?(?: explicit| full)? permission(?: to)?(?: merge| override)?|` +
+  String.raw`you have my(?: explicit| full)? permission(?: to)?(?: merge| override)?|` +
+  String.raw`i grant(?: you)?(?: my)?(?: explicit| full)? permission(?: to)?(?: merge| override)?|` +
+  String.raw`(?:i )?approve[ds]?(?: merging| merge(?: of)?)?|` +
+  String.raw`override(?: the| this| that)?(?: blockers?| review)?(?: and merge)?|` +
+  String.raw`merge)` +
+  String.raw`(?:\s+(?:to|for|on|of|the|this|that|and|merge|override|review|blockers?))*` +
+  String.raw`\s+` + PR_LIST +
+  String.raw`(?:\s+(?:please|now))?[.!]?$`,
+  'i',
+);
 const prNumbersIn = (text) => {
   const nums = new Set();
   for (const m of String(text ?? '').matchAll(/(?:^|[^\w])#(\d+)\b/g)) nums.add(Number(m[1]));
@@ -74,9 +85,9 @@ const grantsOverride = (words, number) => {
   if (!text || text.includes('?') || RELAYED_GRANT_RE.test(text) || REFUSAL_RE.test(plainQuotes(text)) || GRANT_CONDITION_RE.test(text) || GRANT_EXCLUSION_RE.test(text)) {
     return false;
   }
-  if (!PERMISSION_GRANT_RE.test(text) && !MERGE_GRANT_RE.test(text)) return false;
-  // Permission to review, test or comment on the PR is a different step from overriding the review gate.
-  if (OTHER_STEP_RE.test(text) && !/\b(?:merge|merging|override|overriding)\b/i.test(text)) return false;
+  if (!WHOLE_GRANT_RE.test(text)) return false;
+  // Permission to review or test the PR is a different step from overriding the review gate.
+  if (/\b(?:review|test|comment|read)\b/i.test(text) && !/\b(?:merge|override|overriding)\b/i.test(text)) return false;
   // Typed permission can settle a review blocker. It cannot authorise a force-push, an admin merge, or a push to main.
   if (/\bforce[\s._-]?push\b/i.test(text) || /\badmin[\s._-]?merge\b/i.test(text) || (/\bpush\b/i.test(text) && /\bmain\b/i.test(text))) {
     return false;

@@ -722,7 +722,8 @@ test('owner override: Josh typed explicit permission naming this PR counts, quot
     'I give explicit permission to merge PR 9, skip PR 7', 'I approve merge of PR 9, close PR 7',
     'I give explicit permission to merge PR 9 instead of PR 7', 'I give explicit permission to merge PR 9, leave PR 7 open',
     'I give explicit permission to merge PR 9, except PR 7', '> I give explicit permission to merge PR 7',
-    'PR 7 has a merge conflict', 'checking merge status of PR 7', 'merging PR 7 broke CI']) {
+    'PR 7 has a merge conflict', 'checking merge status of PR 7', 'merging PR 7 broke CI',
+    'Approve PR 9; PR 7 is broken', 'Approve PR 9, fixes #7', 'merge PR 7 is broken', 'merge PR 7 later maybe']) {
     assert.equal(go2({ comments: [...two, self, said(text, 3)] }).state, 'failure', text);
   }
   const ownerWordsPr = { files: ['src/notaryRules.ts'], comments: [...two, self, said('I give explicit permission to merge PR 7', 3)] };
