@@ -152,10 +152,52 @@ describe("directSearch & searchEverywhere hardening", () => {
       if (url.startsWith("https://api.github.com/search/issues?")) {
         return Response.json({
           items: [
-            { id: 1, number: 42, title: "Fix cache", body: "routine", html_url: "https://github.com/BigSimmo/edge-platform/pull/42", updated_at: "2026-12-20T00:00:00Z" },
-            { id: 2, number: 9, title: "Excluded repo", body: "x", html_url: "https://github.com/BigSimmo/PsychSift/issues/9" },
-            { id: 3, number: 10, title: "Other org", body: "x", html_url: "https://github.com/OtherOrg/demo/issues/10" },
-            { id: 4, number: 11, title: "Patient leak", body: "UMRN A1234567 Patient: Jane Citizen", html_url: "https://github.com/BigSimmo/edge-platform/issues/11" },
+            {
+              id: 1,
+              number: 42,
+              title: "Fix cache",
+              body: "routine",
+              url: "https://api.github.com/repos/BigSimmo/edge-platform/issues/42",
+              repository_url: "https://api.github.com/repos/BigSimmo/edge-platform",
+              html_url: "https://github.com/BigSimmo/edge-platform/pull/42",
+              updated_at: "2026-12-20T00:00:00Z",
+            },
+            {
+              id: 2,
+              number: 9,
+              title: "Excluded repo",
+              body: "x",
+              url: "https://api.github.com/repos/BigSimmo/PsychSift/issues/9",
+              repository_url: "https://api.github.com/repos/BigSimmo/PsychSift",
+              html_url: "https://github.com/BigSimmo/PsychSift/issues/9",
+            },
+            {
+              id: 3,
+              number: 10,
+              title: "Other org",
+              body: "x",
+              url: "https://api.github.com/repos/OtherOrg/demo/issues/10",
+              repository_url: "https://api.github.com/repos/OtherOrg/demo",
+              html_url: "https://github.com/OtherOrg/demo/issues/10",
+            },
+            {
+              id: 4,
+              number: 11,
+              title: "Patient leak",
+              body: "UMRN A1234567 Patient: Jane Citizen",
+              url: "https://api.github.com/repos/BigSimmo/edge-platform/issues/11",
+              repository_url: "https://api.github.com/repos/BigSimmo/edge-platform",
+              html_url: "https://github.com/BigSimmo/edge-platform/issues/11",
+            },
+            {
+              id: 5,
+              number: 12,
+              title: "Spoofed html_url",
+              body: "x",
+              url: "https://api.github.com/repos/BigSimmo/edge-platform/issues/12",
+              repository_url: "https://api.github.com/repos/BigSimmo/PsychSift",
+              html_url: "https://github.com/BigSimmo/edge-platform/issues/12",
+            },
           ],
         });
       }
@@ -376,6 +418,18 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     const out = await wf.run({ instanceId: "i2", payload: { kind: "inbox-deliver", maxAttempts: 3 } }, step) as { stopped?: boolean; attempts: number };
     assert.equal(out.stopped, true);
     assert.equal(out.attempts, 1);
+
+    // Replay semantics: step.do returns cached serialized result without invoking callback -> no sleep/retry.
+    let sleeps = 0;
+    const replayStep = {
+      do: async () => ({ healthy: false, checked: 0, delivered: 0, failed: 0, stopped: true }),
+      sleep: async () => { sleeps += 1; },
+    };
+    const replayInbox = await wf.run({ instanceId: "i3", payload: { kind: "inbox-deliver", maxAttempts: 3 } }, replayStep) as { stopped?: boolean; attempts: number };
+    const replayCmd = await wf.run({ instanceId: "i4", payload: { kind: "pc-cmd-deliver", maxAttempts: 3 } }, replayStep) as { stopped?: boolean; attempts: number };
+    assert.deepEqual([replayInbox.stopped, replayInbox.attempts], [true, 1]);
+    assert.deepEqual([replayCmd.stopped, replayCmd.attempts], [true, 1]);
+    assert.equal(sleeps, 0);
   });
 
   it("watchers cancel non-ok bodies, reject oversized HTML, and reject unsafe URLs", async () => {

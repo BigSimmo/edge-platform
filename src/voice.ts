@@ -164,6 +164,7 @@ export async function transcribeAndStructureVoice(
       language: "en",
       vad_filter: true,
     });
+    whisperPromise.catch(() => {});
     const timeoutPromise = new Promise<never>((_, reject) => {
       whisperTimer = setTimeout(() => reject(new Error("Transcription timed out")), 25_000);
     });

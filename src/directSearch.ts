@@ -310,9 +310,33 @@ export async function searchGithubDirect(env: Env, { query, limit }: SearchAdapt
       "user-agent": "josh-edge-hub",
     },
   });
+  const isAllowedApiRepoUrl = (raw: unknown): boolean => {
+    if (raw === undefined || raw === null || raw === "") return true;
+    if (typeof raw !== "string") return false;
+    const forms = [raw.trim()];
+    try {
+      const dec = decodeURIComponent(forms[0]);
+      if (dec !== forms[0]) forms.push(dec);
+    } catch {
+      // Check raw form only on malformed percent-encoding.
+    }
+    return forms.every((form) => {
+      const m = /^https:\/\/api\.github\.com\/repos\/([^/?#]+)\/([^/?#]+)(?:[/?#]|$)/i.exec(form);
+      if (!m) return false;
+      if (m[1].toLowerCase() !== "bigsimmo") return false;
+      const repo = `${m[1]}/${m[2].replace(/\.git$/i, "")}`.toLowerCase();
+      return !SEARCH_EXCLUSIONS.github_excluded_repos.some((r) => r.toLowerCase() === repo);
+    });
+  };
   return records(body.items).flatMap((o): RawSearchItem[] => {
     const link = safeHttpsUrl(o.html_url);
-    if (!link || !/^https:\/\/github\.com\/bigsimmo\//i.test(link) || !isAllowedGithubResult({ ...o, link })) {
+    if (
+      !link ||
+      !/^https:\/\/github\.com\/bigsimmo\//i.test(link) ||
+      !isAllowedGithubResult({ link }) ||
+      !isAllowedApiRepoUrl(o.repository_url) ||
+      !isAllowedApiRepoUrl(o.url)
+    ) {
       return [];
     }
     const repoMatch = /^https:\/\/github\.com\/([^/?#]+)\/([^/?#]+)/i.exec(link);

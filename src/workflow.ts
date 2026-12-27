@@ -163,15 +163,18 @@ export class EdgeJobWorkflow extends WorkflowEntrypoint<Env, JobPayload> {
         : 3;
     const maxAttempts = Math.max(1, Math.min(5, rawAttempts));
 
-    let lastOutcome = { healthy: false, checked: 0, delivered: 0, failed: 0 };
+    let lastOutcome: { healthy: boolean; checked: number; delivered: number; failed: number; stopped?: boolean } = {
+      healthy: false,
+      checked: 0,
+      delivered: 0,
+      failed: 0,
+    };
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      let stopped = false;
       lastOutcome = await step.do(`deliver-attempt-${attempt}`, async () => {
         const estop = await readStopGate(this.env);
         if (estop.stopped || estop.corrupt) {
-          stopped = true;
-          return { healthy: false, checked: 0, delivered: 0, failed: 0 };
+          return { healthy: false, checked: 0, delivered: 0, failed: 0, stopped: true };
         }
         const paperclipTarget = (await buildMonitorTargetsAsync(this.env)).find(
           (t) => t.name === "paperclip-hub",
@@ -187,8 +190,8 @@ export class EdgeJobWorkflow extends WorkflowEntrypoint<Env, JobPayload> {
         return { healthy: true, ...flush };
       });
 
-      if (stopped) {
-        return { kind: "inbox-deliver" as const, attempts: attempt, stopped: true, ...lastOutcome };
+      if (lastOutcome.stopped) {
+        return { kind: "inbox-deliver" as const, attempts: attempt, ...lastOutcome };
       }
 
       if (lastOutcome.healthy && (lastOutcome.checked === 0 || lastOutcome.failed === 0)) {
@@ -213,15 +216,18 @@ export class EdgeJobWorkflow extends WorkflowEntrypoint<Env, JobPayload> {
         : 3;
     const maxAttempts = Math.max(1, Math.min(5, rawAttempts));
 
-    let lastOutcome = { healthy: false, checked: 0, delivered: 0, failed: 0 };
+    let lastOutcome: { healthy: boolean; checked: number; delivered: number; failed: number; stopped?: boolean } = {
+      healthy: false,
+      checked: 0,
+      delivered: 0,
+      failed: 0,
+    };
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      let stopped = false;
       lastOutcome = await step.do(`pc-cmd-attempt-${attempt}`, async () => {
         const estop = await readStopGate(this.env);
         if (estop.stopped || estop.corrupt) {
-          stopped = true;
-          return { healthy: false, checked: 0, delivered: 0, failed: 0 };
+          return { healthy: false, checked: 0, delivered: 0, failed: 0, stopped: true };
         }
         const mailTarget = (await buildMonitorTargetsAsync(this.env)).find((t) => t.name === "mail-mcp");
         if (!mailTarget) {
@@ -235,8 +241,8 @@ export class EdgeJobWorkflow extends WorkflowEntrypoint<Env, JobPayload> {
         return { healthy: true, ...flush };
       });
 
-      if (stopped) {
-        return { kind: "pc-cmd-deliver" as const, attempts: attempt, stopped: true, ...lastOutcome };
+      if (lastOutcome.stopped) {
+        return { kind: "pc-cmd-deliver" as const, attempts: attempt, ...lastOutcome };
       }
 
       if (lastOutcome.healthy && (lastOutcome.checked === 0 || lastOutcome.failed === 0)) {

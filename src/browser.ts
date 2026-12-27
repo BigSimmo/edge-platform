@@ -67,8 +67,10 @@ export async function runBrowserAction(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let upstream: Response;
   try {
+    const browserPromise = env.BROWSER.quickAction(action, payload);
+    browserPromise.catch(() => {});
     upstream = await Promise.race([
-      env.BROWSER.quickAction(action, payload),
+      browserPromise,
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error("browser_timeout")), BROWSER_TIMEOUT_MS);
       }),
