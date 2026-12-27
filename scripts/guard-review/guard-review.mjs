@@ -55,7 +55,9 @@ const GRANT_RE = new RegExp('^(?:(?:yes|ok|okay)[,.!:]? )?(?:please |i )?overrid
 const RELAYED_GRANT_RE = /^\s*(?:>|'|\u2018)|\b(?:josh|he|she|they|owner|agent|user)\s+(?:said|wrote|replied|approved|quoted)\b|"[^"]{2,}"|\u201c[^\u201d]{2,}\u201d/i;
 const GRANT_CONDITION_RE = /\b(?:if|once|when|unless|assuming|provided|pending|after|until|but not|not yet|tomorrow)\b/i;
 const GRANT_EXCLUSION_RE = /\b(?:skip|close|leave|ignore|instead|except|only|apart from|excluding|without)\b/i;
-const PERMISSION_GRANT_RE = /\b(?:i (?:hereby )?give(?: you)?(?: my)?(?: explicit| full)? permission|you have my(?: explicit| full)? permission|i grant(?: you)?(?: my)?(?: explicit| full)? permission|explicit permission|full permission|permission granted|(?:i )?approve[ds]?|override (?:the |this |that )?blockers?|yes,? merge|please merge|merge|merging)\b/i;
+const PERMISSION_GRANT_RE = /\b(?:i (?:hereby )?give(?: you)?(?: my)?(?: explicit| full)? permission|you have my(?: explicit| full)? permission|i grant(?: you)?(?: my)?(?: explicit| full)? permission|explicit permission|full permission|permission granted|(?:i )?approve[ds]?|override (?:the |this |that )?blockers?)\b/i;
+// Bare "merge" counts only as an instruction, not as a description such as "merge conflict" or "merging broke CI".
+const MERGE_GRANT_RE = /^(?:(?:yes|yep|yeah|ok|okay|sure|go ahead|proceed)[,.!:]?\s+(?:and\s+|to\s+)?)?(?:please\s+)?merge\b/i;
 const OTHER_STEP_RE = /\b(?:review|test|comment|read)\b/i;
 const prNumbersIn = (text) => {
   const nums = new Set();
@@ -72,7 +74,7 @@ const grantsOverride = (words, number) => {
   if (!text || text.includes('?') || RELAYED_GRANT_RE.test(text) || REFUSAL_RE.test(plainQuotes(text)) || GRANT_CONDITION_RE.test(text) || GRANT_EXCLUSION_RE.test(text)) {
     return false;
   }
-  if (!PERMISSION_GRANT_RE.test(text)) return false;
+  if (!PERMISSION_GRANT_RE.test(text) && !MERGE_GRANT_RE.test(text)) return false;
   // Permission to review, test or comment on the PR is a different step from overriding the review gate.
   if (OTHER_STEP_RE.test(text) && !/\b(?:merge|merging|override|overriding)\b/i.test(text)) return false;
   // Typed permission can settle a review blocker. It cannot authorise a force-push, an admin merge, or a push to main.
