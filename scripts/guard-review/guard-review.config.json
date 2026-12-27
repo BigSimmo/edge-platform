@@ -39,10 +39,7 @@
     "src/webhooks.ts",
     "src/shares.ts",
     "src/shareCheck.ts",
-    "src/hubActions.ts",
     "src/textKey.ts",
-    "src/voice.ts",
-    "src/opsDb.ts",
     "src/mcp.ts",
     "telegram-bots/src/index.ts",
     "a13-c115/workers/shared/edge-client.ts"

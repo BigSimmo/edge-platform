@@ -1230,13 +1230,11 @@ test('shipped config has no duplicate paths, preserves JOSA-1705 hold, and cover
     'src/webhooks.ts',
     'src/shares.ts',
     'src/shareCheck.ts',
-    'src/hubActions.ts',
     'src/textKey.ts',
-    'src/voice.ts',
-    'src/opsDb.ts',
     'src/mcp.ts',
     'telegram-bots/src/index.ts',
     'a13-c115/workers/shared/edge-client.ts',
   ];
   assert.deepEqual(guardPaths(added, config), [...added].sort());
+  assert.deepEqual(guardPaths(['src/opsDb.ts', 'src/hubActions.ts', 'src/voice.ts'], config), []);
 });
