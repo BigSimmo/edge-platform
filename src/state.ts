@@ -16,6 +16,7 @@ import type {
   WebhookEventRecord,
 } from "./types";
 import { matchesClinicalPolicy, redactSecrets, validatePcMailCommand } from "./security";
+import { isRetiredMonitorTarget } from "./monitorStatus";
 import { failuresBeforeAlert } from "./pcLink";
 import { buildLegacyGithubAlertEvent, buildMonitorAlertEvent, buildStalledInboxAlert, INBOX_STALLED_MINUTES, type AlertEventInput } from "./alertEvents";
 import { fetchExpectedRulesManifest, RulesManifestRejectedError } from "./rulesCheckin";
@@ -973,8 +974,10 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
     let alertedDown = existing?.alerted_down ?? 0;
     let transition: "down_alert" | "recovered_alert" | "none" = "none";
 
-    if (opts.lookOnly) {
-      // leave the change unclaimed
+    const retired = isRetiredMonitorTarget(res.target);
+    if (opts.lookOnly || retired) {
+      // leave the change unclaimed (and retired targets never emit alert transitions)
+      if (retired) alertedDown = 0;
     } else if (!res.ok && consecutiveFailures >= failuresBeforeAlert(res.target) && alertedDown === 0) {
       alertedDown = 1;
       transition = "down_alert";

@@ -9,6 +9,7 @@ import { listDoneTasks } from "./alertBridge";
 import { isAlertsToPaperclipEnabled, type AlertEventInput } from "./alertEvents";
 import { readStopGate } from "./estop";
 import { readLedgerToken } from "./hubLedger";
+import { readCappedText } from "./monitor";
 import { getHubState } from "./state";
 import type { Env } from "./types";
 
@@ -34,8 +35,8 @@ async function readCopiedTasks(env: Env): Promise<Set<string>> {
     await response.body?.cancel();
     throw new Error("copy_unreadable");
   }
-  const text = await response.text();
-  if (text.length > MAX_COPY_BYTES) throw new Error("copy_too_large");
+  const text = await readCappedText(response, MAX_COPY_BYTES);
+  if (text === null) throw new Error("copy_too_large");
   const keys = new Set<string>();
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;

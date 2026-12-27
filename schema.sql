@@ -75,3 +75,24 @@ CREATE TABLE IF NOT EXISTS approval_refusals (
   alerted INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (approval_id, agent)
 );
+
+CREATE TABLE IF NOT EXISTS alert_digest_queue (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  category TEXT NOT NULL,
+  text TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS alert_digest_sent (
+  awst_date TEXT PRIMARY KEY,
+  claimed_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS rule_source (
+  path TEXT PRIMARY KEY,
+  sha TEXT NOT NULL,
+  family TEXT NOT NULL,
+  stale INTEGER NOT NULL DEFAULT 0,
+  snap TEXT
+);
+
