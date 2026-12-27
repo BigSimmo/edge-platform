@@ -24,4 +24,8 @@ foreach ($field in 'script_name','script') {
         if ($LASTEXITCODE -ne [int]($n -ne 1)) { throw "Unexpected result for $field x $n" }
     }
 }
+# A consumer that names another script is not ours, whatever the older field says.
+$consumers = @(@{script_name='other';script='josh-edge-hub';dead_letter_queue='josh-edge-intake-failed'})
+& "$PSScriptRoot/check-cloudflare-health.ps1"
+if ($LASTEXITCODE -ne 1) { throw 'Accepted a consumer for another script' }
 exit 0

@@ -267,7 +267,8 @@ describe("estate_health_summary", () => {
     const out = await rpc(env, "pc-operator", "tools/call", { name: "edge_status", arguments: {} });
     const status = JSON.parse(out.result!.content![0].text);
     assert.deepEqual(status.monitors.map((m: { observedStatus: string }) => m.observedStatus), ["stale", "retired"]);
-    assert.ok(status.health.problems.includes("PC observation stale"));
+    assert.equal(status.health.pc.status, "stale");
+    assert.ok(!status.health.problems.includes("PC observation stale"), "a quiet PC is shown, not counted as a fault");
     const html = await get("/dashboard/health");
     assert.equal(html.status, 200);
     const markup = await html.text();
