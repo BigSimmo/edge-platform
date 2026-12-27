@@ -569,13 +569,11 @@ async function todos(env: Env, now: () => number, limitMs: number, storeLimitMs:
 // ---------------------------------------------------------------------------------------------------------------------
 // Mail
 
-/** WA Health is on Josh's PC. The gateway leaves it "off" unless Josh has switched it on, and says "pc_off" when the PC gives no answer. */
-const MAIL_ACCOUNTS = [...ACCOUNTS, "wa_health"] as const;
-type MailAccount = (typeof MAIL_ACCOUNTS)[number];
-interface Mail { id: string; account: MailAccount; who: string; subject: string; at: string; link: string | null }
-interface AccountView { state: GatewayState | "off" | "pc_off"; partial?: boolean }
+type MailAccount = (typeof ACCOUNTS)[number];
+interface Mail { id: string; account: MailAccount | "wa_health"; who: string; subject: string; at: string; link: string | null }
+interface AccountView { state: GatewayState | "off"; partial?: boolean }
 
-function mailRow(row: Record<string, unknown>, account: MailAccount): { row: Mail; held: boolean } {
+function mailRow(row: Record<string, unknown>, account: Mail["account"]): { row: Mail; held: boolean } {
   const { id, who, subject, held } = row;
   const at = perthTime(row.at);
   if (!isId(id) || !at || !optionalText(who) || !optionalText(subject) || !optionalFlag(held)) throw new Error("mail_row_unknown");
@@ -584,21 +582,22 @@ function mailRow(row: Record<string, unknown>, account: MailAccount): { row: Mai
   return { held: blocked, row: { id, account, who: blocked ? "" : safeText(name), subject: blocked ? "Private email" : safeText(title) || "(no subject)", at, link: account === "wa_health" ? null : safeLink(row.link) } };
 }
 
+// Preserve the legacy account key for existing owner pages without enabling that source.
 const eachAccount = (state: GatewayState | "off") => ({
   ...Object.fromEntries(ACCOUNTS.map((name) => [name, { state }])), wa_health: { state: "off" },
-}) as Record<MailAccount, AccountView>;
+}) as Record<MailAccount | "wa_health", AccountView>;
 
 /** The gateway's mail reply: {accounts, flagged, unread, waiting, drafts}. An account that isn't "ok" gives no rows. */
 export function mailLists(data: Record<string, unknown>) {
   const said = isRecord(data.accounts) ? data.accounts : {};
   const accounts = eachAccount("unavailable");
-  for (const name of MAIL_ACCOUNTS) {
+  for (const name of ACCOUNTS) {
     const account = said[name];
     if (!isRecord(account)) continue;
-    const state = name === "wa_health" && (account.state === "off" || account.state === "pc_off") ? account.state : gatewayState(account.state);
+    const state = gatewayState(account.state);
     accounts[name] = { state, ...(account.state === "ok" && leftOut(account.partial) ? { partial: true } : {}) };
   }
-  const allPartial = () => { for (const name of MAIL_ACCOUNTS) if (accounts[name].state === "ok") accounts[name].partial = true; };
+  const allPartial = () => { for (const name of ACCOUNTS) if (accounts[name].state === "ok") accounts[name].partial = true; };
   const lists: Record<keyof typeof MAIL_LISTS, Mail[]> = { flagged: [], unread: [], waiting: [], drafts: [] };
   let withheld = 0;
   for (const list of Object.keys(lists) as (keyof typeof MAIL_LISTS)[]) {
@@ -606,12 +605,13 @@ export function mailLists(data: Record<string, unknown>) {
     if (!Array.isArray(rows)) { allPartial(); continue; }
     const used = new Map<MailAccount, number>();
     for (const raw of rows) {
-      const name = isRecord(raw) ? MAIL_ACCOUNTS.find((a) => a === raw.account) : undefined;
+      if (isRecord(raw) && raw.account === "wa_health") continue;
+      const name = isRecord(raw) ? ACCOUNTS.find((a) => a === raw.account) : undefined;
       if (!isRecord(raw) || !name) { allPartial(); continue; }
       if (accounts[name].state !== "ok") continue;
-      // Only the PC's work account supplies work headings. A forwarded copy is not a personal total.
-      if (name !== "wa_health" && (raw.forwarded || /^(?:re:\s*)*fw(?:d)?:/i.test(String(raw.subject ?? "").trim()) ||
-          WA_HEALTH_MAILBOX_RE.test([raw.who, raw.subject, raw.from, raw.sender, raw.mailbox, raw.link].join(" ")))) {
+      // Keep dropping identifiable work and forwarded rows even when the gateway attests its filtering.
+      if (raw.forwarded || /^(?:re:\s*)*fw(?:d)?:/i.test(String(raw.subject ?? "").trim()) ||
+          WA_HEALTH_MAILBOX_RE.test([raw.who, raw.subject, raw.from, raw.sender, raw.mailbox, raw.link].join(" "))) {
         accounts[name].partial = true;
         continue;
       }
@@ -630,15 +630,60 @@ export function mailLists(data: Record<string, unknown>) {
   return { accounts, ...lists, withheld };
 }
 
+interface WorkMailView {
+  state: AccountView["state"] | "pc_off";
+  read_at: string | null;
+  partial?: boolean;
+  flagged: Pick<Mail, "subject" | "at">[];
+  unread: Pick<Mail, "subject" | "at">[];
+}
+
+const emptyWorkMail = (state: WorkMailView["state"]): WorkMailView => ({ state, read_at: null, flagged: [], unread: [] });
+
+// The private gateway reads only flagged and unread work Inbox headings.
+function workMail(data: Record<string, unknown>, readAt: string): WorkMailView {
+  const account = isRecord(data.accounts) ? data.accounts.wa_health : null;
+  const rawState = isRecord(account) ? account.state : null;
+  const state = rawState === "off" || rawState === "pc_off" ? rawState : gatewayState(rawState);
+  const result = emptyWorkMail(state);
+  if (state !== "ok") return result;
+  result.read_at = readAt;
+  if (isRecord(account) && leftOut(account.partial)) result.partial = true;
+  for (const list of ["flagged", "unread"] as const) {
+    const rows = data[list];
+    if (!Array.isArray(rows)) { result.partial = true; continue; }
+    const workRows = rows.filter((row) => {
+      if (isRecord(row)) {
+        if (row.account === "wa_health") return true;
+        if (ACCOUNTS.some((name) => row.account === name)) return false;
+      }
+      result.partial = true;
+      return false;
+    });
+    const checked = checkedRows(workRows, MAIL_LISTS[list], (row) => {
+      const entry = mailRow(row, "wa_health");
+      if (entry.held) throw new Error("work_mail_row_withheld");
+      return entry;
+    });
+    if (checked.dropped || checked.cut) result.partial = true;
+    result[list] = checked.kept.map(({ subject, at }) => ({ subject, at }));
+  }
+  return result;
+}
+
 async function mail(env: Env, now: () => number, limitMs: number, storeLimitMs: number) {
-  const none = (state: "off" | "unavailable", accounts = eachAccount(state)) => ({ state, read_at: null, accounts, flagged: [], unread: [], waiting: [], drafts: [] });
+  const none = (state: "off" | "unavailable", accounts = eachAccount(state), work = emptyWorkMail(state)) => ({ state, read_at: null, accounts, flagged: [], unread: [], waiting: [], drafts: [], work });
   if (await readStore(env, MAIL_SWITCH_KEY, storeLimitMs) !== "on") return none("off");
   if (await isStopped(env, storeLimitMs)) return none("unavailable");
   try {
-    const { withheld, ...found } = mailLists(await askGateway(env, limitMs, (gateway) => gateway.mail()));
-    // Unavailable only when no account could be read; each account still says why.
-    if (!MAIL_ACCOUNTS.some((name) => found.accounts[name].state === "ok")) return none("unavailable", found.accounts);
-    return { state: "ok", read_at: new Date(now()).toISOString(), ...found, ...(withheld ? { withheld } : {}) };
+    const data = await askGateway(env, limitMs, (gateway) => gateway.mail());
+    const readAt = new Date(now()).toISOString();
+    const work = workMail(data, readAt);
+    // Personal results require source proof because headers cannot establish the origin of a forward.
+    if (data.workMailExcluded !== true) return none("unavailable", undefined, work);
+    const { withheld, ...found } = mailLists(data);
+    if (!ACCOUNTS.some((name) => found.accounts[name].state === "ok")) return none("unavailable", found.accounts, work);
+    return { state: "ok", read_at: readAt, ...found, work, ...(withheld ? { withheld } : {}) };
   } catch {
     return none("unavailable");
   }
