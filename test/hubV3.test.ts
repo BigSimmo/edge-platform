@@ -254,7 +254,7 @@ describe("docs shelves", () => {
     assert.equal(rep.ok, false);
   });
   it("opens exactly one Paperclip task for overdue docs, then dedupes", async () => {
-    const e = mkEnv({ PAPERCLIP_API_KEY: "k", PAPERCLIP_COMPANY_ID: "c1", PAPERCLIP_PUBLIC_URL: "https://pc.test" });
+    const e = mkEnv({ PAPERCLIP_API_KEY: "k", PAPERCLIP_ALERTS_API_KEY: "alerts-k", PAPERCLIP_COMPANY_ID: "c1", PAPERCLIP_PUBLIC_URL: "https://pc.test", HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null }) } });
     await upsertDoc(e, validateDoc(doc), NOW);
     await upsertDoc(e, validateDoc({ ...doc, id: "two" }), NOW);
     const posts: Array<{ url: string; body: string }> = [];
@@ -269,7 +269,7 @@ describe("docs shelves", () => {
     assert.equal(hasOpenOverdueTask([{ id: "1", title: "Docs review overdue: 1 document", snippet: "", text: "", status: "done" }]), false);
   });
   it("does not open a task when nothing is overdue, and leaves no marker on an HTTP failure", async () => {
-    const e = mkEnv({ PAPERCLIP_API_KEY: "k", PAPERCLIP_COMPANY_ID: "c1", PAPERCLIP_PUBLIC_URL: "https://pc.test" });
+    const e = mkEnv({ PAPERCLIP_API_KEY: "k", PAPERCLIP_ALERTS_API_KEY: "alerts-k", PAPERCLIP_COMPANY_ID: "c1", PAPERCLIP_PUBLIC_URL: "https://pc.test", HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null }) } });
     assert.equal((await checkDocsOverdue(e, [], NOW)).outcome, "none_overdue");
     await upsertDoc(e, validateDoc(doc), NOW);
     globalThis.fetch = (async () => new Response("no", { status: 500 })) as unknown as typeof fetch;

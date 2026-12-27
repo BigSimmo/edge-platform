@@ -421,6 +421,8 @@ export interface Env {
   /** Read-only use: list nightly Paperclip VM dumps for the missed-backup alarm. */
   PAPERCLIP_BACKUPS_R2?: R2Bucket;
   PAPERCLIP_RUNTIME_PULSE?: string;
+  /** "false" | "0" | "off" silences Switchboard watchdog panel warnings when intentionally stopped. Unset = expected running. */
+  SWITCHBOARD_EXPECT_RUNNING?: string;
   /** "off" restores the single 6 h silent rule for every agent (Q44 off-switch). */
   HEALTH_AGENT_TIERS?: string;
   OPS_DB?: D1Database;
