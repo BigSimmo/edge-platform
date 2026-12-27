@@ -2,7 +2,7 @@ import type { CheckinView } from "./hub";
 import { readStopGate } from "./estop";
 import { runFinishedTaskCopyCheck } from "./finishedTaskCopy";
 import { runLibraryDaily } from "./libraryDaily";
-import { readCappedText, resolveAccessAndBridgeAuth, type MonitorAuthHeaders } from "./monitor";
+import { isBlockedMonitorUrl, readCappedText, resolveAccessAndBridgeAuth, type MonitorAuthHeaders } from "./monitor";
 import { buildCloudSearchAdapters } from "./searchEverywhere";
 import { redactSecrets, resolveSecret } from "./security";
 import { getHubState } from "./state";
@@ -14,6 +14,7 @@ const DAILY_PROBE_TIMEOUT_MS = 10_000;
 const DAILY_JSON_MAX_BYTES = 64 * 1024;
 const DAILY_HTML_MAX_BYTES = 512 * 1024;
 const JOSH_GATEWAY_HEALTH_URL = "https://mcp.joshsimpson.me/health";
+const DEFAULT_PAGE_FETCH_PROBE_URL = "https://psychiatry.tools";
 const NOTION_VERSION = "2026-03-11";
 /** Most Paperclip tasks one daily run may create, so switching the checks on can never flood the board. */
 export const MAX_NEW_TASKS_PER_RUN = 5;
@@ -234,8 +235,23 @@ export async function runHubDailyChecks(env: Env, loadCheckins: () => Promise<Ch
   if (existing?.day === day && existing.taskErrors === 0) return;
 
   const wanted = new Set(registry.connections);
-  const needsAccessAuth = wanted.has("outlook-local") || wanted.has("zotero");
+  const workerProbeUrls = {
+    "josh-mcp-broker": wanted.has("josh-mcp-broker") ? httpsUrl(env.MCP_BROKER_HEALTH_URL) : null,
+    "josh-mcp-comms": wanted.has("josh-mcp-comms") ? httpsUrl(env.MCP_COMMS_HEALTH_URL) : null,
+    "josh-mcp-control": wanted.has("josh-mcp-control") ? httpsUrl(env.MCP_CONTROL_HEALTH_URL) : null,
+    "josh-estate-mcp-portal": wanted.has("josh-estate-mcp-portal") ? httpsUrl(env.MCP_PORTAL_HEALTH_URL) : null,
+  };
+  const needsAccessAuth = wanted.has("outlook-local") || wanted.has("zotero") || Object.values(workerProbeUrls).some(Boolean);
   const accessAuth = needsAccessAuth ? await resolveAccessAndBridgeAuth(env) : undefined;
+  const workerAccessHeaders: Record<string, string> = {};
+  if (accessAuth?.accessClientId && accessAuth?.accessClientSecret) {
+    workerAccessHeaders["CF-Access-Client-Id"] = accessAuth.accessClientId;
+    workerAccessHeaders["CF-Access-Client-Secret"] = accessAuth.accessClientSecret;
+  }
+  const pageFetchUrl = wanted.has("page-fetch")
+    ? httpsUrl(env.PAGE_FETCH_PROBE_URL?.trim() || DEFAULT_PAGE_FETCH_PROBE_URL)
+    : null;
+  const safePageFetchUrl = pageFetchUrl && !isBlockedMonitorUrl(pageFetchUrl) ? pageFetchUrl : null;
   const pc = await paperclip(env);
   const outlook = wanted.has("outlook-local") ? await outlookProbe(env, accessAuth) : undefined;
   const zoteroBase = env.ZOTERO_MCP_URL?.trim().replace(/\/+$/, "");
@@ -269,6 +285,34 @@ export async function runHubDailyChecks(env: Env, loadCheckins: () => Promise<Ch
     "edge-hub": edgeHubProbe,
     ...(wanted.has("josh-gateway") ? {
       "josh-gateway": () => readJsonProbe(JOSH_GATEWAY_HEALTH_URL, {}, (d) => isObj(d) && d.ok === true, "josh_gateway_read_failed"),
+    } : {}),
+    ...(workerProbeUrls["josh-mcp-broker"] && !isBlockedMonitorUrl(workerProbeUrls["josh-mcp-broker"]) ? {
+      "josh-mcp-broker": () => readJsonProbe(workerProbeUrls["josh-mcp-broker"]!, workerAccessHeaders, (d) => isObj(d) && d.ok === true, "josh_mcp_broker_read_failed"),
+    } : {}),
+    ...(workerProbeUrls["josh-mcp-comms"] && !isBlockedMonitorUrl(workerProbeUrls["josh-mcp-comms"]) ? {
+      "josh-mcp-comms": () => readJsonProbe(workerProbeUrls["josh-mcp-comms"]!, workerAccessHeaders, (d) => isObj(d) && d.ok === true, "josh_mcp_comms_read_failed"),
+    } : {}),
+    ...(workerProbeUrls["josh-mcp-control"] && !isBlockedMonitorUrl(workerProbeUrls["josh-mcp-control"]) ? {
+      "josh-mcp-control": () => readJsonProbe(workerProbeUrls["josh-mcp-control"]!, workerAccessHeaders, (d) => isObj(d) && d.ok === true, "josh_mcp_control_read_failed"),
+    } : {}),
+    ...(workerProbeUrls["josh-estate-mcp-portal"] && !isBlockedMonitorUrl(workerProbeUrls["josh-estate-mcp-portal"]) ? {
+      "josh-estate-mcp-portal": () => readJsonProbe(workerProbeUrls["josh-estate-mcp-portal"]!, workerAccessHeaders, (d) => isObj(d) && d.ok === true, "josh_estate_mcp_portal_read_failed"),
+    } : {}),
+    ...(safePageFetchUrl ? {
+      "page-fetch": async () => {
+        const response = await fetch(safePageFetchUrl, {
+          method: "GET",
+          redirect: "manual",
+          signal: AbortSignal.timeout(DAILY_PROBE_TIMEOUT_MS),
+          headers: { "cache-control": "no-cache, no-store" },
+        });
+        if (response.status !== 200) {
+          await response.body?.cancel?.().catch(() => {});
+          throw new Error("page_fetch_read_failed");
+        }
+        const text = await readCappedText(response, DAILY_HTML_MAX_BYTES);
+        if (text === null || !text.trim()) throw new Error("page_fetch_read_failed");
+      },
     } : {}),
     ...(openclawUrl ? {
       "openclaw-cloud": () => readMarkerProbe(openclawUrl, "OpenClaw", "openclaw_read_failed"),
@@ -367,5 +411,5 @@ export async function runHubDailyChecks(env: Env, loadCheckins: () => Promise<Ch
       taskErrors++;
     }
   }
-  await env.OAUTH_KV.put(REPORT_KEY, JSON.stringify({ day, connections, versions, expiryThresholds: reminders.length, taskErrors, tasksDeferred: deferred }));
+  await env.OAUTH_KV.put(REPORT_KEY, JSON.stringify({ day, checked_at: new Date(nowMs).toISOString(), connections, versions, expiryThresholds: reminders.length, taskErrors, tasksDeferred: deferred }));
 }

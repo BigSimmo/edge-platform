@@ -824,15 +824,15 @@ return[pinCols([['s',card('ESTOP',E.age,h('button',{c:'row','data-d':'estop',typ
 ['m',nightlyBackupCard()],['m',backupsCard()],['m',expiryCard()],
 ['s',card('Privacy rules',0,listOf(priv.map(p=>row(p,R[p].title,R[p].facts[0][1],G(p)))))]])]}
 const openRegistryGroups=new Set();
-const CONN_ALIAS={zotero:'zotero-mcp',paperclip:'paperclip-hub','hermes-cloud':'hermes-agent'};
+const CONN_ALIAS={'outlook-local':['mail-mcp'],'outlook-local-mcp':['outlook-local-mcp','mail-mcp'],zotero:['zotero-mcp'],paperclip:['paperclip-hub'],'paperclip-cloud':['paperclip-cloud','paperclip-cloud-worker','paperclip-hub'],'windows-pc':['pc-health-metrics'],'josh-gateway':['josh-mcp-gateway'],telegram:['josh-telegram-bots'],'hermes-cloud':['hermes-cloud','hermes-agent'],'edge-hub':['edge-hub'],'cloudflare-edge':['cloudflare-edge','edge-hub']};
 function estateInventory(kinds=Object.keys(D.registry||{})){
   if(!D.registry)return [];
   const groups=kinds.map(kind=>{
     const items=D.registry[kind]||[];
     const rows=items.map(item=>{
       const name=item.name===item.id?humanName(item.id):item.name;
-      const alias=Object.hasOwn(CONN_ALIAS,item.id)?CONN_ALIAS[item.id]:null;
-      const live=[R['agent-'+item.id],R['cn-monitor-'+item.id],R['cn-checkin-'+item.id],alias&&R['cn-monitor-'+alias],alias&&R['cn-checkin-'+alias]]
+      const aliases=Object.hasOwn(CONN_ALIAS,item.id)?CONN_ALIAS[item.id]:[];
+      const live=[R['agent-'+item.id],R['cn-monitor-'+item.id],R['cn-checkin-'+item.id],...aliases.flatMap(a=>[R['agent-'+a],R['cn-monitor-'+a],R['cn-checkin-'+a]])]
         .filter(Boolean).sort((a,b)=>sevRank(es(a))-sevRank(es(b)))[0];
       let detail='',fallback=sg('info','done');
       if(kind==='agents')fallback=item.status==='paused'?sg('need','you'):sg('off','agent','No check-in on record');

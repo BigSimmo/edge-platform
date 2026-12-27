@@ -2,6 +2,8 @@ import type { Env, ProbeResult } from "./types";
 import { sendTelegramAlert } from "./monitor";
 import { cleanText, isAlertsToPaperclipEnabled, isHealthOnly, type AlertEventInput } from "./alertEvents";
 import { listCheckins } from "./hub";
+import { hostGroup } from "./hubInsights";
+import { PC_LINK_TARGETS } from "./pcLink";
 import { incidentKeyImpact } from "./impacts";
 import { getHubState } from "./state";
 import { ensureOpsSchema } from "./opsDb";
@@ -411,9 +413,12 @@ export function checkinIncidentKey(agent: string): string {
 export async function collectCheckinObservations(env: Env, nowMs: number, probes: ProbeResult[] = []): Promise<Array<{ key: string; ok: boolean }>> {
   const rows = (await listCheckins(env, nowMs, { includeRetiredProof: true }).catch(() => null)) ?? [];
   const pc = await collectPcObservations(env, rows, probes, nowMs);
+  const pcLinkUp = probes.some((p) => PC_LINK_TARGETS.has(p.target) && p.ok);
   return rows
     // Only the ai-rules source heartbeat; phase-N gate check-ins are also kind "source" but are one-off, never alerted.
     .filter((c) => c.kind === "connection" || c.kind === "service" || (c.kind === "source" && c.agent === RULES_SOURCE_ID))
+    // Suppress stale alerts for PC-hosted check-ins when no PC tunnel target is up (PC asleep/offline); active fails still alert.
+    .filter((c) => !(c.observed === "stale" && hostGroup(c.host) === "PC" && !pcLinkUp))
     .map((c) => ({ key: checkinIncidentKey(c.agent), ok: c.observed === "ok" || c.observed === "warn" }))
     .concat(pc);
 }
