@@ -700,6 +700,7 @@ export default {
       if (streamOverflow) return notaryError(413, "Payload Too Large");
       throw err;
     }
+    if (streamOverflow) return notaryError(413, "Payload Too Large");
     const type = (response.headers.get("content-type") || "").toLowerCase();
     if (!watched || !type.includes("application/json") || response.status === 204 || response.status === 304) return response;
     const body = await response.text();

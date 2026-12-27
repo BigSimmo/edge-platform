@@ -748,6 +748,39 @@ it("blocks path parsing bypasses, malformed framing headers, method/case cap eva
     assert.equal(seenHeaders!.get("transfer-encoding"), null);
     assert.equal(seenHeaders!.get("cf-connecting-ip"), null);
     assert.equal(seenHeaders!.get("x-forwarded-for"), null);
+
+    // Even if upstream resolves with an early HTTP response while the stream overflows, return 413.
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.body && typeof (init.body as ReadableStream<Uint8Array>).getReader === "function") {
+        const reader = (init.body as ReadableStream<Uint8Array>).getReader();
+        try {
+          for (;;) {
+            const { done } = await reader.read();
+            if (done) break;
+          }
+        } catch { /* simulate upstream returning an early response instead of fetch rejecting */ }
+      }
+      return new Response(JSON.stringify({ ok: true, result: {} }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    let earlyChunks = 0;
+    const earlyHugeStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (earlyChunks >= 14) { controller.close(); return; }
+        earlyChunks++;
+        controller.enqueue(chunk);
+      },
+    });
+    const earlyRes = await worker.fetch(
+      new Request(`https://notary.example/bot${TOKEN}/sendDocument`, {
+        method: "POST",
+        headers: { "content-type": "multipart/form-data; boundary=x", "transfer-encoding": "chunked" },
+        body: earlyHugeStream,
+        duplex: "half",
+      } as RequestInit),
+      streamEnv.env,
+      noopCtx,
+    );
+    assert.equal(earlyRes.status, 413);
   } finally { streamEnv.restore(); }
 
   // Malformed, empty, disabled, or non-canonical NOTARY_BOTS configs always fail closed with 403.

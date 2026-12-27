@@ -193,14 +193,41 @@ describe("shared PDF and Word files (item 35)", () => {
 
   it("fails closed on scanner exceptions, malformed inputs, and ZIP/PDF image evasions without partial writes or PHI/secret leaks", async () => {
     const clean = { "word/document.xml": para("Garden club agenda") };
-    // Backslash and dot-prefixed ZIP media entries, custom altChunk namespace, and indirect PDF attachments.
-    assert.equal(await word({ ...clean, "word\\media\\image1.png": "x" }), SHARE_WARNING_PICTURES);
-    assert.equal(await word({ ...clean, "./word/media/image1.png": "x" }), SHARE_WARNING_PICTURES);
+    // Backslash, leading slash/backslash, repeated //, /./, and .. ZIP entries cannot bypass media or PHI checks.
+    for (const mediaPath of [
+      "word\\media\\image1.png",
+      "./word/media/image1.png",
+      "/word/media/image1.png",
+      "\\word\\media\\image1.png",
+      "word//media/image1.png",
+      "word/./media/image1.png",
+    ]) {
+      assert.equal(await word({ ...clean, [mediaPath]: "x" }), SHARE_WARNING_PICTURES, mediaPath);
+    }
+    for (const headerPath of [
+      "/word/header1.xml",
+      "\\word\\header1.xml",
+      "word//header1.xml",
+      "word/./header1.xml",
+    ]) {
+      assert.equal(await word({ ...clean, [headerPath]: para(PATIENT) }), SHARE_WARNING_FOUND, headerPath);
+    }
+    for (const traversalPath of [
+      "word/foo/../header1.xml",
+      "word/foo/../media/image1.png",
+      "../word/header1.xml",
+    ]) {
+      assert.equal(await word({ ...clean, [traversalPath]: para(PATIENT) }), SHARE_WARNING_UNREAD, traversalPath);
+    }
     assert.equal(await word({ "word/document.xml": `${para("Agenda")}<x:altChunk r:id="r1"/>` }), SHARE_WARNING_PICTURES);
-    // Corrupt local file header magic fails closed to unread.
+    // Corrupt local file header magic and truncated central-directory entry fail closed to unread.
     const corrupt = Buffer.from(docx(clean));
     corrupt.writeUInt32LE(0xdeadbeef, 0);
     assert.equal(await sharedDocumentWarning(none, new Uint8Array(corrupt), "a.docx", ""), SHARE_WARNING_UNREAD);
+    const truncCd = Buffer.from(docx(clean));
+    const cdOffset = truncCd.readUInt32LE(truncCd.length - 6);
+    truncCd.writeUInt16LE(500, cdOffset + 28); // nameLength extends past EOCD
+    assert.equal(await sharedDocumentWarning(none, new Uint8Array(truncCd), "a.docx", ""), SHARE_WARNING_UNREAD);
     // Indirect /EF object ref, /EmbeddedFiles name tree, and /ImageMask true are detected.
     for (const raw of [
       "%PDF-1.4 <</Type /Filespec /EF 12 0 R>>",
@@ -252,34 +279,41 @@ describe("shared PDF and Word files (item 35)", () => {
     assert.equal(JSON.stringify(errBody).includes(secret), false);
     assert.equal(stored.size, 0);
 
-    // If D1 insert throws with PHI in its error text, R2 object is cleaned up and /api/share/create hides the PHI.
-    const d1FailEnv = {
-      ...throwingEnv,
-      ...pdfEnv("Agenda"),
-      OPS_DB: {
-        prepare: (sql: string) => {
-          if (sql.includes("INSERT INTO share_links")) {
-            return { bind: () => ({ run: async () => { throw new Error(`D1 insert failed: ${PATIENT}`); } }) };
-          }
-          return stmt(sql);
+    // If D1 insert throws with PHI or a secret (including straddling the 240-char slice boundary),
+    // R2 is rolled back and /api/share/create hides the full error detail.
+    for (const [label, errMessage, forbidden] of [
+      ["direct PHI", `D1 insert failed: ${PATIENT}`, "Citizen"],
+      ["240-char straddling PHI", `${"x".repeat(218)} ${PATIENT}, DOB 14/03/1988`, "Jane"],
+      ["240-char straddling secret", `${"x".repeat(226)} ${secret}`, "syntheticSecret"],
+    ] as const) {
+      const d1FailEnv = {
+        ...throwingEnv,
+        ...pdfEnv("Agenda"),
+        OPS_DB: {
+          prepare: (sql: string) => {
+            if (sql.includes("INSERT INTO share_links")) {
+              return { bind: () => ({ run: async () => { throw new Error(errMessage); } }) };
+            }
+            return stmt(sql);
+          },
+          batch: async (list: any[]) => Promise.all(list.map((s) => s.run())),
+          exec: async (sql: string) => db.exec(sql),
         },
-        batch: async (list: any[]) => Promise.all(list.map((s) => s.run())),
-        exec: async (sql: string) => db.exec(sql),
-      },
-    } as unknown as Env;
-    const d1FailRes = await worker.fetch(
-      new Request("https://edge.joshsimpson.me/api/share/create", {
-        method: "POST",
-        headers: { authorization: "Bearer fixture-share-token", "content-type": "application/json" },
-        body: JSON.stringify({ filename: "a.pdf", content_base64: Buffer.from(PDF).toString("base64"), content_type: "application/pdf" }),
-      }),
-      d1FailEnv,
-      ctx,
-    );
-    assert.equal(d1FailRes.status, 400);
-    const d1FailBody = await d1FailRes.json() as { error: string; detail: string };
-    assert.equal(d1FailBody.detail, "Share request rejected");
-    assert.equal(JSON.stringify(d1FailBody).includes("Citizen"), false);
-    assert.equal(stored.size, 0);
+      } as unknown as Env;
+      const d1FailRes = await worker.fetch(
+        new Request("https://edge.joshsimpson.me/api/share/create", {
+          method: "POST",
+          headers: { authorization: "Bearer fixture-share-token", "content-type": "application/json" },
+          body: JSON.stringify({ filename: "a.pdf", content_base64: Buffer.from(PDF).toString("base64"), content_type: "application/pdf" }),
+        }),
+        d1FailEnv,
+        ctx,
+      );
+      assert.equal(d1FailRes.status, 400, label);
+      const d1FailBody = await d1FailRes.json() as { error: string; detail: string };
+      assert.equal(d1FailBody.detail, "Share request rejected", label);
+      assert.equal(JSON.stringify(d1FailBody).includes(forbidden), false, label);
+      assert.equal(stored.size, 0, label);
+    }
   });
 });

@@ -37,8 +37,19 @@ export function documentKind(bytes: Uint8Array, filename: string, contentType: s
   // Old and password-locked Word files share one container; its entry names are UTF-16.
   if (head.startsWith("\xd0\xcf\x11\xe0") && /W\0o\0r\0d\0D\0o\0c\0u\0m\0e\0n\0t|E\0n\0c\0r\0y\0p\0t\0e\0d\0P\0a\0c\0k\0a\0g\0e/.test(new TextDecoder("latin1").decode(bytes))) return "doc";
   // A Word file under another name: its parts are listed by name in the directory at the end.
-  if (isZip && /word[/\\]document/i.test(new TextDecoder("latin1").decode(bytes))) return "docx";
+  if (isZip && /word[/\\]+(?:\.[/\\]+)*document/i.test(new TextDecoder("latin1").decode(bytes))) return "docx";
   return null;
+}
+
+function normalizeZipEntryName(raw: string): string {
+  if (raw.includes("\0")) throw new Error("bad_zip");
+  const clean: string[] = [];
+  for (const part of raw.replace(/\\/g, "/").split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") throw new Error("bad_zip");
+    clean.push(part);
+  }
+  return clean.join("/");
 }
 
 /** Word files in the shared-zip format: list the entries from the central directory at the end of the file. */
@@ -50,17 +61,21 @@ function zipEntries(bytes: Uint8Array): { name: string; locked: boolean; method:
   const entries = [];
   let at = view.getUint32(end + 16, true);
   for (let i = view.getUint16(end + 10, true); i > 0; i--) {
-    if (view.getUint32(at, true) !== 0x02014b50) throw new Error("bad_zip");
+    if (at + 46 > end || view.getUint32(at, true) !== 0x02014b50) throw new Error("bad_zip");
     const nameLength = view.getUint16(at + 28, true);
+    const extraLength = view.getUint16(at + 30, true);
+    const commentLength = view.getUint16(at + 32, true);
+    const next = at + 46 + nameLength + extraLength + commentLength;
+    if (at + 46 + nameLength > end || next > end) throw new Error("bad_zip");
     entries.push({
-      name: new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength)).replace(/\\/g, "/").replace(/^(?:\.\/)+/, ""),
+      name: normalizeZipEntryName(new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength))),
       locked: (view.getUint16(at + 8, true) & 1) === 1,
       method: view.getUint16(at + 10, true),
       size: view.getUint32(at + 20, true),
       fullSize: view.getUint32(at + 24, true),
       offset: view.getUint32(at + 42, true),
     });
-    at += 46 + nameLength + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
+    at = next;
   }
   return entries;
 }

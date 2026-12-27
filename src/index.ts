@@ -810,7 +810,9 @@ export default {
         if (err instanceof ShareBlockedError) {
           return jsonResponse({ error: err.code, detail: err.message }, err.status);
         }
-        const rawDetail = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 240);
+        const fullMsg = err instanceof Error ? err.message : String(err);
+        const redactedFull = redactSecrets(fullMsg);
+        const rawDetail = redactedFull.slice(0, 240);
         const status = /exceeds/i.test(rawDetail) ? 413 : 400;
         const code = /clinical privacy policy/i.test(rawDetail)
           ? "blocked_clinical_policy"
@@ -819,7 +821,14 @@ export default {
             : "invalid_share";
         let detail = rawDetail;
         try {
-          if (noticeBlocked(rawDetail) || checkCorePatientData(rawDetail).reasons.includes("secret")) {
+          if (
+            noticeBlocked(fullMsg)
+            || noticeBlocked(redactedFull)
+            || noticeBlocked(rawDetail)
+            || checkCorePatientData(fullMsg).reasons.includes("secret")
+            || checkCorePatientData(redactedFull).reasons.includes("secret")
+            || checkCorePatientData(rawDetail).reasons.includes("secret")
+          ) {
             detail = "Share request rejected";
           }
         } catch {
