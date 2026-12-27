@@ -3,6 +3,7 @@
  * Read-only; titles and counts only. Issue titles come from the Paperclip cache, which already withholds
  * patient-like text; they are trimmed and secret-redacted again here. No emails, no mail content.
  */
+import type { AgentWork } from "./agentAnswers";
 import { CLOSED_STATUSES, openWorkId, PAPERCLIP_CACHE_MAX_AGE_MS, PAPERCLIP_CACHE_REFRESH_MS, type CachedIssue, type PaperclipIssueCache, type PendingApprovals } from "./paperclipIssueCache";
 import type { CheckinView } from "./hub";
 import type { RulesReport } from "./hubRules";
@@ -24,7 +25,12 @@ export interface NeedItem {
   /** Fixed, generic instruction for josh (JOSA id and approval type only; never task text). */
   action?: string;
 }
-/** Exact Paperclip parity (B11 gate): every open task assigned to josh. ids are identifiers only, never titles. */
+/**
+ * Every open task assigned to josh, with the title the open-work list already shows (null when the patient check withheld
+ * it). `parked` marks one that is not asking for an answer now. Kept apart from needs_you, whose text agents may read.
+ */
+export interface OwnerTask { id: string; title: string | null; status: string; since: string | null; parked: boolean }
+/** Exact Paperclip parity (B11 gate): every open task assigned to josh, parked ones too. ids are identifiers only, never titles. */
 export interface WaitingOnYou { known: boolean; count: number; ids: string[] }
 export interface NeedsYou { items: NeedItem[]; total: number; hidden: number; waiting: WaitingOnYou }
 
@@ -78,6 +84,8 @@ export function rulesNeeds(report: RulesReport | null | undefined): NeedItem[] {
 }
 
 export interface NeedsInput {
+  /** Agents as Paperclip sees them. Absent or empty when unknown. */
+  agentWork?: readonly AgentWork[];
   checkins: readonly CheckinView[];
   issues: readonly CachedIssue[];
   rules?: RulesReport | null;
@@ -98,7 +106,7 @@ export interface PendingPrompts { known: boolean; count: number; items: PromptIt
 interface OpenWorkItem { id: string; status?: string; title?: string }
 interface OpenWorkGroup { agent: string | null; count: number; items: OpenWorkItem[] }
 
-export function buildOpenWork(cache: PaperclipIssueCache | null, nowMs: number) {
+export function buildOpenWork(cache: PaperclipIssueCache | null, nowMs: number, owner = false) {
   const as_of = cache ? new Date(cache.built_at).toISOString() : null;
   const fresh_until = cache ? new Date(cache.built_at + PAPERCLIP_CACHE_MAX_AGE_MS).toISOString() : null;
   const known = Boolean(cache && !cache.truncated && Array.isArray(cache.open_work_withheld) &&
@@ -110,7 +118,7 @@ export function buildOpenWork(cache: PaperclipIssueCache | null, nowMs: number) 
       const id = openWorkId(issue);
       if (!id) continue;
       const agent = issue.owner_waiting ? "Owner assigned" : clean(issue.assignee ?? "", 40) || "Unassigned";
-      const title = clean(issue.title, 160);
+      const title = issue.owner_waiting && !owner ? "" : clean(issue.title, 160);
       rows.push({ agent, item: { id, status: clean(issue.status ?? "", 32) || "unknown", ...(title ? { title } : {}) }, updatedAt: issue.updatedAt });
     }
     for (const { id, updatedAt } of cache.open_work_withheld ?? []) {
@@ -181,7 +189,10 @@ export function needsSnapshot(cache: PaperclipIssueCache | null, nowMs: number):
 }
 
 /** The full, sorted, untruncated list. Decide builds from this so the display limit never drops decisions. */
-export type NeedsYouFull = { items: NeedItem[]; waiting: NeedsYou["waiting"] };
+export type NeedsYouFull = { items: NeedItem[]; waiting: NeedsYou["waiting"]; owner_tasks: { known: boolean; items: OwnerTask[] } };
+
+/** Backlog is parked work and an automatic health ticket is an agent's job: neither is a decision for josh. */
+const notAskingNow = (i: CachedIssue): boolean => i.status === "backlog" || /^\s*\[(?:health|alert)\]/i.test(i.title);
 
 /** Display truncation only (MAX_ITEMS). */
 export function truncateNeedsYou(full: NeedsYouFull): NeedsYou {
@@ -201,13 +212,21 @@ export function collectNeedsYou(input: NeedsInput): NeedsYouFull {
     if (c.observed === "fail") items.push({ id, kind: "fault", sev: "bad", title: `${human(c.agent)} reported a failure`, detail: c.note ? clean(c.note, 120) : "Check the host and its latest check-in.", since: c.last_seen_at });
     else if (c.observed === "stale") items.push({ id, kind: "stale", sev: "warn", title: `${human(c.agent)} has gone quiet`, detail: c.age_min === null ? "No usable check-in time." : `No check-in for ${c.age_min} min (expected every ${c.interval_min}).`, since: c.last_seen_at });
   }
-  // Parity with Paperclip: a task waits on josh exactly when Paperclip assigns it to him and it is not closed.
-  // Titles are generic (identifier only), so no task text reaches the page or the agent brief.
+  // Most agents send no check-in; Paperclip shows when one is in error or leaves work waiting past its limit.
+  for (const w of input.agentWork ?? []) {
+    const id = `agent-${slug(w.name)}`;
+    if (w.answer !== "failing" || items.some((i) => i.id === id)) continue;
+    const err = w.state === "error";
+    items.push({ id, kind: "fault", sev: "bad", title: `${human(w.name)} ${err ? "is in error" : "is not answering"}`, detail: err ? "Paperclip reports an error." : "Work is waiting for it.", since: w.last_run_at, action: "Check the agent in Paperclip" });
+  }
+  // A task needs josh when Paperclip assigns it to him, it is open, and it is not parked (see notAskingNow).
+  // Titles are generic (identifier only), so no task text reaches the agent brief.
   const knownField = input.issues.length === 0 || input.issues.some((i) => typeof i.owner_waiting === "boolean");
   const known = input.issuesKnown !== false && knownField;
-  const waiting = known ? input.issues.filter((i) => i.owner_waiting === true && !CLOSED_STATUSES.has(String(i.status ?? ""))) : [];
-  const ids = waiting.map((i) => clean(i.identifier ?? i.id, 24));
-  for (const i of waiting) {
+  const mine = known ? input.issues.filter((i) => i.owner_waiting === true && !CLOSED_STATUSES.has(String(i.status ?? ""))) : [];
+  const ids = mine.map((i) => clean(i.identifier ?? i.id, 24));
+  const owner_tasks = { known, items: mine.map((i, n) => ({ id: ids[n], title: clean(i.title, 160) || null, status: clean(String(i.status ?? "unknown"), 20), since: i.updatedAt ?? null, parked: notAskingNow(i) })) };
+  for (const i of mine.filter((m) => !notAskingNow(m))) {
     const ref = clean(i.identifier ?? i.id, 24);
     items.push({ id: `task-${slug(ref)}`, kind: "waiting_you", sev: "need", title: `Paperclip task ${ref} is waiting on you`, detail: `Status: ${clean(String(i.status ?? "unknown"), 20).replace(/_/g, " ")}.`, since: i.updatedAt ?? null, action: needAction({ id: "", kind: "waiting_you", sev: "need", title: "", detail: "", since: null }, ref) });
   }
@@ -225,7 +244,7 @@ export function collectNeedsYou(input: NeedsInput): NeedsYouFull {
   // "Unknown" rows rank with the items they stand in for, so a row limit cannot drop them first.
   const rank = (i: NeedItem) => (i.id === "waiting-unknown" || i.id === "prompts-unknown" ? SEV_RANK.need - 0.5 : SEV_RANK[i.sev]);
   items.sort((a, b) => rank(a) - rank(b) || (a.kind === b.kind ? 0 : a.kind < b.kind ? -1 : 1));
-  return { items, waiting: { known, count: waiting.length, ids } };
+  return { items, waiting: { known, count: mine.length, ids }, owner_tasks };
 }
 
 export interface BackupKindView { kind: string; label: string; newest_at: string; age_hours: number; max_age_hours: number; stale: boolean; size_bytes: number }
@@ -236,13 +255,24 @@ export function backupKindOf(label: string): string {
   return clean(k || "backup", 40);
 }
 
-/** Pure: newest snapshot per kind with age. Grey (stale) after 36 h, or 192 h for weekly kinds. */
+/** A copy taken by hand before a change, or a test, says nothing about whether the regular copies still run. */
+const isOneOff = (kind: string): boolean => /(?:^|-)(?:before|pre|test|manual)(?:-|$)/.test(kind);
+
+/** Pure: the newest regular copy, or null. One-off copies never count. */
+export function newestRegular(snapshots: readonly BackupSnapshotMeta[]): BackupSnapshotMeta | null {
+  return [...snapshots]
+    .filter((s) => Number.isFinite(Date.parse(s.created_at)) && !isOneOff(backupKindOf(s.label)))
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0] ?? null;
+}
+
+/** Pure: newest regular copy per kind with age, judged by its own schedule. One-off copies are left out. */
 export function backupKinds(snapshots: readonly BackupSnapshotMeta[], nowMs: number): BackupKindView[] {
   const best = new Map<string, BackupSnapshotMeta>();
   for (const s of snapshots) {
     const t = Date.parse(s.created_at);
     if (!Number.isFinite(t)) continue;
     const k = backupKindOf(s.label);
+    if (isOneOff(k)) continue;
     const cur = best.get(k);
     if (!cur || t > Date.parse(cur.created_at)) best.set(k, s);
   }

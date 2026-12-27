@@ -748,7 +748,7 @@ describe("Hub search", () => {
       if (String(input).endsWith("/cdn-cgi/access/certs")) return Response.json({ keys: [{ ...publicKey.export({ format: "jwk" }), kid: "fixture", alg: "RS256" }] });
       if (String(input).endsWith("/api/mail/search/hub")) {
         assert.deepEqual(Object.keys(JSON.parse(String(init?.body))).sort(), ["limit", "query"]);
-        return Response.json({ results: [
+        return Response.json({ workMailExcluded: true, results: [
           { subject: "Synthetic roster", date: "2026-12-19" },
           { subject: "Jane Citizen UMRN A1234567", date: "2026-12-19" },
           { subject: "Unexpected work mail", date: "2026-12-19", mailbox: "wa_health" },

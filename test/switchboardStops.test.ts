@@ -173,7 +173,7 @@ test("short hub names grok and claude stop their agents", async () => {
   }
 });
 
-test("pausing Codex stops only Codex, and the main emergency stop still stops all nine", async () => {
+test("pausing Codex stops only Codex, and the main emergency stop still stops all ten", async () => {
   const { env } = fixture();
   assert.ok((await stopAgent(env, { agent: "codex", reason: "internal fixture", setBy: "test" })).ok);
   const paused = await status(env);
@@ -183,11 +183,41 @@ test("pausing Codex stops only Codex, and the main emergency stop still stops al
   await setGlobalEstop(env, { reason: "internal fixture", setBy: "test", source: "edge-api" });
   const stopped = await status(env);
   assert.equal(stopped.pair.global, true);
-  assert.equal(SWITCHBOARD_AGENTS.length, 9);
+  assert.equal(SWITCHBOARD_AGENTS.length, 10);
   assert.ok(SWITCHBOARD_AGENTS.every(id => stopped.agents[id] === true));
   // So does the main stop on its own.
   const fresh = fixture();
   await setGlobalEstop(fresh.env, { reason: "internal fixture", setBy: "test", source: "edge-api" });
   const alone = await status(fresh.env);
   assert.ok(alone.pair.global === true && SWITCHBOARD_AGENTS.every(id => alone.agents[id] === true));
+});
+
+test("paperclip is listed, clears when unstopped, stops alone, and stops on global or unreadable state", async () => {
+  assert.ok(SWITCHBOARD_AGENTS.includes("paperclip"));
+  assert.equal(SWITCHBOARD_AGENTS.length, 10);
+
+  const { env } = fixture();
+  const clear = await status(env);
+  assert.equal(clear.pair.global, false);
+  assert.equal(clear.agents.paperclip, false);
+
+  assert.ok((await stopAgent(env, { agent: "paperclip", reason: "internal fixture", setBy: "test" })).ok);
+  const paused = await status(env);
+  assert.equal(paused.pair.global, false);
+  for (const known of SWITCHBOARD_AGENTS) assert.equal(paused.agents[known], known === "paperclip", known);
+
+  await setGlobalEstop(env, { reason: "internal fixture", setBy: "test", source: "edge-api" });
+  const stopped = await status(env);
+  assert.equal(stopped.pair.global, true);
+  assert.equal(stopped.agents.paperclip, true);
+
+  const corrupt = fixture();
+  corrupt.values.set(AGENT_STOP_KEY_PREFIX + "paperclip", "{");
+  const unreadableEntry = await status(corrupt.env);
+  assert.equal(unreadableEntry.pair.global, true);
+  assert.equal(unreadableEntry.agents.paperclip, true);
+
+  const missingStorage = await status({} as Env);
+  assert.equal(missingStorage.pair.global, true);
+  assert.equal(missingStorage.agents.paperclip, true);
 });

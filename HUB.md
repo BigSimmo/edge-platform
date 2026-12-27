@@ -1,14 +1,14 @@
 # Central hub v1 (status page + agent check-ins)
 
-Agreed by josh on 19 Dec 2026 ("Yes to all recommendations" on the central hub design). Read-only for people.
+Agreed by josh on 19 Dec 2026 ("Yes to all recommendations" on the central hub design). Read-only by default, with owner-only controls for ESTOP, alert settings (`/alerts`), and F72 acting buttons (off unless `HUB_ACTIONS_ENABLED=true`).
 
 ## Pages
 - `https://hub.joshsimpson.me/` (and `/hub` on `edge.joshsimpson.me`): the hub page. its own owner-only Cloudflare Access app: with `HUB_ACCESS_AUD` set, only an Access JWT for that app carrying josh's email is accepted (no service tokens, no bearer token on the hub host). Fails closed (401) otherwise. The edge Access app (`ACCESS_AUD`) is separate and unchanged.
 - `GET /hub-api/summary`: the JSON behind the page (refetched every 60 s). Includes status data and rule fingerprints, with no mail text, patient details or secrets.
-- PWA assets: `/manifest.webmanifest`, `/icon.svg`, `/apple-touch-icon.png` (public, no data; iOS fetches them without cookies) and `/sw.js` (same auth as `/hub`). Served on both hosts. The page code lives in `src/hubPage.ts`, PWA assets in `src/hubPwa.ts`.
-- Views not wired yet (calendar, mail, Todoist, subscriptions, keys, Drive, Notion) show "Not connected yet" with what they will show. `library` shows live monitor/daily-test/read-only state, and Agent talk links to `#talk`.
+- PWA assets: `/manifest.webmanifest`, `/icon.svg`, `/apple-touch-icon.png`, `/icon-192.png`, `/icon-512.png`, `/icon-maskable-512.png` (public, no data; iOS fetches them without cookies) and `/sw.js` (same auth as `/hub`). Served on both hosts. The page code lives in `src/hubPage.ts`, PWA assets in `src/hubPwa.ts`.
+- Views not wired yet (calendar, mail, Todoist, Drive, Notion, suggested/deferred tasks) show "Not connected yet" with what they will show. `library` shows live monitor/daily-test/read-only state, Agent talk links to `#talk`, and Pending prompts and Tokens and cost per agent read live data when Paperclip/meter sources are configured.
 - `GET /hub-api/agent-talk` serves a read-only sample of Paperclip discussions. It reads up to five comments each from the recent issue list and the current Agent lounge, skips private issues and conversations, screens complete comments before shortening them, and returns at most 20 previews. It requires a dedicated server-side `PAPERCLIP_FEED_READ_KEY` with GET-only issue and comment access and has no fallback to the general Paperclip key. Bind the scoped secret before activating the feed. Responses are never cached.
-- On `hub.joshsimpson.me` nothing else on this Worker is reachable (`/`, `/hub`, `/hub-api/summary`, `/hub-api/agent-talk`, `/hub-api/v3`, `/health`, `/manifest.webmanifest`, `/sw.js`, `/icon.svg`, `/apple-touch-icon.png` only; all other paths 404).
+- On `hub.joshsimpson.me` nothing else on this Worker is reachable (`GET`/`HEAD`: `/`, `/hub`, hub v2 paths via `isHubV2Path`, `/hub-api/summary`, `/hub-api/v3`, `/hub-api/ledger`, `/alerts`, `/hub-api/alert-settings`, `/hub-api/catalogue`, `/hub-api/agent-talk`, `/hub-api/ask`, `/health`, `/manifest.webmanifest`, `/sw.js`, `/icon.svg`, `/apple-touch-icon.png`, `/icon-192.png`, `/icon-512.png`, `/icon-maskable-512.png`; `POST`: `/hub-api/alert-settings`, `/hub-api/search`, `/hub-api/action`; all other paths 404).
 
 ## Estate inventory
 
@@ -28,9 +28,9 @@ Record the new revision here and include the generated change in the same PR.
 ## Privacy rules (josh, 19 Dec 2026 14:57 AWST)
 - Personal and project mail and calendar detail may be shown live on the dashboard but are NEVER stored.
 - Work calendar titles and shift times may be shown.
-- WA Health mail NEVER appears on the dashboard.
+- The owner-only Mail view has separate personal and WA Health sections. The personal summary requires `workMailExcluded: true` and excludes work mail and forwarded rows. The WA Health section shows screened flagged and unread Inbox headings with its own source status and timestamp.
 - Hub search (`POST /hub-api/search`) is owner-only: it exists only on the hub hostname, needs `HUB_ACCESS_AUD` plus an Access assertion with an email (no service tokens, no Bearer) and fails closed (401) when `HUB_ACCESS_AUD` is unset. WA Health mail filtering relies on the PC endpoint `/api/mail/search/hub`, which returns only personal mail; the worker does not filter WA Health mail itself.
-- No secrets, no patient details, read-only (no action buttons).
+- No secrets and no patient details. Owner-only actions are limited to the ESTOP stop button, `/alerts` notification settings, and F72 acting buttons (which only create a Paperclip task and stay off unless `HUB_ACTIONS_ENABLED=true`).
 
 ## Install on iPhone (PWA)
 1. Open `https://hub.joshsimpson.me/` in Safari and sign in once with your Cloudflare Access passkey.
@@ -79,12 +79,12 @@ Pages (read-only): `Rules check`, `Docs`, `Open threads`, `Weekly review`. JSON:
 - Overdue docs open ONE Paperclip task "Docs review overdue: N documents" (hourly check; deduped against an open task with that title and a 24 h KV marker written before the create).
 
 ### Extras
-Open threads (owners shown only if Paperclip returns them), weekly one-page review, "what breaks if this is down" in connection popups (unknown = "Not connected yet"). Pending prompts, shift mode and token+cost per agent have no data source yet and show "Not connected yet".
+Open threads (owners shown only if Paperclip returns them), weekly one-page review, "what breaks if this is down" in connection popups (unknown = "Not connected yet"). Pending prompts and agent costs read live data when Paperclip/meter sources are configured; shift mode still shows "Not connected yet".
 
 Deploy: as v1 (backup, `wrangler rollback` undo, verify `/hub-api/v3` returns 401 without Access/bearer). D1 tables are created on first use (`CREATE TABLE IF NOT EXISTS`); undo needs no schema change.
 
 ## Hub upgrade (dashboard v4, read-only)
-- New panels on Today (and Plan / Agents / Backups views): Needs you, Plan progress (phases 1-7, `src/hubPlan.ts`), Agents (last seen in Perth time, lane, version, Parked for Grok Bot and Antigravity), Backups by kind, Expiry radar, offline emergency card, and a page filter box. Pending prompts and Agent talk show "Not connected yet".
+- New panels on Today (and Plan / Agents / Backups views): Needs you, Plan progress (phases 1-7, `src/hubPlan.ts`), Agents (last seen in Perth time, lane, version, Parked for Grok Bot and Antigravity), Backups by kind, Expiry radar, offline emergency card, and a page filter box. Pending prompts and Agent talk are wired when their Paperclip keys are configured (otherwise showing unavailable / not connected).
 - `/hub-api/summary` gains `needs_you`, `plan`, `parked_agents`, `expiry` and `backups.kinds`; `/hub-api/v3` gains `needs_rules`. No new routes.
 - A phase gate passes only when a fresh check-in of kind `source` with id `phase-N` reports `ok`. Until then the page shows "gate: not yet passed".
 - No external fonts; the CSP allows no outside hosts. The service worker stores only the static icon and manifest (never the page, which contains the signed-in address); offline navigations get a static emergency page.
@@ -132,7 +132,7 @@ Setup step: each repo's edge hub webhook must send the `pull_request`, `deployme
 ## B8 gate live proof (JOSA-1141)
 - Deploy day, after the deploy, the hub thread runs: `EDGE_HUB_TOKEN=<token> node scripts/proof-b8-gate-live.mjs` (`--dry-run` lists the calls and makes none; `--base-url` defaults to `https://edge.joshsimpson.me`; `--timeout-min` defaults to 20). It takes about 15 to 20 minutes.
 - It posts one check-in for `b8-gate-test` (connection, 5-min interval) to `POST /api/checkin`, then polls `GET /hub-api/summary` on the edge host with the same Bearer token (the hub host is owner-only). PASS needs the id to show stale/fail after 10 minutes and exactly one open incident `checkin:b8-gate-test` in state `alerted`. The last line is `[PROOF] b8-gate-live: PASS|FAIL <details>`; the token and response bodies are never printed.
-- This is a live test: the alert is real (one Paperclip task and one Telegram RED ping). No cleanup route exists, so it leaves the row and the open incident. Close the Paperclip task by hand; the row goes stale and stays out of the way (owner can delete it from the ops DB). Do not run it twice in 24 h.
+- This is a live test: the alert is real (one Paperclip task and one Telegram RED ping). To clean up after the run, send `POST /api/checkin` with `{"agent":"b8-gate-test","status":"retired","last_seen_at":"<the proof check-in's last_seen_at>"}` (matching `last_seen_at` prevents retiring a newer run); the incident cycle then closes the synthetic incident through its normal recovery path. Close the Paperclip task by hand. Do not run it twice in 24 h.
 - Unit tests (mocked fetch, no network): `test/b8GateLive.test.ts`.
 
 ## Outside watch
@@ -332,3 +332,11 @@ Keys live in the Worker secret `HUB_ASK_KEYS`, JSON `{"<agent>":"<lowercase hex 
 - **Agent lights** (`src/agentAnswers.ts`): a check-in stays green only while Paperclip doesn't show that agent in error or leaving work unanswered. Quiet agents are not proven either way.
 - **Voice-only key** (`HUB_VOICE_KEYS`): see `IPHONE_SHORTCUT.md`.
 - **Text key** (`HUB_TEXT_KEYS`, `src/textKey.ts`): lets Hermes answer Josh's texts. It opens `GET /api/brief`, `GET /api/incidents` (name, start and state only) and `POST /api/estop/stop`, and nothing else. A stop pressed with it always holds until Josh lifts it with /go, and he gets a Telegram message each time. Same shape as `HUB_CHECKIN_KEYS`: hashes only. Withdraw it by deleting the secret. Off until set.
+
+### Personal summary verification
+
+Home serves a private page only when its digest matches the configured pin and the root switch is on. The classic page is separate. Its Refresh buttons read the existing owner-only task, calendar and mail routes on demand. They display Perth read times, partial coverage and unavailable states. Direct app links remain available. iCloud discovery, Hostinger and AgentMail are outside these live totals.
+
+The shared summary defaults to withholding owner titles. Only a human session on the dedicated Hub audience and host can see them. The owner response is not cached. Mail list and search integrations must exclude work accounts and forwarded work messages at source and explicitly attest this with `workMailExcluded: true` on the response. Without verified upstream screening keep these routes unavailable. Never infer provenance from the address or subject alone.
+
+Before rollout compare every deployed source-map path, the private page digest, service bindings and the active version against the intended release. Verify the pre-release version is available for rollback. Test a signed-in refresh and an unauthenticated refusal on each path. Use synthetic data for failure cases. A release that would change the library or approval baseline needs its separate acceptance checks.

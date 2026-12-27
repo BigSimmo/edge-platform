@@ -1,3 +1,5 @@
+import { failuresBeforeAlert } from "./pcLink.ts";
+
 // Declared here, not imported from ./types: the C115 worker shares this file, and that import pulls the whole hub into its
 // strict type check.
 interface MonitorRow { last_ok: number; consecutive_failures: number; last_checked_at: string }
@@ -6,13 +8,16 @@ export type MonitorHealthStatus = "up" | "degraded" | "down" | "unknown" | "stal
 
 /**
  * Stored monitor classification, matching the monitor's own alerting rule: a target is only alerted
- * down after 2 consecutive failures (3 for the PC tunnel targets, see pcLink.ts), so a single failure is reported as degraded.
+ * down after 2 consecutive failures (3 for the PC tunnel targets, see pcLink.ts), so fewer failures are reported as degraded.
  */
-export function classifyMonitor(row: Pick<MonitorRow, "last_ok" | "consecutive_failures">): MonitorHealthStatus {
+export function classifyMonitor(
+  row: Pick<MonitorRow, "last_ok" | "consecutive_failures"> & { target?: string },
+): MonitorHealthStatus {
   if (row.last_ok) return "up";
   const failures = Number(row.consecutive_failures) || 0;
-  if (failures >= 2) return "down";
-  if (failures === 1) return "degraded";
+  const threshold = row.target ? failuresBeforeAlert(row.target) : 2;
+  if (failures >= threshold) return "down";
+  if (failures >= 1) return "degraded";
   return "unknown";
 }
 

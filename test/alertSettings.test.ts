@@ -34,7 +34,7 @@ function memoryKv(): KVNamespace {
   const m = new Map<string, string>();
   return { async get(k: string, type?: unknown) { const v = m.get(k) ?? null; return v && type === "json" ? JSON.parse(v) : v; }, async put(k: string, v: string) { m.set(k, v); }, async delete(k: string) { m.delete(k); } } as unknown as KVNamespace;
 }
-const makeEnv = (extra: object = {}) => ({ OPS_DB: memoryD1(), OAUTH_KV: memoryKv(), TELEGRAM_BOT_TOKEN: "synthetic", TELEGRAM_CHAT_ID: "1", ...extra }) as unknown as Env;
+const makeEnv = (extra: object = {}) => ({ OPS_DB: memoryD1(), OAUTH_KV: memoryKv(), HUB_STATE: { idFromName: () => "p", get: () => ({ recentStop: async () => null }) }, TELEGRAM_BOT_TOKEN: "synthetic", TELEGRAM_CHAT_ID: "1", ...extra }) as unknown as Env;
 
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
