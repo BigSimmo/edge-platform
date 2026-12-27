@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { withLibraryHides } from "./libraryHidesFixture.ts";
+import { sanitiseGithubQuery } from "../src/directSearch.ts";
 import { setGlobalEstop } from "../src/estop.ts";
 import { buildCloudSearchAdapters, runSearchEverywhere } from "../src/searchEverywhere.ts";
 import type { Env } from "../src/types.ts";
@@ -324,5 +325,30 @@ describe("search_everywhere direct routes: safeguards", () => {
     const { calls } = await search(makeEnv(), {}, { query: "x' or name contains 'y \\", sources: ["drive"] });
     const q = calls.map((c) => new URL(c.url).searchParams.get("q") ?? "").find((v) => v.startsWith("name"))!;
     assert.equal(q.replace(/'(?:[^'\\]|\\.)*'/g, "S"), "name contains S and name contains S and name contains S and name contains S and name contains S and name contains S and trashed = false and mimeType != S and mimeType != S");
+  });
+});
+
+describe("sanitiseGithubQuery", () => {
+  it("preserves allowed positive repo:BigSimmo/<repo> qualifiers", () => {
+    assert.equal(sanitiseGithubQuery("repo:BigSimmo/edge-platform cache"), "repo:BigSimmo/edge-platform cache");
+    assert.equal(sanitiseGithubQuery('repo:"bigsimmo/Ward-Flow" bug'), "repo:BigSimmo/Ward-Flow bug");
+    assert.equal(sanitiseGithubQuery("(repo:BigSimmo/edge-platform OR repo:BigSimmo/ai-rules)"), "(repo:BigSimmo/edge-platform OR repo:BigSimmo/ai-rules)");
+  });
+
+  it("strips excluded repos, -repo:, org:, user:, non-BigSimmo repos, and tricky edge cases", () => {
+    assert.equal(sanitiseGithubQuery("repo:BigSimmo/PsychSift cache"), "cache");
+    assert.equal(sanitiseGithubQuery("repo:bigsimmo/psychsift cache"), "cache");
+    assert.equal(sanitiseGithubQuery('repo:"BigSimmo/PsychSift" cache'), "cache");
+    assert.equal(sanitiseGithubQuery("repo:BigSimmo/PsychSift.git cache"), "cache");
+    assert.equal(sanitiseGithubQuery("repo:BigSimmo/Psych%53ift cache"), "cache");
+    assert.equal(sanitiseGithubQuery("-repo:BigSimmo/edge-platform cache"), "cache");
+    assert.equal(sanitiseGithubQuery("--repo:BigSimmo/PsychSift cache"), "cache");
+    assert.equal(sanitiseGithubQuery("org:OtherOrg user:BigSimmo repo:OtherOrg/edge-platform cache"), "cache");
+    assert.equal(sanitiseGithubQuery('repo:"BigSimmo/edge-platform cache'), "cache");
+    assert.equal(sanitiseGithubQuery("repo:BigSimmo/edge-platform,BigSimmo/PsychSift cache"), "cache");
+    assert.equal(sanitiseGithubQuery("repo:BigSimmo/.. cache"), "cache");
+    assert.equal(sanitiseGithubQuery('+repo:BigSimmo/edge-platform cache'), "+ cache");
+    assert.equal(sanitiseGithubQuery('repo:"BigSimmo/edge-platform"extra cache'), "extra cache");
+    assert.equal(sanitiseGithubQuery("repo:BigSimmo/PsychSift"), "");
   });
 });

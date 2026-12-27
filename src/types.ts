@@ -521,6 +521,12 @@ export interface Env {
   MCP_GATEWAY_HEALTH_URL?: string;
   TELEGRAM_BOTS_HEALTH_URL?: string;
   APPROVAL_NOTARY_HEALTH_URL?: string;
+  MCP_BROKER_HEALTH_URL?: string;
+  MCP_COMMS_HEALTH_URL?: string;
+  MCP_CONTROL_HEALTH_URL?: string;
+  MCP_PORTAL_HEALTH_URL?: string;
+  /** Optional public HTTPS URL for the daily zero-cost page-fetch probe (defaults to https://psychiatry.tools). */
+  PAGE_FETCH_PROBE_URL?: string;
   GROK_BOX_ROUTE_URL?: string;
   ENABLE_READONLY_PC_CMD?: string;
   ENABLE_GROK_BOX_ROUTE?: string;

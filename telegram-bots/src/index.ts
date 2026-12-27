@@ -1049,6 +1049,7 @@ export class Relay extends DurableObject<Env> {
         signal: AbortSignal.timeout(8000),
       });
       const text = r.ok ? await readBoundedResponseText(r, 4096).catch(() => "") : "";
+      if (!r.ok) void r.body?.cancel?.().catch(() => {});
       return { ok: r.ok, status: r.status, body: text };
     } catch {
       return { ok: false, status: 0, body: "" };

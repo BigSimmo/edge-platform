@@ -3,7 +3,7 @@ import { authorizeAskKey, authorizeCheckinKey, authorizeTextKey, authorizeVoiceK
 import { askResponse, cachedAskSummary } from "./hubAsk";
 import { handleAdminAuditGet } from "./adminAudit";
 import { approvalKeyStatus, handleApprovals, purgeExpiredApprovals } from "./approvals";
-import { HUB_HOST, buildHubSummary, handleCheckinGet, handleCheckinPost, handleDocPost, handleHubRoute, handleRuleManualPost, handleRuleResultsPost, handleRulesRefreshPost, hubHostRouteAllowed, hubV3Cycle, listCheckins } from "./hub";
+import { HUB_HOST, buildHubSummary, handleCheckinGet, handleCheckinPost, handleDocPost, handleHubRoute, handleRuleManualPost, handleRuleResultsPost, handleRulesRefreshPost, hubHostRouteAllowed, hubV3Cycle, listCheckins, recordEdgeSelfCheckins } from "./hub";
 import { runHubDailyChecks } from "./hubDaily";
 import { HUB_PUBLIC_ASSET_PATHS, servePwaAsset } from "./hubPwa";
 import type { BackupUploadRequest, EmailIngestInput, Env, IntakeMessage, JobPayload } from "./types";
@@ -979,6 +979,9 @@ export default {
             status: 500,
             outcome: "exception",
           });
+        }),
+        recordEdgeSelfCheckins(env, controller.scheduledTime).catch((err) => {
+          console.log(`[edge-self-checkin] failed: ${err instanceof Error ? err.message : String(err)}`);
         }),
         checkEstopReminderAndExpiry(env).catch(async (err) => {
           await reportWorkerCrash(env, "josh-edge-hub", err, {

@@ -540,7 +540,7 @@ arr(t.backups.kinds).forEach(b=>add('bk-'+slug(b.kind),{title:'Backup · '+b.kin
 const xp=d.expiry&&typeof d.expiry==='object'?d.expiry:{connected:false,items:[]};
 arr(xp.items).forEach(x=>add('xp-'+slug(x.id),{title:x.name,kind:'Expiry · '+x.group,lane:'System',status:x.days_left<0?'bad':x.days_left<=14?'warn':'ok',age:0,link:L.edge,facts:[['Expires',dmY(x.expires_on)],['Days left',x.days_left<0?Math.abs(x.days_left)+' days ago':x.days_left],['Group',x.group]],nx:x.days_left<=14?'Renew or rotate it before it expires.':'No action needed.'}));
 const rg=d.registry_status&&typeof d.registry_status==='object'?d.registry_status:{known:false};
-if(rg.known){const c=rg.counts||{};add('registry-status',{title:'Registry expiry view',kind:'Expiry · registry',lane:'System',status:rg.state==='red'?'bad':rg.state==='warn'?'warn':'ok',age:ageOf(rg.generated_at,ref),link:L.edge,facts:[['Generated',perthStamp(rg.generated_at)],['Age',Math.floor(rg.age_days||0)+' days (old after 8)'],['Expired',c.expired],['Within 14 days',c.expiring14],['Within 30 days',c.expiring30],['Stale checks',c.stale],['Retired',c.retired],['Total tracked',c.total]],nx:rg.state==='red'?'Renew or retire the expired registry items.':rg.state==='warn'?(rg.note?'Rebuild and post the registry view.':'Renew the items expiring within 14 days.'):'No action needed.'})}
+if(rg.known){const c=rg.counts||{};add('registry-status',{title:'Registry expiry view',kind:'Expiry · registry',lane:'System',status:rg.state==='red'?'bad':rg.state==='warn'?'warn':'ok',age:ageOf(rg.generated_at,ref),link:L.edge,facts:[['Generated',perthStamp(rg.generated_at)],['Age',Math.floor(rg.age_days||0)+' days (old after 8)'],['Expired',c.expired],['Within 14 days',c.expiring14],['Within 30 days',c.expiring30]].concat(c.renewOverdue!=null?[['Renew overdue (internal)',c.renewOverdue]]:[],c.renewDue14!=null?[['Renew within 14 days (internal)',c.renewDue14]]:[],c.renewDue30!=null?[['Renew within 30 days (internal)',c.renewDue30]]:[],[['Stale checks',c.stale],['Retired',c.retired],['Total tracked',c.total]]),nx:rg.state==='red'?'Renew or retire the expired registry items.':rg.state==='warn'?(rg.note?'Rebuild and post the registry view.':'Renew the items expiring within 14 days.'):'No action needed.'})}
 const live=new Set(ag.map(a=>a.agent));
 arr(d.registry&&d.registry.agents).forEach(a=>{if(live.has(a.id))return;const pk=parked.includes(a.id);add('regagent-'+a.id,{title:humanName(a.id),kind:'Registry agent',lane:'System',group:'Registry',status:'off',parked:pk,age:9999,link:L.pc,facts:[['State',pk?'Parked on purpose (not expected to check in)':'No check-in on record'],['Registry name',a.name||a.id]],nx:pk?'Nothing to do: parked on purpose.':'This agent has not checked in yet.',kw:'registry '+a.id})});
 nextDeadline=nextHeartbeatDeadline();
@@ -744,8 +744,8 @@ const pcAlertCard=()=>{const p=D.pc_health;if(!p||!p.known||(p.level!=='warn'&&p
 const hot=arr(p.fields).filter(f=>f&&(f.level==='warn'||f.level==='bad')).map(f=>f.label+': '+f.value);
 const sub=hot.join(' · ')||'Check PC disk and CPU';
 return card('PC health warning',p.last_seen_at?ageOf(p.last_seen_at,serverTime):9999,goRow('pctile',arr(p.hosts).join(', ')||'PC',sub,sg(p.level==='bad'?'bad':'warn')))};
-const registryRow=()=>{const r=D.registry_status;if(!r||!r.known)return null;const c=r.counts||{},st=r.state==='red'?'bad':r.state==='warn'?'warn':'ok';
-return h('button',{c:'row',type:'button','data-d':'registry-status'},h('span',{c:'rm'},h('b',{t:'Registry view'}),h('small',{t:(c.expired||0)+' expired · '+(c.expiring14||0)+' within 14 d · '+(c.expiring30||0)+' within 30 d'+(r.note?' · '+r.note:'')})),h('span',{c:'rt'},h('span',{c:'sg '+st},h('i',{'aria-hidden':'true'}),r.state==='red'?'Expired items':r.state==='warn'?(r.note||'Renew soon'):'OK')),ico('chev'))};
+const registryRow=()=>{const r=D.registry_status;if(!r||!r.known)return null;const c=r.counts||{},st=r.state==='red'?'bad':r.state==='warn'?'warn':'ok',rn=[];if(c.renewOverdue!=null)rn.push(c.renewOverdue+' renew overdue');if(c.renewDue14!=null)rn.push(c.renewDue14+' renew ≤14 d');if(c.renewDue30!=null)rn.push(c.renewDue30+' renew ≤30 d');
+return h('button',{c:'row',type:'button','data-d':'registry-status'},h('span',{c:'rm'},h('b',{t:'Registry view'}),h('small',{t:(c.expired||0)+' expired · '+(c.expiring14||0)+' within 14 d · '+(c.expiring30||0)+' within 30 d'+(rn.length?' · '+rn.join(' · '):'')+(r.note?' · '+r.note:'')})),h('span',{c:'rt'},h('span',{c:'sg '+st},h('i',{'aria-hidden':'true'}),r.state==='red'?'Expired items':r.state==='warn'?(r.note||'Renew soon'):'OK')),ico('chev'))};
 const expiryCard=()=>{const x=D.expiry,rr=registryRow();if(!x||!x.connected||!((x.items||[]).length||rr))return ncCard('keys','Expiry radar');
 return card('Expiry radar',0,listOf([rr].concat((x.items||[]).map(i=>{const id='xp-'+slug(i.id);return h('button',{c:'row',type:'button','data-d':id},h('span',{c:'rm'},h('b',{t:i.name}),h('small',{t:i.group+' · '+dmY(i.expires_on)})),h('span',{c:'rt'},h('span',{c:'days',t:i.days_left<0?'expired':i.days_left+' d'}),h('span',{c:'sg '+(i.days_left<0?'bad':i.days_left<=14?'warn':'ok')},h('i',{'aria-hidden':'true'}),i.days_left<0?'Expired':i.days_left<=14?'Renew soon':'OK')),ico('chev'))})).filter(Boolean)))};
 function today(){if(!D)return loading();const hl=health(),k=2*Math.PI*40,dash=(hl.p/100*k).toFixed(1);
@@ -837,15 +837,15 @@ return[pinCols([['s',card('ESTOP',E.age,h('button',{c:'row','data-d':'estop',typ
 ['m',nightlyBackupCard()],['m',backupsCard()],['m',expiryCard()],
 ['s',card('Privacy rules',0,listOf(priv.map(p=>row(p,R[p].title,R[p].facts[0][1],G(p)))))]])]}
 const openRegistryGroups=new Set();
-const CONN_ALIAS={zotero:'zotero-mcp',paperclip:'paperclip-hub','hermes-cloud':'hermes-agent'};
+const CONN_ALIAS={'outlook-local':['mail-mcp'],'outlook-local-mcp':['outlook-local-mcp','mail-mcp'],zotero:['zotero-mcp'],paperclip:['paperclip-hub'],'paperclip-cloud':['paperclip-cloud','paperclip-cloud-worker','paperclip-hub'],'windows-pc':['pc-health-metrics'],'josh-gateway':['josh-mcp-gateway'],telegram:['josh-telegram-bots'],'hermes-cloud':['hermes-cloud','hermes-agent'],'edge-hub':['edge-hub'],'cloudflare-edge':['cloudflare-edge','edge-hub']};
 function estateInventory(kinds=Object.keys(D.registry||{})){
   if(!D.registry)return [];
   const groups=kinds.map(kind=>{
     const items=D.registry[kind]||[];
     const rows=items.map(item=>{
       const name=item.name===item.id?humanName(item.id):item.name;
-      const alias=Object.hasOwn(CONN_ALIAS,item.id)?CONN_ALIAS[item.id]:null;
-      const live=[R['agent-'+item.id],R['cn-monitor-'+item.id],R['cn-checkin-'+item.id],alias&&R['cn-monitor-'+alias],alias&&R['cn-checkin-'+alias]]
+      const aliases=Object.hasOwn(CONN_ALIAS,item.id)?CONN_ALIAS[item.id]:[];
+      const live=[R['agent-'+item.id],R['cn-monitor-'+item.id],R['cn-checkin-'+item.id],...aliases.flatMap(a=>[R['agent-'+a],R['cn-monitor-'+a],R['cn-checkin-'+a]])]
         .filter(Boolean).sort((a,b)=>sevRank(es(a))-sevRank(es(b)))[0];
       let detail='',fallback=sg('info','done');
       if(kind==='agents')fallback=item.status==='paused'?sg('need','you'):sg('off','agent','No check-in on record');
