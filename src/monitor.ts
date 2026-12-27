@@ -494,7 +494,7 @@ export async function evaluateCloudDeadManAlarm(
   if (options.notify !== false && !parsed.alerted) {
     const mins = Math.round(staleMs / 60000);
     const msg = `RED: Cloud dead-man alarm triggered. No heartbeat recorded for ${mins}m (last_seen=${parsed.last_seen_at}, source=${parsed.source}).`;
-    alerted = await sendTelegramAlert(env, msg, { category: "dead_man", nowMs });
+    alerted = await sendTelegramAlert(env, msg, { category: "dead_man", nowMs, retryRefused: true });
     if (alerted && typeof env.OAUTH_KV.put === "function") {
       await env.OAUTH_KV.put(
         DEADMAN_KV_KEY,
@@ -814,7 +814,6 @@ export async function runMonitorCycle(
   // A link that keeps dropping and coming back never fails three times in a row, so half of the last hour counts too.
   if (engine) for (const target of await mostlyFailing(env, tooSoon)) tooSoon.delete(target);
   await logMonitorHistory(env, results);
-  await recordCloudHeartbeat(env, "monitor-cycle").catch(() => {});
   const failedJobs: string[] = [];
   if (engine) {
     const incidents = await runRepairThenAlert(env, results, Date.now(), tooSoon); // never throws; skips itself under ESTOP

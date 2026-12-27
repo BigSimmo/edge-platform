@@ -851,6 +851,58 @@ describe("outside watch hears about failed jobs", () => {
       VALUES (?, ?, 'open', 'health', 'Made up', 'Made up', 'high', ?)`).run(id, sourceKey, new Date(nowMs - 2 * 3_600_000).toISOString());
   };
 
+  it("a manual probe cannot hide a missed scheduled heartbeat, and recovery alerts once", async () => {
+    let alerts: string[] = [];
+    await pingsFor(async f => {
+      alerts = f.telegramPings;
+      const last = Date.now() - 3600000;
+      await f.kvBox.kv.put(DEADMAN_KV_KEY, JSON.stringify({
+        last_seen_ms: last, last_seen_at: new Date(last).toISOString(), source: "monitor-cycle", alerted: false,
+      }));
+      await runMonitorCycle(f.env, { flushInboxIfHealthy: false, notifyOnTransition: false });
+      assert.equal((await evaluateCloudDeadManAlarm(f.env, { notify: false })).triggered, true);
+    }, 2);
+    assert.equal(alerts.filter(s => s.startsWith("RED: Cloud dead-man alarm triggered")).length, 1);
+  });
+
+  it("an alarm Telegram refuses is kept and sent once on the next run", async () => {
+    let alerts: string[] = [];
+    let refuse = false;
+    await pingsFor(async f => {
+      alerts = f.telegramPings;
+      const last = Date.now() - 3600000;
+      await f.kvBox.kv.put(DEADMAN_KV_KEY, JSON.stringify({
+        last_seen_ms: last, last_seen_at: new Date(last).toISOString(), source: "monitor-cycle", alerted: false,
+      }));
+      const telegram = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (refuse && url.includes("api.telegram.org")) return Response.json({ ok: false, error_code: 429 }, { status: 429 });
+        return telegram(input, init);
+      }) as typeof fetch;
+    }, 3, (_f, run) => { refuse = run === 1; });
+    assert.equal(alerts.filter(s => s.includes("Cloud dead-man alarm triggered")).length, 1);
+  });
+
+  it("a heartbeat write refused straight after the alarm doesn't fail the run", async () => {
+    let refused = 0;
+    const pings = await pingsFor(async f => {
+      const last = Date.now() - 3600000;
+      await f.kvBox.kv.put(DEADMAN_KV_KEY, JSON.stringify({
+        last_seen_ms: last, last_seen_at: new Date(last).toISOString(), source: "monitor-cycle", alerted: false,
+      }));
+      const kv = f.env.OAUTH_KV as unknown as { put: (key: string, ...rest: unknown[]) => Promise<void> };
+      const put = kv.put.bind(kv);
+      let writes = 0;
+      kv.put = async (key, ...rest) => {
+        if (key === DEADMAN_KV_KEY && ++writes === 2) { refused++; throw new Error("KV PUT failed: 429 Too Many Requests"); }
+        return put(key, ...rest);
+      };
+    });
+    assert.equal(refused, 1);
+    assert.deepEqual(pings, ["ok"]);
+  });
+
   it("pings success when the jobs worked", async () => {
     assert.deepEqual(await pingsFor(() => {}), ["ok"]);
   });
