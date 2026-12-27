@@ -684,6 +684,57 @@ describe("hub audit races, validation, and ops hardening", () => {
     assert.equal((f.raw.prepare("SELECT COUNT(*) AS n FROM alert_prefs_log").get() as { n: number }).n, 1);
   });
 
+  it("prunes expired/revoked share_links older than noiseRetentionDays with best-effort R2 cleanup and chunking", async () => {
+    const f = createMemoryD1();
+    const deletedKeys: string[] = [];
+    const env = {
+      OPS_DB: f.d1,
+      BACKUPS_R2: {
+        async delete(key: string) {
+          deletedKeys.push(key);
+          if (key.includes("fail-delete")) throw new Error("r2_delete_failed");
+        },
+      },
+    } as unknown as Env;
+    await ensureOpsSchema(env);
+
+    const noDb = await pruneOpsDb({} as unknown as Env);
+    assert.deepEqual(noDb, { ok: false, monitorDeleted: 0, noiseDeleted: 0, sharesDeleted: 0 });
+
+    const nowMs = Date.parse("2026-12-27T00:00:00Z");
+    const created = new Date(nowMs - 20 * 86_400_000).toISOString();
+    const old10d = new Date(nowMs - 10 * 86_400_000).toISOString();
+    const recent2d = new Date(nowMs - 2 * 86_400_000).toISOString();
+    const future2d = new Date(nowMs + 2 * 86_400_000).toISOString();
+    const insert = f.raw.prepare(
+      "INSERT INTO share_links (token, r2_key, filename, content_type, size_bytes, created_at, expires_at, revoked_at) VALUES (?, ?, 'a.txt', 'text/plain', 5, ?, ?, ?)",
+    );
+    insert.run("tok-expired-old", "shares/tok-expired-old/a.txt", created, old10d, null);
+    insert.run("tok-revoked-old", "shares/tok-revoked-old/fail-delete.txt", created, future2d, old10d);
+    insert.run("tok-expired-new", "shares/tok-expired-new/a.txt", created, recent2d, null);
+    insert.run("tok-revoked-new", "shares/tok-revoked-new/a.txt", created, future2d, recent2d);
+    insert.run("tok-active", "shares/tok-active/a.txt", created, future2d, null);
+
+    const pruned = await pruneOpsDb(env, { noiseRetentionDays: 7, nowMs });
+    assert.equal(pruned.ok, true);
+    assert.equal(pruned.monitorDeleted, 0);
+    assert.equal(pruned.noiseDeleted, 0);
+    assert.equal(pruned.sharesDeleted, 2);
+    assert.deepEqual(deletedKeys.sort(), [
+      "shares/tok-expired-old/a.txt",
+      "shares/tok-revoked-old/fail-delete.txt",
+    ]);
+    const remaining = (f.raw.prepare("SELECT token FROM share_links ORDER BY token").all() as { token: string }[]).map((r) => r.token);
+    assert.deepEqual(remaining, ["tok-active", "tok-expired-new", "tok-revoked-new"]);
+
+    // Verify chunked deletion (>50 rows) works even when BACKUPS_R2 is absent.
+    for (let i = 0; i < 55; i++) {
+      insert.run(`tok-bulk-${i}`, `shares/tok-bulk-${i}/a.txt`, created, old10d, null);
+    }
+    const bulkPruned = await pruneOpsDb({ OPS_DB: f.d1 } as unknown as Env, { noiseRetentionDays: 7, nowMs });
+    assert.equal(bulkPruned.sharesDeleted, 55);
+  });
+
   it("creates idx_alert_events_source_seq index in EdgeHubState", async () => {
     const db = new DatabaseSync(":memory:");
     const pending: Promise<unknown>[] = [];

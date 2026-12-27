@@ -61,7 +61,7 @@ import { readBackupsOpen, readRealDrill } from "./backupGate";
 import { readPaperclipBackupView } from "./paperclipBackups";
 import { readRegistryStatus } from "./registryStatus";
 import { decisionBatch, pcHealth, systemMap, withReasons } from "./hubInsights";
-import { BACKUP_MAX_AGE_H, backupKinds, buildOpenWork, collectNeedsYou, NEEDS_YOU_MAX_AGE_MS, needsSnapshot, newestRegular, truncateNeedsYou, expiryRadar, mergeRegistryExpiry, pendingPrompts, rulesNeeds, switchboardPanel, WEEKLY_BACKUP_MAX_AGE_H } from "./hubPanels";
+import { BACKUP_MAX_AGE_H, backupKindOf, backupKinds, backupMaxAgeHours, buildOpenWork, collectNeedsYou, NEEDS_YOU_MAX_AGE_MS, needsSnapshot, newestRegular, truncateNeedsYou, expiryRadar, mergeRegistryExpiry, pendingPrompts, rulesNeeds, switchboardPanel, WEEKLY_BACKUP_MAX_AGE_H } from "./hubPanels";
 import { readSwitchboardAgents } from "./switchboardAgents";
 import { readSwitchboardWatch } from "./switchboardMonitor";
 import { parseMetrics, storeMetrics, validateMetrics, type PcMetrics } from "./pcMetrics";
@@ -471,11 +471,17 @@ export async function buildHubSummary(env: Env, nowMs = Date.now(), owner = fals
   };
 
   // Only regular copies count: a one-off copy taken before a change must not turn a late schedule green.
-  const newest = newestRegular(backups.value ?? []);
+  const allBackups = backups.value ?? [];
+  const newest = newestRegular(allBackups);
   const backupAgeH = newest ? (nowMs - Date.parse(newest.created_at)) / 3600000 : null;
-  const backupKindRows = backupKinds(backups.value ?? [], nowMs);
+  const backupKindRows = backupKinds(allBackups, nowMs);
+  const regularKinds = new Set(
+    allBackups
+      .filter((s) => newestRegular([s]) !== null)
+      .map((s) => backupKindOf(s.label)),
+  );
   const backupMaxAgeH =
-    newest && backupKindRows.length > 0 && backupKindRows.every((k) => k.max_age_hours === WEEKLY_BACKUP_MAX_AGE_H)
+    newest && regularKinds.size > 0 && [...regularKinds].every((k) => backupMaxAgeHours(k) === WEEKLY_BACKUP_MAX_AGE_H)
       ? WEEKLY_BACKUP_MAX_AGE_H
       : BACKUP_MAX_AGE_H;
   const copies: ReturnType<typeof backupKinds> = [...backupKindRows, ...(paperclipCopy.value ? [paperclipCopy.value] : [])];
