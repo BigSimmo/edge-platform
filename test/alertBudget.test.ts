@@ -851,6 +851,20 @@ describe("outside watch hears about failed jobs", () => {
       VALUES (?, ?, 'open', 'health', 'Made up', 'Made up', 'high', ?)`).run(id, sourceKey, new Date(nowMs - 2 * 3_600_000).toISOString());
   };
 
+  it("a manual probe cannot hide a missed scheduled heartbeat, and recovery alerts once", async () => {
+    let alerts: string[] = [];
+    await pingsFor(async f => {
+      alerts = f.telegramPings;
+      const last = Date.now() - 3600000;
+      await f.kvBox.kv.put(DEADMAN_KV_KEY, JSON.stringify({
+        last_seen_ms: last, last_seen_at: new Date(last).toISOString(), source: "monitor-cycle", alerted: false,
+      }));
+      await runMonitorCycle(f.env, { flushInboxIfHealthy: false, notifyOnTransition: false });
+      assert.equal((await evaluateCloudDeadManAlarm(f.env, { notify: false })).triggered, true);
+    }, 2);
+    assert.equal(alerts.filter(s => s.startsWith("RED: Cloud dead-man alarm triggered")).length, 1);
+  });
+
   it("pings success when the jobs worked", async () => {
     assert.deepEqual(await pingsFor(() => {}), ["ok"]);
   });

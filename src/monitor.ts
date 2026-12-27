@@ -814,7 +814,6 @@ export async function runMonitorCycle(
   // A link that keeps dropping and coming back never fails three times in a row, so half of the last hour counts too.
   if (engine) for (const target of await mostlyFailing(env, tooSoon)) tooSoon.delete(target);
   await logMonitorHistory(env, results);
-  await recordCloudHeartbeat(env, "monitor-cycle").catch(() => {});
   const failedJobs: string[] = [];
   if (engine) {
     const incidents = await runRepairThenAlert(env, results, Date.now(), tooSoon); // never throws; skips itself under ESTOP

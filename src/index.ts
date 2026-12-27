@@ -39,6 +39,7 @@ import {
   notifyGithubWorkflow,
   flushPcMailCommandQueue,
   runMonitorCycle,
+  recordCloudHeartbeat,
 } from "./monitor";
 import {
   authenticateCheckinMcpToken,
@@ -957,7 +958,9 @@ export default {
           if (cycle.inboxDrain && cycle.githubArchived !== null) {
             await env.OAUTH_KV?.put(INBOX_DRAIN_PULSE_KEY, new Date().toISOString());
           }
+          // Only the scheduler advances its heartbeat, after checking the preceding run.
           await evaluateCloudDeadManAlarm(env, { notify: true });
+          await recordCloudHeartbeat(env, "monitor-cycle");
         })().catch(async (err) => {
           await reportWorkerCrash(env, "josh-edge-hub", err, {
             path: "scheduled",
