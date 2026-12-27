@@ -332,3 +332,11 @@ Keys live in the Worker secret `HUB_ASK_KEYS`, JSON `{"<agent>":"<lowercase hex 
 - **Agent lights** (`src/agentAnswers.ts`): a check-in stays green only while Paperclip doesn't show that agent in error or leaving work unanswered. Quiet agents are not proven either way.
 - **Voice-only key** (`HUB_VOICE_KEYS`): see `IPHONE_SHORTCUT.md`.
 - **Text key** (`HUB_TEXT_KEYS`, `src/textKey.ts`): lets Hermes answer Josh's texts. It opens `GET /api/brief`, `GET /api/incidents` (name, start and state only) and `POST /api/estop/stop`, and nothing else. A stop pressed with it always holds until Josh lifts it with /go, and he gets a Telegram message each time. Same shape as `HUB_CHECKIN_KEYS`: hashes only. Withdraw it by deleting the secret. Off until set.
+
+### Personal summary verification
+
+Home serves a private page only when its digest matches the configured pin and the root switch is on. The classic page is separate. Its Refresh buttons read the existing owner-only task, calendar and mail routes on demand. They display Perth read times, partial coverage and unavailable states. Direct app links remain available. iCloud discovery, Hostinger and AgentMail are outside these live totals.
+
+The shared summary defaults to withholding owner titles. Only a human session on the dedicated Hub audience and host can see them. The owner response is not cached. Mail list and search integrations must exclude work accounts and forwarded work messages at source and explicitly attest this with `workMailExcluded: true` on the response. Without verified upstream screening keep these routes unavailable. Never infer provenance from the address or subject alone.
+
+Before rollout compare every deployed source-map path, the private page digest, service bindings and the active version against the intended release. Verify the pre-release version is available for rollback. Test a signed-in refresh and an unauthenticated refusal on each path. Use synthetic data for failure cases. A release that would change the library or approval baseline needs its separate acceptance checks.

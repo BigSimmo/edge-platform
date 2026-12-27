@@ -573,8 +573,52 @@ cal:[L.cal,['Outlook Calendar','https://outlook.live.com/calendar/'],['iCloud Ca
 todoist:[L.todo],
 mail:[L.gmail,['Outlook Mail','https://outlook.live.com/mail/'],['Hostinger Mail','https://mail.hostinger.com/']]
 };
+const personalLines=(id,d)=>{
+  const stamp=s=>typeof s==='string'&&Number.isFinite(Date.parse(s))?new Date(s).toLocaleString('en-AU',{timeZone:'Australia/Perth',dateStyle:'short',timeStyle:'short'})+' Perth':null;
+  const missing=s=>s==='sign_in_needed'?'Sign in required':s==='off'?'Switched off':'Unavailable';
+  if(id==='cal'){
+    const lines=[['personal','Outlook'],['stoicable','Google · Stoicable'],['examined_learning','Google · Examinedlearning']].map(([key,label])=>{
+      const source=d?.sources?.[key],at=stamp(source?.read_at);
+      if(source?.state!=='ok'||!at||!Array.isArray(d.events))return label+' · '+missing(source?.state);
+      const n=d.events.filter(e=>e.source===key).length;
+      return label+' · '+(source.partial?(n?n+' listed, incomplete':'Incomplete coverage'):n+' events')+' · '+at;
+    });
+    return ['Next 7 days, including today',...lines,'iCloud · incomplete discovery, check separately'];
+  }
+  const at=stamp(d?.read_at);
+  if(d?.state!=='ok'||!at)return [missing(d?.state)+' · open the source app'];
+  if(id==='mail'){
+    if(!Array.isArray(d.unread))return ['Unavailable'];
+    return [['personal','Outlook'],['stoicable','Gmail · Stoicable'],['examined_learning','Gmail · Examinedlearning']].map(([key,label])=>{
+      const a=d.accounts?.[key];
+      return label+' · '+(a?.state!=='ok'?missing(a?.state):a.partial?'Incomplete coverage':d.unread.filter(m=>m.account===key).length+' unread listed')+' · '+at;
+    }).concat('Hostinger and AgentMail are not included.');
+  }
+  if(!Array.isArray(d.items))return ['Unavailable'];
+  if(d.partial||d.truncated||d.withheld)return ['Incomplete task list · check Todoist for totals',at];
+  const day=ms=>new Date(ms+8*3600000).toISOString().slice(0,10);
+  const now=Date.parse(d.read_at),today=day(now),end=day(now+7*86400000);
+  const count=f=>d.items.filter(f).length;
+  return ['Today '+count(t=>t.due===today)+' · Overdue '+count(t=>t.due&&t.due<today&&!t.parked),
+    'Next 7 days after today '+count(t=>t.due>today&&t.due<=end)+' · Recurring '+count(t=>t.recurring),
+    (d.items.some(t=>!t.project)?'Inbox unknown':'Inbox '+count(t=>t.project==='Inbox'))+' · '+at];
+};
+const personalCard=(id,title,sources)=>{
+  const status=h('div',{c:'sm',role:'status','aria-live':'polite',t:'Private summary · select Refresh to check.'});
+  const button=h('button',{type:'button',c:'alt',t:'Refresh'});
+  button.addEventListener('click',async()=>{
+    button.disabled=true;
+    status.textContent='Checking…';
+    try{
+      const data=await getJ('/hub-api/'+({cal:'my-week?days=7',todoist:'todos',mail:'mail'})[id],16000);
+      status.replaceChildren(...personalLines(id,data).map(t=>h('p',{t})));
+    }catch{status.textContent='Unavailable · check your Hub sign-in or open the source app.'}
+    finally{button.disabled=false}
+  });
+  return h('section',{c:'card'},h('div',{c:'hd'},h('h2',{t:title}),button),status,h('div',{c:'list'},sources.map(([label,url])=>h('a',{c:'row',href:url,target:'_blank',rel:'noopener noreferrer'},h('b',{t:label}),ico('ext')))));
+};
 const ncCard=(id,title)=>{const o=R[id],sources=personalSources[id];
-if(sources)return card(title||o.title,'nc',h('div',{},h('p',{c:'sm',t:'Open the app for current details. No live feed in the Hub.'}),h('div',{c:'list'},sources.map(([label,url])=>h('a',{c:'row',href:url,target:'_blank',rel:'noopener noreferrer'},h('b',{t:label}),ico('ext'))))));
+if(sources)return personalCard(id,title||o.title,sources);
 return card(title||o.title,'nc',h('div',{c:'nc'},h('div',{c:'note'},ico('lock'),h('span',{t:'Not connected yet'})),h('p',{c:'sm',t:'Will show: '+o.facts[1][1],style:'margin:8px 0'}),h('div',{c:'list'},row(id,o.title,'Details',h('span',{c:'tag',t:'Not connected'})))))};
 const pinCols=items=>{const m=h('div',{c:'tcol'}),sd=h('div',{c:'tcol tpin'});items.forEach(([k,n],i)=>{n.style.order=String(i);(k==='s'?sd:m).append(n)});return h('div',{c:'tcols'},m,sd)};
 const mcols=nodes=>h('div',{c:'mcols'},...nodes);
@@ -1025,7 +1069,7 @@ const find=async()=>{const query=inp.value.trim();if(!query)return;active?.abort
 try{const response=await fetch('/hub-api/search',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify({query}),signal:ctrl.signal});
 if(!response.ok)throw new Error('search');const data=await response.json();if(ctrl.signal.aborted||!results.isConnected)return;
 if(data.estop){results.replaceChildren(h('p',{c:'empty',t:'Search paused by ESTOP.'}));return}
-results.replaceChildren(...Object.entries(data.sources).map(([id,source])=>h('section',{},h('h3',{t:names[id]}),
+results.replaceChildren(...Object.entries(data.sources).map(([id,source])=>h('section',{},h('h3',{t:names[id]}),source.note&&h('p',{c:'sm',t:source.note}),
 source.status!=='ok'?h('p',{c:'empty',t:CAP(source.status)}):source.items.length?source.items.map(item=>{
 const title=item.subject||item.title;return h('div',{c:'po'},h('span',{c:'rm'},item.link?h('a',{href:item.link,target:'_blank',rel:'noopener noreferrer',t:title}):h('b',{t:title}),item.date&&h('small',{t:item.date})))
 }):h('p',{c:'empty',t:'No matches'}))));

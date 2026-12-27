@@ -80,6 +80,26 @@ interface StoredState {
   alerted_size_bytes?: number | null;
 }
 
+/** The nightly Paperclip copy as the hub page shows it: the last saved result of the check above, never a new one. */
+export interface PaperclipBackupView { kind: "paperclip"; label: string; newest_at: string; age_hours: number; max_age_hours: number; stale: boolean; size_bytes: number }
+
+/** Null when no check is on record or the newest copy's time can't be read from its name (written in Perth time). */
+export async function readPaperclipBackupView(env: Env, nowMs = Date.now()): Promise<PaperclipBackupView | null> {
+  const s = JSON.parse((await env.OAUTH_KV?.get(PAPERCLIP_BACKUP_STATE_KEY)) || "null") as StoredState | null;
+  const m = /(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/.exec(s?.last_newest_key ?? "");
+  if (!s || !m) return null;
+  const at = Date.parse(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}+08:00`);
+  const checkedAgeH = (nowMs - Date.parse(s.last_checked_at)) / 3_600_000;
+  const age = Math.round(((nowMs - at) / 3_600_000) * 10) / 10;
+  if (!Number.isFinite(age) || age < 0) return null;
+  const limit = PAPERCLIP_BACKUP_MAX_AGE_HOURS;
+  return {
+    kind: "paperclip", label: "paperclip", newest_at: new Date(at).toISOString(), age_hours: age, max_age_hours: limit,
+    // The daily check runs once a day, so its copy may be up to a day behind a newer backup.
+    stale: s.last_result_ok !== true || !(checkedAgeH <= limit) || age > limit + 24, size_bytes: 0,
+  };
+}
+
 interface ListedObject {
   key: string;
   uploadedMs: number;
