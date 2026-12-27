@@ -1218,3 +1218,25 @@ test('processPr: a hold posted while it was working is never covered by a succes
   assert.equal(result.state, 'failure');
   assert.deepEqual(posted, ['pending', 'pending', 'failure']);
 });
+test('shipped config has no duplicate paths, preserves JOSA-1705 hold, and covers core routing/safety files', () => {
+  assert.equal(config.requireDifferentLogin, false);
+  const seen = new Set();
+  for (const p of config.paths) {
+    assert.equal(seen.has(p), false, `duplicate path in config.paths: ${p}`);
+    seen.add(p);
+  }
+  const added = [
+    'src/index.ts',
+    'src/webhooks.ts',
+    'src/shares.ts',
+    'src/shareCheck.ts',
+    'src/hubActions.ts',
+    'src/textKey.ts',
+    'src/voice.ts',
+    'src/opsDb.ts',
+    'src/mcp.ts',
+    'telegram-bots/src/index.ts',
+    'a13-c115/workers/shared/edge-client.ts',
+  ];
+  assert.deepEqual(guardPaths(added, config), [...added].sort());
+});

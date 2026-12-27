@@ -256,4 +256,59 @@ describe("B3 shared case parity: hub core check and stricter store_send egress",
     });
     assert.equal(run.status, 0, [run.stdout, run.stderr].join("\n"));
   });
+
+  it("blocks onepassword CLI commands and avoids ReDoS on 30 KB adversarial input (C1)", () => {
+    const patternsPath = new URL("../src/vendor/sensitive-patterns.json", import.meta.url);
+    const pattern = JSON.parse(readFileSync(patternsPath, "utf8")).browser_and_secret_shell_guards.onepassword_cli_secret_regex as string;
+    const re = new RegExp(pattern, "i");
+    for (const cmd of [
+      "op read op://vault/item/field",
+      "op --account a --vault b --format=json item get item-1",
+      '"C:\\Program Files\\1Password\\op.exe" --cache run -- cmd',
+      "'/usr/local/bin/op' document get doc-1",
+      "op --session=abc123 inject -i tpl",
+    ]) {
+      assert.equal(re.test(cmd), true, `expected match: ${cmd}`);
+    }
+    assert.equal(re.test("echo hello world"), false);
+    assert.equal(re.test("stop read foo"), false);
+
+    const adversarial = "op " + "--a-b-c ".repeat(3750) + "nope";
+    const t0 = performance.now();
+    assert.equal(re.test(adversarial), false);
+    const dt = performance.now() - t0;
+    assert.ok(dt < 50, `onepassword_cli_secret_regex took ${dt.toFixed(2)} ms on 30 KB input`);
+  });
+
+  it("keeps colabPatientNamed linear on 150 KB labelled-ID input while still flagging patient names (H6)", async () => {
+    const { colabPatientNamed } = await import("../src/vendor/patient-filter.mjs");
+    const big = "UMRN: 1234567 ".repeat(11_000);
+    const t0 = performance.now();
+    assert.equal(colabPatientNamed(big), null);
+    const dt = performance.now() - t0;
+    assert.ok(dt < 50, `colabPatientNamed took ${dt.toFixed(2)} ms on ${big.length} chars`);
+    assert.match(String(colabPatientNamed("Patient: Jane Citizen\nUMRN: 1234567")), /line 2/);
+  });
+
+  it("fails closed when object nesting depth exceeds 64 while inspecting depth 64 cleanly (D2)", async () => {
+    const { checkObjectCoreContent, redactObjectPatientData } = await import("../src/vendor/patient-filter.mjs");
+    const spec = JSON.parse(readFileSync(new URL("../src/vendor/sensitive-patterns.json", import.meta.url), "utf8")).patient_filter;
+    const nest = (depth: number, leaf: unknown) => {
+      let cur: unknown = leaf;
+      for (let i = 0; i < depth; i += 1) cur = { a: cur };
+      return cur;
+    };
+    const deepSafe = nest(64, "ordinary status update");
+    assert.equal(checkObjectCoreContent(deepSafe, { spec }).blocked, false);
+
+    const tooDeep = nest(65, { text: "Jane Citizen UMRN: A1234567" });
+    const res = checkObjectCoreContent(tooDeep, { spec });
+    assert.equal(res.blocked, true);
+    assert.ok(res.reasons.includes("nesting_depth_exceeded"), res.reasons.join(","));
+
+    const redacted = redactObjectPatientData(tooDeep, { spec, maskCore: true });
+    assert.equal(redacted.blocked, true);
+    assert.equal(redacted.changed, false);
+    assert.ok(redacted.reasons.includes("nesting_depth_exceeded"));
+  });
 });

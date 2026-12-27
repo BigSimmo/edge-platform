@@ -288,3 +288,31 @@ it("still returns 403 approval_refused when the forgery alert cannot be recorded
   assert.equal(res.status, 403);
   assert.deepEqual(await res.json(), { error: "approval_refused" });
 });
+
+it("sends at most one DO alert across 50 concurrent identical refusals and resets claim on failure", async ({ mock }) => {
+  const { db, request, state } = setup(mock);
+  const report = { agent: "codex", reason: "guard-refused" };
+  assert.equal((await request(route, fixture)).status, 201);
+
+  let calls = 0;
+  const realRecord = state.recordAlertEvent.bind(state);
+  state.recordAlertEvent = (async (...args: Parameters<typeof realRecord>) => {
+    calls += 1;
+    await new Promise((r) => setTimeout(r, 5));
+    return realRecord(...args);
+  }) as typeof state.recordAlertEvent;
+
+  const replies = await Promise.all(Array.from({ length: 50 }, () => request(refusalRoute, report)));
+  assert.equal(replies.filter((r) => r.status === 200).length, 50);
+  assert.equal(calls, 1);
+  assert.equal(db.prepare("SELECT alerted FROM approval_refusals WHERE approval_id = ? AND agent = ?").get(fixture.id, report.agent)?.alerted, 1);
+
+  // Confirm failure resets alerted = 0 so a subsequent retry succeeds.
+  db.prepare("UPDATE approval_refusals SET alerted = 0 WHERE approval_id = ? AND agent = ?").run(fixture.id, report.agent);
+  state.recordAlertEvent = (async () => { throw new Error("transient failure"); }) as typeof state.recordAlertEvent;
+  assert.equal((await request(refusalRoute, report)).status, 503);
+  assert.equal(db.prepare("SELECT alerted FROM approval_refusals WHERE approval_id = ? AND agent = ?").get(fixture.id, report.agent)?.alerted, 0);
+  state.recordAlertEvent = realRecord;
+  assert.equal((await request(refusalRoute, report)).status, 200);
+  assert.equal(db.prepare("SELECT alerted FROM approval_refusals WHERE approval_id = ? AND agent = ?").get(fixture.id, report.agent)?.alerted, 1);
+});

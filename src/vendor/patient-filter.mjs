@@ -778,6 +778,7 @@ export function describeFilterReasons(reasons = []) {
     tax_file_number: 'a tax file number',
     medicare_number: 'a Medicare number',
     passport_number: 'a passport number',
+    nesting_depth_exceeded: 'an object nested too deeply to inspect',
   };
   const parts = [];
   let patient = false;
@@ -1380,8 +1381,12 @@ function asLeafText(value) {
   return null;
 }
 
-function collectStrings(value, leaves, siblingGroups, seen, depth = 0, keyPath = []) {
-  if (depth > 64 || value === null || value === undefined) return;
+function collectStrings(value, leaves, siblingGroups, seen, depth = 0, keyPath = [], meta = null) {
+  if (value === null || value === undefined) return;
+  if (depth > 64) {
+    if (meta && (typeof value === 'object' || asLeafText(value) !== null)) meta.depthExceeded = true;
+    return;
+  }
   if (asLeafText(value) !== null) value = asLeafText(value);
   if (typeof value === 'string') {
     if (value) {
@@ -1404,7 +1409,7 @@ function collectStrings(value, leaves, siblingGroups, seen, depth = 0, keyPath =
         leaves.push(formatted);
         directStrings.push(formatted);
       } else {
-        collectStrings(item, leaves, siblingGroups, seen, depth + 1, keyPath);
+        collectStrings(item, leaves, siblingGroups, seen, depth + 1, keyPath, meta);
       }
     }
     if (directStrings.length > 1) siblingGroups.push(directStrings);
@@ -1420,7 +1425,7 @@ function collectStrings(value, leaves, siblingGroups, seen, depth = 0, keyPath =
       leaves.push(formatted);
       directStrings.push(formatted);
     } else {
-      collectStrings(v, leaves, siblingGroups, seen, depth + 1, nextPath);
+      collectStrings(v, leaves, siblingGroups, seen, depth + 1, nextPath, meta);
     }
   }
   if (directStrings.length > 1) siblingGroups.push(directStrings);
@@ -1458,7 +1463,9 @@ export function checkObjectPatientData(value, { tier = 'store_send', spec, sourc
 
   const leaves = [];
   const siblingGroups = [];
-  collectStrings(value, leaves, siblingGroups, new Set(), 0);
+  const meta = { depthExceeded: false };
+  collectStrings(value, leaves, siblingGroups, new Set(), 0, [], meta);
+  if (meta.depthExceeded) reasons.add('nesting_depth_exceeded');
 
   for (const leaf of leaves) {
     const res = evaluateText(leaf, normalizedTier, resolvedSpec, { switchState: state });
@@ -1508,9 +1515,13 @@ const IDENTIFIER_KEY_RE = /^(?:u?mrn|urn|umrn_?(?:no|number)|mrn_?(?:no|number))
 const NAME_KEY_RE = /^(?:(?:patient|person|client|full|given|first|last|family|sur)[-_ ]?name|name|patient|surname)$/i;
 
 function mapStrings(value, fn, key = '', depth = 0) {
-  if (depth > 64) return value;
+  if (value === null || value === undefined) return value;
   if (typeof value === 'string') return fn(value, key);
   if (asLeafText(value) !== null && IDENTIFIER_KEY_RE.test(key)) return fn(asLeafText(value), key);
+  if (depth > 64) {
+    if (typeof value === 'object') throw new Error('nesting_depth_exceeded');
+    return value;
+  }
   if (Array.isArray(value)) return value.map((item) => mapStrings(item, fn, key, depth + 1));
   if (value && typeof value === 'object') {
     const out = {};
@@ -1542,6 +1553,7 @@ export function redactObjectPatientData(value, { tier = PATIENT_WRITE_TIER, spec
   const state = switchState ?? resolveSwitchState(switchName);
   const first = checkObjectPatientData(value, { tier, spec, switchState: state });
   if (!first.blocked) return { value, changed: false, blocked: false, reasons: [] };
+  if (first.reasons.includes('nesting_depth_exceeded')) return { value, changed: false, blocked: true, reasons: first.reasons };
   // Only a UMRN/MRN next to a name is masked; a secret, card, bank or ID number is refused (19 Dec 2026 core filter).
   // maskCore (internal routes, Josh 19 Dec 2026 20:10 AWST: mask and pass) masks those too; the default still refuses.
   if (!maskCore && hasCoreNonPatientReason(first.reasons)) return { value, changed: false, blocked: true, reasons: first.reasons };
@@ -1707,18 +1719,30 @@ function colabPatientLineNames(line, anyCase = false) {
 export function colabPatientNamed(value) {
   const lines = [];
   colabLines(value, lines);
+  const anyNamesCache = new Map();
+  const anyNames = (idx) => {
+    if (idx < 0 || idx >= lines.length) return [];
+    let found = anyNamesCache.get(idx);
+    if (found === undefined) {
+      found = [...colabNames(lines[idx]), ...colabPatientLineNames(lines[idx], true)];
+      anyNamesCache.set(idx, found);
+    }
+    return found;
+  };
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     const window = lines.slice(Math.max(0, i - 1), i + 2);
     const isTemplate = window.some((w) => COLAB_TEMPLATE_RE.test(w));
     // 1. A labelled UMRN/MRN/URN with a person's name on the same line or the line either side.
+    let adjFound;
     for (const m of line.matchAll(COLAB_LABELLED_ID_RE)) {
       if (isTemplate && colabIsExampleNumber(m[1])) continue;
-      const same = [...colabNames(line), ...colabPatientLineNames(line, true)].filter((n) => !(n[0] <= m.index && m.index < n[1]));
-      const near = same.length ? same : [i > 0 ? window[0] : '', i + 1 < lines.length ? window.at(-1) : '']
-        .flatMap((w) => [...colabNames(w), ...colabPatientLineNames(w, true)]);
-      if (near.length) return `a labelled patient number next to a name (line ${i + 1})`;
+      const same = anyNames(i).filter((n) => !(n[0] <= m.index && m.index < n[1]));
+      if (same.length) return `a labelled patient number next to a name (line ${i + 1})`;
+      adjFound ??= anyNames(i - 1).length > 0 || anyNames(i + 1).length > 0;
+      if (adjFound) return `a labelled patient number next to a name (line ${i + 1})`;
     }
+    anyNamesCache.delete(i - 1);
     // 2. An unlabelled UMRN-style number on a patient line that also carries the name.
     const pNames = colabPatientLineNames(line);
     if (pNames.length) {

@@ -247,16 +247,25 @@ async function refuse(db: D1Database, env: Env, request: Request, id: string, ke
     stored = await existingRefusal();
     if (!stored) return jsonResponse({ error: "approval_not_found" }, 404);
   }
-  // The first report wins. Retrying after a partial failure is safe even if the approval has since expired.
+  // The first report wins. Claim alerted atomically so concurrent identical refusals trigger at most one DO alert.
   if (stored.alerted) return jsonResponse({ ok: true, id });
+  const claim = await db.prepare(
+    "UPDATE approval_refusals SET alerted = 1 WHERE approval_id = ? AND agent = ? AND alerted = 0",
+  ).bind(id, agent).run();
+  if (claim.meta.changes !== 1) return jsonResponse({ ok: true, id });
   // cloud-health: prefix so the health-only bridge (ALERTS_TO_PAPERCLIP=health-only) delivers it instead of skipping it.
   const eventId = `cloud-health:approval-refusal:${id}:${agent}`;
-  await getHubState(env).recordAlertEvent({
-    eventId, sourceKey: eventId, op: "open", kind: "health", priority: "high",
-    title: "Agent refused a valid approval",
-    detail: `Record ${id}, agent ${agent}, reason ${stored.reason}`,
-  });
-  await db.prepare("UPDATE approval_refusals SET alerted = 1 WHERE approval_id = ? AND agent = ?").bind(id, agent).run();
+  try {
+    await getHubState(env).recordAlertEvent({
+      eventId, sourceKey: eventId, op: "open", kind: "health", priority: "high",
+      title: "Agent refused a valid approval",
+      detail: `Record ${id}, agent ${agent}, reason ${stored.reason}`,
+    });
+  } catch (err) {
+    await db.prepare("UPDATE approval_refusals SET alerted = 0 WHERE approval_id = ? AND agent = ? AND alerted = 1")
+      .bind(id, agent).run().catch(() => {});
+    throw err;
+  }
   return jsonResponse({ ok: true, id });
 }
 

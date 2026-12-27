@@ -816,6 +816,12 @@ export async function readAgentStops(env: Env): Promise<AgentStopsView> {
   return { ok: true, corrupt: false, agents: [...byAgent.values()] };
 }
 
+function normalizeAgentId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().toLowerCase();
+  return isValidAgentId(normalized) ? normalized : null;
+}
+
 /**
  * True when `agent` must not act: the global stop is active or corrupt (global wins), the per-agent listing is
  * unreadable (fail-closed), or the agent is on the list (a corrupt entry for it counts as stopped).
@@ -825,7 +831,8 @@ export async function isAgentStopped(env: Env, agent: string, nowMs = Date.now()
   if (global.stopped || global.corrupt) return true;
   const list = await readAgentStops(env);
   if (list.corrupt) return true;
-  return list.agents.some((a) => a.agent === agent);
+  const normalized = typeof agent === "string" ? agent.trim().toLowerCase() : "";
+  return list.agents.some((a) => a.agent.trim().toLowerCase() === normalized);
 }
 
 export type AgentStopResult =
@@ -850,14 +857,14 @@ export async function stopAgent(
   opts: { agent: unknown; reason?: string; setBy: string; nowMs?: number },
 ): Promise<AgentStopResult> {
   if (!env.OAUTH_KV) return { ok: false, status: 500, error: "OAUTH_KV binding is not configured" };
-  if (!isValidAgentId(opts.agent)) return { ok: false, status: 400, error: "invalid_agent_id" };
+  const agent = normalizeAgentId(opts.agent);
+  if (!agent) return { ok: false, status: 400, error: "invalid_agent_id" };
   const t0 = Date.now();
   const nowIso = new Date(opts.nowMs ?? t0).toISOString();
-  const agent = opts.agent;
   const reason = redactSecrets((opts.reason || "").trim() || "Manual agent stop").slice(0, 300);
   const list = await readAgentStops(env);
   if (list.corrupt) return { ok: false, status: 409, error: "agent_stop_state_corrupt" };
-  const existing = list.agents.find((a) => a.agent === agent);
+  const existing = list.agents.find((a) => a.agent.trim().toLowerCase() === agent);
   if (existing) {
     if (existing.reason === CORRUPT_ENTRY_REASON && existing.set_by === "system") {
       return { ok: false, status: 409, error: "agent_stop_entry_corrupt" }; // already stopped (fail-closed); repair via resume
@@ -888,24 +895,25 @@ export async function resumeAgent(
   opts: { agent: unknown; resumedBy: string; nowMs?: number },
 ): Promise<AgentStopResult> {
   if (!env.OAUTH_KV) return { ok: false, status: 500, error: "OAUTH_KV binding is not configured" };
-  if (!isValidAgentId(opts.agent)) return { ok: false, status: 400, error: "invalid_agent_id" };
+  const agent = normalizeAgentId(opts.agent);
+  if (!agent) return { ok: false, status: 400, error: "invalid_agent_id" };
   const t0 = Date.now();
   const nowIso = new Date(opts.nowMs ?? t0).toISOString();
-  const agent = opts.agent;
   const kv = env.OAUTH_KV;
   const list = await readAgentStops(env);
   if (list.corrupt) return { ok: false, status: 409, error: "agent_stop_state_corrupt" };
-  if (!list.agents.some((a) => a.agent === agent)) return { ok: true, agent, stopped: false, changed: false, agents: list.agents };
-  await kv.delete(agentKey(agent));
+  const matches = list.agents.filter((a) => a.agent.trim().toLowerCase() === agent);
+  if (!matches.length) return { ok: true, agent, stopped: false, changed: false, agents: list.agents };
+  for (const m of matches) await kv.delete(agentKey(m.agent));
   const legacy = await readLegacyAgentStops(env);
   if (legacy === null) return { ok: false, status: 409, error: "agent_stop_state_corrupt" };
-  if (legacy.some((a) => a.agent === agent)) {
-    const rest = legacy.filter((a) => a.agent !== agent);
+  if (legacy.some((a) => a.agent.trim().toLowerCase() === agent)) {
+    const rest = legacy.filter((a) => a.agent.trim().toLowerCase() !== agent);
     const record: AgentStopsRecord = { schema_version: 1, agents: rest, integrity: { alg: "sha256", value: await agentStopsDigest(rest) } };
     await kv.put(AGENT_STOPS_KV_KEY, JSON.stringify(record));
   }
   const after = await readAgentStops(env);
-  if (after.corrupt || after.agents.some((a) => a.agent === agent)) return { ok: false, status: 409, error: "agent_stop_write_conflict" };
+  if (after.corrupt || after.agents.some((a) => a.agent.trim().toLowerCase() === agent)) return { ok: false, status: 409, error: "agent_stop_write_conflict" };
   await writeAdminAudit(kv, "estop_agent_resume", `${agent} by ${opts.resumedBy}`.slice(0, 120), t0, nowIso);
   return { ok: true, agent, stopped: false, changed: true, agents: after.agents };
 }
