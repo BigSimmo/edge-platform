@@ -339,12 +339,15 @@ function decodeQuotedPrintableUtf8(encoded: string): string {
   return new TextDecoder("utf-8", { fatal: false, ignoreBOM: false }).decode(new Uint8Array(bytes));
 }
 
-function decodePartContent(partHeaders: string, partBody: string): string {
+function decodePartContent(partHeaders: string, partBody: string, depth: number): string {
   const cteMatch = /^content-transfer-encoding:\s*([^\r\n;]+)/im.exec(partHeaders);
   const cte = cteMatch ? cteMatch[1].trim().toLowerCase() : "";
   const ctMatch = /^content-type:\s*([^\r\n;]+)/im.exec(partHeaders);
   const ct = ctMatch ? ctMatch[1].trim().toLowerCase() : "text/plain";
-  if (ct && !ct.startsWith("text/") && !ct.startsWith("multipart/")) {
+  if (ct.startsWith("multipart/")) {
+    return depth < 3 ? extractPlainTextFromRawEmail(`${partHeaders}\r\n\r\n${partBody}`, depth + 1) : "";
+  }
+  if (ct && !ct.startsWith("text/")) {
     return "";
   }
   let decoded = partBody;
@@ -356,13 +359,13 @@ function decodePartContent(partHeaders: string, partBody: string): string {
   return ct === "text/html" ? stripHtml(decoded) : decoded;
 }
 
-export function extractPlainTextFromRawEmail(rawEmail: string): string {
+export function extractPlainTextFromRawEmail(rawEmail: string, depth = 0): string {
   const splitIdx = rawEmail.search(/\r?\n\r?\n/);
   const topHeaders = splitIdx >= 0 ? rawEmail.slice(0, splitIdx) : "";
   const body = splitIdx >= 0 ? rawEmail.slice(splitIdx).replace(/^\r?\n\r?\n/, "") : rawEmail;
 
   const boundaryMatch = /boundary\s*=\s*"?([^"\r\n;]+)"?/i.exec(topHeaders);
-  if (boundaryMatch) {
+  if (boundaryMatch && depth < 3) {
     const boundary = boundaryMatch[1].trim();
     const rawParts = body.split(`--${boundary}`);
     const decodedChunks: string[] = [];
@@ -372,7 +375,7 @@ export function extractPlainTextFromRawEmail(rawEmail: string): string {
       const pSplit = trimmed.search(/\r?\n\r?\n/);
       const pHeaders = pSplit >= 0 ? trimmed.slice(0, pSplit) : "";
       const pBody = pSplit >= 0 ? trimmed.slice(pSplit).replace(/^\r?\n\r?\n/, "") : trimmed;
-      const chunk = decodePartContent(pHeaders, pBody);
+      const chunk = decodePartContent(pHeaders, pBody, depth);
       if (chunk.trim()) decodedChunks.push(chunk.trim());
     }
     if (decodedChunks.length > 0) {
@@ -380,13 +383,45 @@ export function extractPlainTextFromRawEmail(rawEmail: string): string {
     }
   }
 
-  return decodePartContent(topHeaders, body)
+  return decodePartContent(topHeaders, body, depth)
     .replace(/--[A-Za-z0-9'()+_,-./:=? ]+\r?\n/g, "\n")
     .replace(/Content-[A-Za-z-]+:[^\r\n]+\r?\n/gi, "")
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 16000);
+}
+
+const MAX_RAW_EMAIL_BYTES = 65536;
+
+async function readPrefixBytes(stream: ReadableStream<Uint8Array> | null, maxBytes: number): Promise<Uint8Array> {
+  if (!stream) return new Uint8Array(0);
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || !value.byteLength) continue;
+      const take = Math.min(value.byteLength, maxBytes - total);
+      chunks.push(take === value.byteLength ? value : value.subarray(0, take));
+      total += take;
+      if (total >= maxBytes) {
+        await reader.cancel().catch(() => {});
+        break;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 
 export async function handleIncomingEmail(message: ForwardableEmailMessage, env: Env): Promise<EmailIngestResult> {
@@ -396,8 +431,7 @@ export async function handleIncomingEmail(message: ForwardableEmailMessage, env:
   });
 
   const subject = message.headers.get("subject") || "(no subject)";
-  const rawBytes = await new Response(message.raw).arrayBuffer();
-  const rawSlice = new Uint8Array(rawBytes.slice(0, 65536));
+  const rawSlice = await readPrefixBytes(message.raw, MAX_RAW_EMAIL_BYTES);
   const rawText = new TextDecoder("utf-8", { fatal: false, ignoreBOM: false }).decode(rawSlice);
   const text = extractPlainTextFromRawEmail(rawText);
 

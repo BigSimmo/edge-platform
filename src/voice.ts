@@ -157,21 +157,29 @@ export async function transcribeAndStructureVoice(
   }
 
   let transcript = "";
+  let whisperTimer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const whisperOut = await env.AI.run(WHISPER_MODEL, {
+    const whisperPromise = env.AI.run(WHISPER_MODEL, {
       audio: audioBase64,
       language: "en",
       vad_filter: true,
     });
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      whisperTimer = setTimeout(() => reject(new Error("Transcription timed out")), 25_000);
+    });
+    const whisperOut = await Promise.race([whisperPromise, timeoutPromise]);
     transcript = typeof whisperOut?.text === "string" ? whisperOut.text.trim() : "";
   } catch (err) {
-    const detail = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 200);
+    const rawDetail = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 200);
+    const detail = matchesClinicalPolicy(rawDetail) ? "Transcription service error" : rawDetail;
     return {
       ok: false,
       status: 502,
       error: "transcription_failed",
       detail,
     };
+  } finally {
+    if (whisperTimer !== undefined) clearTimeout(whisperTimer);
   }
 
   if (!transcript) {

@@ -1,7 +1,40 @@
 import type { Env } from "./types";
-import { assertSafePublicUrl, jsonResponse } from "./security";
+import { assertSafePublicUrl, jsonResponse, redactSecrets } from "./security";
 
 export type BrowserQuickAction = "markdown" | "content" | "screenshot" | "pdf" | "links";
+
+const BROWSER_TIMEOUT_MS = 25_000;
+const MAX_BROWSER_TEXT_BYTES = 2 * 1024 * 1024;
+const MAX_BROWSER_ERROR_BYTES = 4096;
+
+async function readBoundedResponseText(resp: Response, maxBytes: number): Promise<string> {
+  if (!resp.body) return "";
+  const cl = Number(resp.headers.get("content-length") || "");
+  if (Number.isFinite(cl) && cl > maxBytes) {
+    await resp.body.cancel().catch(() => {});
+    throw new Error("Browser response exceeded size limit");
+  }
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: false, ignoreBOM: false });
+  let total = 0;
+  let out = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error("Browser response exceeded size limit");
+      }
+      out += decoder.decode(value, { stream: true });
+    }
+    return out + decoder.decode();
+  } finally {
+    reader.releaseLock();
+  }
+}
 
 export async function runBrowserAction(
   env: Env,
@@ -31,15 +64,31 @@ export async function runBrowserAction(
     }
   }
 
-  const upstream = await env.BROWSER.quickAction(action, payload);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let upstream: Response;
+  try {
+    upstream = await Promise.race([
+      env.BROWSER.quickAction(action, payload),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("browser_timeout")), BROWSER_TIMEOUT_MS);
+      }),
+    ]);
+  } catch (err) {
+    const isTimeout = err instanceof Error && err.message === "browser_timeout";
+    const detail = isTimeout ? "Browser rendering timed out" : redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 300);
+    return jsonResponse({ error: isTimeout ? "browser_timeout" : "browser_action_failed", action, detail }, isTimeout ? 504 : 502);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+
   if (!upstream.ok) {
-    const errBody = await upstream.text().catch(() => "");
+    const errBody = await readBoundedResponseText(upstream, MAX_BROWSER_ERROR_BYTES).catch(() => "");
     return jsonResponse(
       {
         error: "browser_action_failed",
         action,
         status: upstream.status,
-        detail: errBody.slice(0, 500),
+        detail: redactSecrets(errBody).slice(0, 500),
       },
       upstream.status >= 400 ? upstream.status : 502,
     );
@@ -56,7 +105,19 @@ export async function runBrowserAction(
     });
   }
 
-  const text = await upstream.text();
+  let text: string;
+  try {
+    text = await readBoundedResponseText(upstream, MAX_BROWSER_TEXT_BYTES);
+  } catch (err) {
+    return jsonResponse(
+      {
+        error: "browser_response_too_large",
+        action,
+        detail: redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 200),
+      },
+      502,
+    );
+  }
   return jsonResponse({
     ok: true,
     action,
@@ -67,10 +128,11 @@ export async function runBrowserAction(
 }
 
 export async function renderMarkdownText(env: Env, rawUrl: string): Promise<string> {
-  const resp = await runBrowserAction(env, "markdown", rawUrl);
+  const safeUrl = assertSafePublicUrl(rawUrl).toString();
+  const resp = await runBrowserAction(env, "markdown", safeUrl);
   if (!resp.ok) {
-    const errText = await resp.text().catch(() => `HTTP ${resp.status}`);
-    throw new Error(`Browser markdown failed for ${rawUrl}: ${errText}`);
+    const errText = redactSecrets(await resp.text().catch(() => `HTTP ${resp.status}`)).slice(0, 300);
+    throw new Error(`Browser markdown failed for ${safeUrl}: ${errText}`);
   }
   const data = (await resp.json()) as { result?: unknown };
   if (typeof data.result === "string") return data.result;

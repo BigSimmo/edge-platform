@@ -2,8 +2,10 @@ import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloud
 import type { Env, JobPayload, ProbeResult } from "./types";
 import {
   assertSafePublicUrl,
+  checkStoreSendPatientData,
   redactSecrets,
 } from "./security";
+import { readStopGate } from "./estop";
 import { getHubState } from "./state";
 import { renderMarkdownText } from "./browser";
 import {
@@ -30,6 +32,8 @@ export class EdgeJobWorkflow extends WorkflowEntrypoint<Env, JobPayload> {
         return this.runInboxDeliver(payload, step);
       case "pc-cmd-deliver":
         return this.runPcCmdDeliver(payload, step);
+      default:
+        throw new Error(`Unknown workflow kind: ${String((payload as { kind?: unknown })?.kind ?? "")}`);
     }
   }
 
@@ -105,12 +109,20 @@ export class EdgeJobWorkflow extends WorkflowEntrypoint<Env, JobPayload> {
       const content = await step.do(
         `fetch-url-${idx}`,
         { retries: { limit: 2, delay: "5 seconds" } },
-        async () => (await renderMarkdownText(this.env, safeUrl)).slice(0, 1200),
+        async () => {
+          const text = (await renderMarkdownText(this.env, safeUrl)).slice(0, 1200);
+          return checkStoreSendPatientData(text).blocked
+            ? "[withheld: matched patient filter]"
+            : text;
+        },
       );
       pages.push({ url: safeUrl, content });
     }
 
-    const title = redactSecrets((payload.title || `URL Research (${urls.length})`).trim()).slice(0, 200);
+    const rawTitle = (payload.title || `URL Research (${urls.length})`).trim();
+    const title = checkStoreSendPatientData(rawTitle).blocked
+      ? `URL Research (${urls.length})`
+      : redactSecrets(rawTitle).slice(0, 200);
     const body = redactSecrets(
       pages.map((p, i) => `## ${i + 1}. ${p.url}\n${p.content}`).join("\n\n"),
     ).slice(0, 4000);
@@ -154,7 +166,13 @@ export class EdgeJobWorkflow extends WorkflowEntrypoint<Env, JobPayload> {
     let lastOutcome = { healthy: false, checked: 0, delivered: 0, failed: 0 };
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      let stopped = false;
       lastOutcome = await step.do(`deliver-attempt-${attempt}`, async () => {
+        const estop = await readStopGate(this.env);
+        if (estop.stopped || estop.corrupt) {
+          stopped = true;
+          return { healthy: false, checked: 0, delivered: 0, failed: 0 };
+        }
         const paperclipTarget = (await buildMonitorTargetsAsync(this.env)).find(
           (t) => t.name === "paperclip-hub",
         );
@@ -168,6 +186,10 @@ export class EdgeJobWorkflow extends WorkflowEntrypoint<Env, JobPayload> {
         const flush = await flushPaperclipInbox(this.env);
         return { healthy: true, ...flush };
       });
+
+      if (stopped) {
+        return { kind: "inbox-deliver" as const, attempts: attempt, stopped: true, ...lastOutcome };
+      }
 
       if (lastOutcome.healthy && (lastOutcome.checked === 0 || lastOutcome.failed === 0)) {
         return { kind: "inbox-deliver" as const, attempts: attempt, ...lastOutcome };
@@ -194,7 +216,13 @@ export class EdgeJobWorkflow extends WorkflowEntrypoint<Env, JobPayload> {
     let lastOutcome = { healthy: false, checked: 0, delivered: 0, failed: 0 };
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      let stopped = false;
       lastOutcome = await step.do(`pc-cmd-attempt-${attempt}`, async () => {
+        const estop = await readStopGate(this.env);
+        if (estop.stopped || estop.corrupt) {
+          stopped = true;
+          return { healthy: false, checked: 0, delivered: 0, failed: 0 };
+        }
         const mailTarget = (await buildMonitorTargetsAsync(this.env)).find((t) => t.name === "mail-mcp");
         if (!mailTarget) {
           return { healthy: false, checked: 0, delivered: 0, failed: 1 };
@@ -206,6 +234,10 @@ export class EdgeJobWorkflow extends WorkflowEntrypoint<Env, JobPayload> {
         const flush = await flushPcMailCommandQueue(this.env);
         return { healthy: true, ...flush };
       });
+
+      if (stopped) {
+        return { kind: "pc-cmd-deliver" as const, attempts: attempt, stopped: true, ...lastOutcome };
+      }
 
       if (lastOutcome.healthy && (lastOutcome.checked === 0 || lastOutcome.failed === 0)) {
         return { kind: "pc-cmd-deliver" as const, attempts: attempt, ...lastOutcome };
