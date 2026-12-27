@@ -341,6 +341,11 @@ describe("estate_health_summary", () => {
 
     await f.state.updateMonitorResult(probe("mail-mcp", false));
     s = await summary(f.env);
+    assert.equal(s.status, "degraded");
+    assert.equal(s.monitors.targets.find((t) => t.target === "mail-mcp")?.status, "degraded");
+
+    await f.state.updateMonitorResult(probe("mail-mcp", false));
+    s = await summary(f.env);
     assert.equal(s.status, "down");
     assert.equal(s.monitors.down, 1);
     assert.ok(s.problems.some((p) => p.includes("mail-mcp down")));

@@ -298,6 +298,10 @@ $cleanBaseUrl = $BaseUrl.Trim().TrimEnd('/')
 if ([string]::IsNullOrWhiteSpace($cleanBaseUrl)) {
   throw 'Parameter -BaseUrl cannot be empty.'
 }
+$parsedBaseUri = $null
+if (-not [uri]::TryCreate($cleanBaseUrl, [UriKind]::Absolute, [ref]$parsedBaseUri) -or $parsedBaseUri.Scheme -ne 'https') {
+  throw 'Parameter -BaseUrl must be an https:// URL.'
+}
 
 $token = Get-EdgeHubToken
 $headers = @{
@@ -307,7 +311,7 @@ $headers = @{
 
 switch ($Action) {
   'list' {
-    $resp = Invoke-RestMethod -Method GET -Uri "$cleanBaseUrl/api/backups" -Headers $headers
+    $resp = Invoke-RestMethod -Method GET -Uri "$cleanBaseUrl/api/backups" -Headers $headers -TimeoutSec 30
     ConvertTo-Json -InputObject $resp -Depth 10
   }
 
@@ -384,6 +388,7 @@ switch ($Action) {
         -Method PUT `
         -Uri "$cleanBaseUrl/api/backups" `
         -Headers $headers `
+        -TimeoutSec 30 `
         -ContentType 'application/json; charset=utf-8' `
         -Body ([Text.Encoding]::UTF8.GetBytes($jsonBody))
 
@@ -406,7 +411,7 @@ switch ($Action) {
     }
 
     $escapedId = [uri]::EscapeDataString($Id.Trim())
-    $resp = Invoke-RestMethod -Method GET -Uri "$cleanBaseUrl/api/backups/$escapedId" -Headers $headers
+    $resp = Invoke-RestMethod -Method GET -Uri "$cleanBaseUrl/api/backups/$escapedId" -Headers $headers -TimeoutSec 30
 
     $candidates = @($resp)
     foreach ($nestedKey in @('backup', 'snapshot', 'metadata', 'meta', 'data', 'payload')) {
@@ -471,8 +476,8 @@ switch ($Action) {
 
       $extractedFiles = @(Get-ChildItem -LiteralPath $extractDir -Recurse -File)
       $fileCount = $extractedFiles.Count
-      if ($fileCount -lt 1) {
-        throw "Expanded archive for '$Id' contained zero files."
+      if ($fileCount -lt 4) {
+        throw "Expanded archive for '$Id' contained $fileCount file(s); expected at least 4."
       }
 
       $result = [ordered]@{

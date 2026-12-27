@@ -103,6 +103,21 @@ const SCHEMA_STATEMENTS = [
   )`,
   // Rules source snapshot (JOSA-1146). Refresh upserts and flags rows missing from the newest snapshot as stale; it never deletes.
   `CREATE TABLE IF NOT EXISTS rule_source (path TEXT PRIMARY KEY, sha TEXT NOT NULL, family TEXT NOT NULL, stale INTEGER NOT NULL DEFAULT 0, snap TEXT)`,
+  `CREATE TABLE IF NOT EXISTS hub_action_dedupe (
+    dedupe_key TEXT PRIMARY KEY,
+    task_ref TEXT,
+    expires_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS hub_action_rate (
+    bucket INTEGER PRIMARY KEY,
+    count INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS incident_locks (
+    key TEXT PRIMARY KEY,
+    token TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+  )`,
 ];
 
 /** Columns added after a table first shipped. D1 has no ADD COLUMN IF NOT EXISTS, so each is added once and "duplicate column" is tolerated. */
@@ -122,6 +137,7 @@ async function addMissingColumns(db: D1Database): Promise<void> {
 }
 
 let schemaReadyDb: D1Database | null = null;
+const schemaInFlight = new WeakMap<D1Database, Promise<D1Database>>();
 
 /**
  * Ensures the josh-edge-ops D1 tables and default public guideline watchers exist.
@@ -130,19 +146,29 @@ export async function ensureOpsSchema(env: Env): Promise<D1Database | null> {
   const db = env.OPS_DB;
   if (!db) return null;
   if (schemaReadyDb === db) return db;
+  const inflight = schemaInFlight.get(db);
+  if (inflight) return inflight;
 
-  const stmts = [
-    ...SCHEMA_STATEMENTS.map((sql) => db.prepare(sql)),
-    ...PUBLIC_WATCHER_SEEDS.map((seed) =>
-      db
-        .prepare("INSERT OR IGNORE INTO watcher_snapshots (id, name, url) VALUES (?, ?, ?)")
-        .bind(seed.id, seed.name, seed.url),
-    ),
-  ];
-  await db.batch(stmts);
-  await addMissingColumns(db);
-  schemaReadyDb = db;
-  return db;
+  const init = (async () => {
+    const stmts = [
+      ...SCHEMA_STATEMENTS.map((sql) => db.prepare(sql)),
+      ...PUBLIC_WATCHER_SEEDS.map((seed) =>
+        db
+          .prepare("INSERT OR IGNORE INTO watcher_snapshots (id, name, url) VALUES (?, ?, ?)")
+          .bind(seed.id, seed.name, seed.url),
+      ),
+    ];
+    await db.batch(stmts);
+    await addMissingColumns(db);
+    schemaReadyDb = db;
+    return db;
+  })();
+  schemaInFlight.set(db, init);
+  try {
+    return await init;
+  } finally {
+    schemaInFlight.delete(db);
+  }
 }
 
 export async function logMonitorHistory(env: Env, results: ProbeResult[]): Promise<void> {
@@ -247,6 +273,9 @@ export function validateReadOnlySelectSql(rawSql: string, requestedLimit?: numbe
   if (/share_links|r2_key|sqlite_dbpage/i.test(trimmed)) {
     throw new Error("Share links are not readable through this tool");
   }
+  if (/\b(approvals|approval_refusals|alert_held|alert_prefs_log|hub_action_dedupe|hub_action_rate|incident_locks)\b/i.test(trimmed)) {
+    throw new Error("Internal approval, alert, and lock tables are not readable through this tool");
+  }
   const limit =
     typeof requestedLimit === "number" && Number.isFinite(requestedLimit)
       ? Math.max(1, Math.min(50, Math.floor(requestedLimit)))
@@ -285,6 +314,8 @@ export async function pruneOpsDb(
   const noiseDays = Math.max(1, Math.min(90, Math.floor(options.noiseRetentionDays ?? 7)));
   const monitorCutoff = new Date(nowMs - monitorDays * 24 * 3600 * 1000).toISOString();
   const noiseCutoff = new Date(nowMs - noiseDays * 24 * 3600 * 1000).toISOString();
+  const webhookCutoff = new Date(nowMs - 30 * 24 * 3600 * 1000).toISOString();
+  const prefsLogCutoff = nowMs - 90 * 24 * 3600 * 1000;
 
   const monRes = await db
     .prepare("DELETE FROM monitor_history WHERE checked_at < ?")
@@ -294,6 +325,16 @@ export async function pruneOpsDb(
     .prepare("DELETE FROM webhook_audit WHERE reason = 'filtered_noise' AND received_at < ?")
     .bind(noiseCutoff)
     .run();
+  await db.prepare("DELETE FROM webhook_audit WHERE received_at < ?").bind(webhookCutoff).run();
+  await db.prepare("DELETE FROM hub_action_dedupe WHERE expires_at <= ?").bind(nowMs).run();
+  await db.prepare("DELETE FROM hub_action_rate WHERE expires_at <= ?").bind(nowMs).run();
+  await db.prepare("DELETE FROM incident_locks WHERE expires_at <= ?").bind(nowMs).run();
+  try {
+    await db.prepare("DELETE FROM alert_prefs_log WHERE at < ?").bind(prefsLogCutoff).run();
+  } catch (err) {
+    // alert_prefs_log is created lazily by alertSettings.ts.
+    if (!/no such table/i.test(err instanceof Error ? err.message : String(err))) throw err;
+  }
 
   return {
     ok: true,
