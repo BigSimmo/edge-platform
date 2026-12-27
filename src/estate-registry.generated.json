@@ -17,8 +17,16 @@
       "name": "claude-cli"
     },
     {
+      "id": "claude-code-cloud",
+      "name": "Claude Code cloud threads"
+    },
+    {
       "id": "claude-desktop",
       "name": "claude-desktop"
+    },
+    {
+      "id": "claude-duet",
+      "name": "claude-duet"
     },
     {
       "id": "codex-cloud",
@@ -39,6 +47,10 @@
     {
       "id": "dot",
       "name": "Dot"
+    },
+    {
+      "id": "gemini-cli",
+      "name": "Gemini CLI"
     },
     {
       "id": "grok-cli",
@@ -212,16 +224,120 @@
       "name": "deferred-ledger-review"
     },
     {
-      "id": "cloudflare-400ea24506278844",
-      "name": "josh-edge-hub daily"
+      "id": "claude-routine-trig_013vto21698gaeesgzjiqs8g",
+      "name": "Claude scheduled task jiqs8g"
     },
     {
-      "id": "cloudflare-acd629bcd4193d35",
-      "name": "josh-edge-hub interval"
+      "id": "claude-routine-trig_016qvbe3hfczyamp9uxotitk",
+      "name": "Claude scheduled task xotitk"
+    },
+    {
+      "id": "claude-routine-trig_016uifepq7apf1tr56luwutd",
+      "name": "Claude scheduled task luwutd"
+    },
+    {
+      "id": "claude-routine-trig_017vewdtgvbpagdimczj7e5h",
+      "name": "Claude scheduled task zj7e5h"
+    },
+    {
+      "id": "claude-routine-trig_018ell3owq86wup3nhsohuna",
+      "name": "Claude scheduled task sohuna"
+    },
+    {
+      "id": "claude-routine-trig_018r7ay5zfanzaenseuw268q",
+      "name": "Claude scheduled task uw268q"
+    },
+    {
+      "id": "claude-routine-trig_018w91d1pnhsc7xdey5tjyed",
+      "name": "Claude scheduled task 5tjyed"
+    },
+    {
+      "id": "claude-routine-trig_01eju4s6ixlvcwyffv9sbwse",
+      "name": "Claude scheduled task 9sbwse"
+    },
+    {
+      "id": "claude-routine-trig_01fjgsrp6uxn3y5vrvpgqhtr",
+      "name": "Claude scheduled task pgqhtr"
+    },
+    {
+      "id": "claude-routine-trig_01gkoshdgtfycwyq4b6ifkkc",
+      "name": "Claude scheduled task 6ifkkc"
+    },
+    {
+      "id": "claude-routine-trig_01k6cz35c6m553ubgj5qse54",
+      "name": "Claude scheduled task 5qse54"
+    },
+    {
+      "id": "claude-routine-trig_01nspkzqrps7mnzjdzqrm6ea",
+      "name": "Claude scheduled task qrm6ea"
+    },
+    {
+      "id": "claude-routine-trig_01phsziqjvzh6knm6gm1blni",
+      "name": "Claude scheduled task m1blni"
+    },
+    {
+      "id": "claude-routine-trig_01smmq2etuvomqjbfllrrgtx",
+      "name": "Claude scheduled task lrrgtx"
+    },
+    {
+      "id": "claude-routine-trig_01szdz6czmghqn3pt4mky7av",
+      "name": "Claude scheduled task mky7av"
+    },
+    {
+      "id": "claude-routine-trig_01tdjevpmgposw2ygsuyjwoi",
+      "name": "Claude scheduled task uyjwoi"
+    },
+    {
+      "id": "claude-routine-trig_01tk46vznub3rvc2af4wtlrt",
+      "name": "Claude scheduled task 4wtlrt"
+    },
+    {
+      "id": "claude-routine-trig_01tpyqohg2axasr2hcq9lc55",
+      "name": "Claude scheduled task q9lc55"
+    },
+    {
+      "id": "claude-routine-trig_01tru7lxszsyza6rvlh27tvd",
+      "name": "Claude scheduled task h27tvd"
+    },
+    {
+      "id": "claude-routine-trig_01vv3x3hs8ddubw3v5ankk7w",
+      "name": "Claude scheduled task ankk7w"
+    },
+    {
+      "id": "claude-routine-trig_01wa7sqrtibj3r5rvbrhv3mr",
+      "name": "Claude scheduled task rhv3mr"
+    },
+    {
+      "id": "claude-routine-trig_01xaepvvyp3xxq4fc9uyou97",
+      "name": "Claude scheduled task uyou97"
+    },
+    {
+      "id": "cloud-quarterly-rule-prune",
+      "name": "90-day rule reference scan and single private ai-rules PR proposal; no automatic publication"
+    },
+    {
+      "id": "cloud-schedule-census",
+      "name": "Daily cloud census of scheduled jobs"
+    },
+    {
+      "id": "cloud-sunday-review",
+      "name": "10-minute review in the private Agent Ops Daily brief for Claude retrieval"
     },
     {
       "id": "cloudflare-c02b6c85bc7057ef",
-      "name": "openclaw-crosswalk-relay"
+      "name": "openclaw-crosswalk-relay (retired: no longer on Cloudflare)"
+    },
+    {
+      "id": "cloudflare-worker-josh-edge-hub",
+      "name": "josh-edge-hub worker timers"
+    },
+    {
+      "id": "cloudflare-worker-josh-telegram-bots",
+      "name": "josh-telegram-bots worker timers"
+    },
+    {
+      "id": "cloudflare-worker-switchboard-test",
+      "name": "switchboard-test worker timers"
     },
     {
       "id": "codex-3f8d120710642857",
@@ -229,10 +345,6 @@
     },
     {
       "id": "codex-4f1b76c72ff353ff",
-      "name": "Track Hostinger\u2019s OpenClaw Desktop reply"
-    },
-    {
-      "id": "codex-6c02ed26e6d9f4be",
       "name": "Track Hostinger\u2019s OpenClaw Desktop reply"
     },
     {
@@ -280,6 +392,10 @@
       "name": "Weekly Atlas review (PC-only; needs local Codex)"
     },
     {
+      "id": "connector-signin-tests",
+      "name": "Weekly connector sign-in tests"
+    },
+    {
       "id": "crosswalk-openclaw-connector",
       "name": "Crosswalk OpenClaw connector (removed 18 Dec 2026)"
     },
@@ -296,8 +412,44 @@
       "name": "Bounded retry for the agent-approved merge workflow (ai-rules)"
     },
     {
+      "id": "gha-library-daily-test",
+      "name": "Clinical library daily test search (GitHub Actions, counts only)"
+    },
+    {
       "id": "gha-openclaw-hermes-backup-checks",
       "name": "Weekly backup integrity checks for OpenClaw/Hermes config backups"
+    },
+    {
+      "id": "github-agent-estate-backup-freshness",
+      "name": "backup-freshness"
+    },
+    {
+      "id": "github-agent-estate-docs-freshness",
+      "name": "docs-freshness"
+    },
+    {
+      "id": "github-agent-estate-guard-review",
+      "name": "guard-review"
+    },
+    {
+      "id": "github-agent-estate-pr-gate",
+      "name": "pr-gate"
+    },
+    {
+      "id": "github-agent-estate-registry-weekly",
+      "name": "registry-weekly"
+    },
+    {
+      "id": "github-ai-rules-cloud-rules-freshness",
+      "name": "cloud-rules-freshness"
+    },
+    {
+      "id": "github-edge-platform-guard-review",
+      "name": "guard-review"
+    },
+    {
+      "id": "github-edge-platform-pr-gate",
+      "name": "pr-gate"
     },
     {
       "id": "github-hermes-agent-2e88513ae1dd6f80",
@@ -324,6 +476,46 @@
       "name": "pwa-installability"
     },
     {
+      "id": "github-private-189ce3dcb2703e8f",
+      "name": "Scheduled job in a private repository"
+    },
+    {
+      "id": "github-private-1ceb777952f01ef9",
+      "name": "Scheduled job in a private repository"
+    },
+    {
+      "id": "github-private-36511b3370004756",
+      "name": "Scheduled job in a private repository"
+    },
+    {
+      "id": "github-private-3853b12ad641cf3d",
+      "name": "Scheduled job in a private repository"
+    },
+    {
+      "id": "github-private-50411e7ca2b01764",
+      "name": "Scheduled job in a private repository"
+    },
+    {
+      "id": "github-private-6fa7127732277e33",
+      "name": "Scheduled job in a private repository"
+    },
+    {
+      "id": "github-private-e694a584118e7a85",
+      "name": "Scheduled job in a private repository"
+    },
+    {
+      "id": "github-private-e694a5845b7171ad",
+      "name": "Scheduled job in a private repository"
+    },
+    {
+      "id": "github-private-f04716793a1ce721",
+      "name": "Scheduled job in a private repository"
+    },
+    {
+      "id": "github-private-f47e84e643ff6367",
+      "name": "Scheduled job in a private repository"
+    },
+    {
       "id": "github-psychsift-0798828f400cc27f",
       "name": "daily-health-summary"
     },
@@ -341,7 +533,7 @@
     },
     {
       "id": "github-psychsift-4883010d692a6ef4",
-      "name": "staging-tenancy"
+      "name": "staging-tenancy (retired 23 Dec 2026)"
     },
     {
       "id": "github-psychsift-522e514997824451",
@@ -648,8 +840,12 @@
       "name": "Checks this register against JOSA-770 evidence, raises 'Automation stale: <id>' issues, refreshes Automation freshness"
     },
     {
+      "id": "paperclip-codex-daily-brief",
+      "name": "Agent Ops \u00b7 Daily brief (codex Paperclip routine; writes morning-brief-<YYYY-MM-DD> on JOSA-839)"
+    },
+    {
       "id": "paperclip-morning-brief",
-      "name": "Daily morning brief document on the 'Daily brief' issue (sweeper, same-day catch-up)"
+      "name": "Daily morning brief document on the 'Daily brief' issue (sweeper; retired 20 Dec 2026, replaced by the codex Daily brief routine)"
     },
     {
       "id": "paperclip-spend-meter",
@@ -806,6 +1002,10 @@
     {
       "id": "pc-estate-weekly-unpushed-work-backup",
       "name": "Estate weekly unpushed-work backup"
+    },
+    {
+      "id": "pc-file-tidy-weekly-sync-check",
+      "name": "File-tidy weekly sync check (PC and cloud copies compared)"
     },
     {
       "id": "pc-hermes-always-on-watchdog",
@@ -1024,6 +1224,10 @@
       "name": "Postgres weekly"
     },
     {
+      "id": "server-schedule-listing",
+      "name": "Hourly list of server timers and cron jobs (not installed yet)"
+    },
+    {
       "id": "supabase-psychsift-11a527dd8b1c1abf",
       "name": "work-bookings-retention-purge"
     },
@@ -1090,6 +1294,10 @@
     {
       "id": "supabase-psychsift-d0f5f27e98087e93",
       "name": "purge-rag-answer-feedback-notes"
+    },
+    {
+      "id": "weekly-shared-memory-check",
+      "name": "Weekly shared memory check"
     }
   ],
   "connections": [
@@ -1190,8 +1398,20 @@
       "expiresOn": null
     },
     {
+      "id": "gmail",
+      "name": "gmail",
+      "signInMethod": "OAuth",
+      "expiresOn": null
+    },
+    {
+      "id": "google-drive",
+      "name": "google-drive",
+      "signInMethod": "OAuth",
+      "expiresOn": null
+    },
+    {
       "id": "hermes-cloud",
-      "name": "hermes-cloud",
+      "name": "hermes-cloud (connection)",
       "signInMethod": "unknown",
       "expiresOn": null
     },
@@ -1241,6 +1461,12 @@
       "id": "local-chats",
       "name": "local-chats",
       "signInMethod": "unknown",
+      "expiresOn": null
+    },
+    {
+      "id": "microsoft-365",
+      "name": "microsoft-365",
+      "signInMethod": "OAuth",
       "expiresOn": null
     },
     {
@@ -1346,6 +1572,12 @@
       "expiresOn": null
     },
     {
+      "id": "todoist",
+      "name": "todoist",
+      "signInMethod": "OAuth",
+      "expiresOn": null
+    },
+    {
       "id": "vercel",
       "name": "vercel",
       "signInMethod": "unknown",
@@ -1371,7 +1603,7 @@
     },
     {
       "id": "cloudflare-edge",
-      "name": "Cloudflare Edge Hub"
+      "name": "Cloudflare Edge Hub (server)"
     },
     {
       "id": "codex-local-mcp-hub",
@@ -1380,6 +1612,10 @@
     {
       "id": "colab-headless-mcp",
       "name": "Colab Headless MCP"
+    },
+    {
+      "id": "google-cloud-run",
+      "name": "Google Cloud Run Jobs (cloud-coder)"
     },
     {
       "id": "hermes-cloud",

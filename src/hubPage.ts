@@ -19,7 +19,7 @@ const HEALTH_WORD={ok:'working',warn:'agent',bad:'agent',off:'agent',info:'done'
 const statusWord=key=>Object.hasOwn(WORD,key)?WORD[key]:WORD.agent;
 const taskState=s=>s==='in_progress'?'working':s==='done'?'done':s==='cancelled'?'dropped':'agent';
 const taskColor=s=>s==='you'?'need':s==='agent'?'warn':s==='dropped'?'off':'ok';
-const NAME={'ai-rules':'Rules publisher','paperclip-hub':'Paperclip task board','mail-mcp':'Mail tools','zotero-mcp':'Zotero library','zotero-mcp-tools':'Zotero tools','mail-mcp-tools':'Mail tool list','clinical-rag':'Clinical library','clinical-rag-tools':'Clinical library tools','bedchart':'BedChart','ward-flow-backend':'Ward Flow backend','openclaw-cloud':'OpenClaw Cloud','openclaw-local':'OpenClaw Local','grokbot':'Grok Bot','paperclip-vm-guard-lease':'Paperclip VM guard check-in'};
+const NAME={'ai-rules':'Rules publisher','paperclip-hub':'Paperclip task board','mail-mcp':'Mail tools','zotero-mcp':'Zotero library','zotero-mcp-tools':'Zotero tools','mail-mcp-tools':'Mail tool list','clinical-rag':'Clinical library','clinical-rag-tools':'Clinical library tools','library-daily-test':'Daily library test','josh-gateway':'MCP gateway','bedchart':'BedChart','ward-flow-backend':'Ward Flow backend','openclaw-cloud':'OpenClaw Cloud','openclaw-local':'OpenClaw Local','grokbot':'Grok Bot','paperclip-vm-guard-lease':'Paperclip VM guard check-in'};
 const humanName=id=>Object.hasOwn(NAME,id)?NAME[id]:String(id).replace(/[._-]+/g,' ').replace(/\b\w/g,c=>c.toUpperCase());
 const perthFormat=options=>new Intl.DateTimeFormat('en-AU',{timeZone:'Australia/Perth',...options});
 const perthTime=perthFormat({hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
@@ -432,7 +432,7 @@ body::before{background:#0e1217}
 export const HUB_JS = String.raw`(()=>{'use strict';
 const $=s=>document.querySelector(s);
 ${HUB_LOGIC_JS}
-const L={pc:['Paperclip','https://paperclip-mcp.joshsimpson.me'],edge:['ESTOP backup switch','https://edge.joshsimpson.me/dashboard/estop'],rules:['ai-rules on GitHub','https://github.com/BigSimmo/ai-rules'],drive:['Google Drive','https://drive.google.com/drive/my-drive?authuser=josh%40stoicable.com'],notion:['Notion','https://www.notion.so'],todo:['Todoist','https://todoist.com/app'],gmail:['Gmail','https://mail.google.com/'],cal:['Google Calendar','https://calendar.google.com'],cf:['Cloudflare','https://dash.cloudflare.com']};
+const L={pc:['Paperclip','https://paperclip.joshsimpson.me/'],edge:['ESTOP backup switch','https://edge.joshsimpson.me/dashboard/estop'],rules:['ai-rules on GitHub','https://github.com/BigSimmo/ai-rules'],drive:['Google Drive','https://drive.google.com/drive/my-drive?authuser=josh%40stoicable.com'],notion:['Notion','https://www.notion.so'],todo:['Todoist','https://todoist.com/app'],gmail:['Gmail','https://mail.google.com/'],cal:['Google Calendar','https://calendar.google.com'],cf:['Cloudflare','https://dash.cloudflare.com']};
 const Q={refresh_s:60};
 const LINKS=${JSON.stringify({items:QUICK_LINKS,note:QUICK_LINKS_NOTE})};
 const linksCard=()=>h('section',{c:'card'},h('div',{c:'hd'},h('h2',{},'Quick links')),h('div',{c:'list'},LINKS.items.map(([t,s,u])=>h('a',{c:'row',href:u,target:'_blank',rel:'noopener noreferrer'},h('span',{c:'rm'},h('b',{t}),h('small',{t:s})),ico('ext')))),h('p',{c:'sm',t:LINKS.note,style:'margin-top:8px'}));
@@ -478,9 +478,7 @@ const NC=[
 ['signins','Sign-in methods','Connections',L.cf,'System','How each connection signs in, and its token health.'],
 ['drive','Google Drive','Files',L.drive,'System','Folder links for Personal, Work, Projects, System, Library and Archive.'],
 ['notion','Notion','Docs',L.notion,'Projects','Workspace pages and recent changes.'],
-['library','Library search','Library',L.cf,'Projects','Library index status (R2 and AI Search).'],
-['board','Agent talk','Agent talk',L.pc,'System','The Paperclip comment feed between agents, newest first, with who said what. Appears once the hub can read Paperclip comments.'],
-['prompts','Pending prompts','Prompts',L.pc,'System','Prompts agents are waiting on you for, by agent, oldest first. Appears once Paperclip approvals are readable by the hub.']];
+['prompts','Pending prompts','Prompts',L.pc,'System','Prompts agents are waiting on you for, by agent, oldest first (served live in /hub-api/summary when readable).']];
 const arr=v=>Array.isArray(v)?v:[];
 let ALERTS=[];
 function build(d0,received=performance.now()){
@@ -508,7 +506,7 @@ t.paperclip.by_status=pb;
 const rejected=t.paperclip.error_code==='${PAPERCLIP_AUTH_ERROR}';
 add('paperclip',{title:'Paperclip tasks',kind:'Agent tasks',un:!rejected&&M('paperclip'),status:rejected?'bad':t.paperclip.ok?'ok':'warn',gray:rejected?false:undefined,label:rejected?'paperclipKeyRejected':undefined,age:ageOf(t.paperclip.as_of,ref),link:L.pc,facts:[['Total',t.paperclip.total==null?'unknown':t.paperclip.total]].concat(Object.keys(pb).map(k=>[statusWord(k),pb[k]])).concat(t.paperclip.error?[['Error',t.paperclip.error]]:[]),nx:rejected?'Check the hub’s Paperclip key.':(rawCounts.blocked||0)?'Unblock the blocked tasks in Paperclip.':'No action needed.'});
 Object.keys(pb).forEach(k=>add('pc-'+k,{title:'Paperclip tasks',kind:'Task count',status:k==='agent'&&rawCounts.blocked?'bad':taskColor(k),task:k,age:ageOf(t.paperclip.as_of,ref),link:L.pc,facts:[['Count',pb[k]],['Blocked',k==='agent'?rawCounts.blocked||0:0]],nx:k==='agent'&&rawCounts.blocked?'Check the blocked dependencies in Paperclip.':'Open Paperclip for task detail.'}));
-const bk=t.backups;add('backups',{title:'Backups',kind:'Backup',un:M('backups'),status:bk.ok?'ok':'warn',age:ageOf(bk.as_of,ref),link:L.edge,facts:[['Newest backup',bk.newest_at?perthStamp(bk.newest_at):'none found'],['Age',bk.age_hours==null?'unknown':bk.age_hours+' h'],['Policy','Backup under 36 h old'],['Error',bk.error||'none']],nx:bk.ok?'No action needed.':'Run a backup and check the backup job.'});
+const bk=t.backups;add('backups',{title:'Backups',kind:'Backup',un:M('backups'),status:bk.ok?'ok':'warn',age:ageOf(bk.as_of,ref),link:L.edge,facts:[['Newest backup',bk.newest_at?perthStamp(bk.newest_at):'none found'],['Age',bk.age_hours==null?'unknown':bk.age_hours+' h'],['Policy',bk.max_age_hours>36?'Backup under '+bk.max_age_hours+' h old (weekly)':'Backup under 36 h old'],['Error',bk.error||'none']],nx:bk.ok?'No action needed.':'Run a backup and check the backup job.'});
 const bo=d.backups_open&&typeof d.backups_open==='object'?d.backups_open:{known:false,state:'unknown',kinds:[]},boK=Array.isArray(bo.kinds)?bo.kinds:[],boSt=bo.state==='green'?'ok':bo.state==='red'?'bad':'off';
 add('backups-open',{title:'Backups open',kind:'Monthly backup gate',status:boSt,gray:boSt==='off',age:bo.checked_at?ageOf(bo.checked_at,ref):9999,link:L.edge,facts:bo.known?[['Result',bo.state==='green'?'Passed':'Needs a look'],['Checked',perthStamp(bo.checked_at)],['Age',bo.age_days==null?'unknown':Math.floor(bo.age_days)+' days (red after 35)'],['Reason',bo.reason||'none']].concat(boK.map(k=>[k.kind,(k.skipped?'Skipped':k.ok?'OK':'Failed')+' · '+k.files+' files'+(k.reason?' · '+k.reason:'')])):[['Result','No backup gate result yet'],['Policy','The PC posts one result after each monthly gate']],nx:bo.state==='green'?'No action needed.':bo.state==='red'?'Open the backups on the PC, fix the failed kind, then re-run the monthly gate.':'Run the monthly backup gate on the PC once so it reports here.'});
 const rd=d.real_restore_drill&&typeof d.real_restore_drill==='object'?d.real_restore_drill:{known:false,state:'never',kinds:[]},rdK=Array.isArray(rd.kinds)?rd.kinds:[],rdSt=rd.state==='green'?'ok':rd.state==='red'?'bad':'warn';
@@ -517,6 +515,16 @@ const e=t.estop;add('estop',{title:'ESTOP',kind:'Safety',un:M('estop'),status:e.
 const ib=t.inbox;add('inbox',{title:'Edge inbox',kind:'Queue',un:M('inbox'),status:ib.ok?'ok':'warn',age:ageOf(ib.as_of,ref),facts:[['Queued',ib.queued==null?'unknown':ib.queued],['Threshold','50 queued']].concat(ib.stuck&&ib.stuck.count==null?[['Stuck over 1h','unknown']]:ib.stuck&&ib.stuck.count>0?[['Stuck over 1h',ib.stuck.count+' (oldest '+ib.stuck.oldest_age_min+' min)']].concat(ib.stuck_breakdown?[['Stuck split','paperclip '+ib.stuck_breakdown.paperclip+', pc-mail '+ib.stuck_breakdown.pc_mail_cmd+', alerts '+ib.stuck_breakdown.alert_events_pending]].concat((ib.stuck_breakdown.alert_sources||[]).slice(0,5).map(function(g){return ['Alerts: '+g.source,g.count+' (oldest '+g.oldest_created_at.slice(0,16).replace('T',' ')+')'+((g.codes||[]).length?' · '+g.codes.join(', '):'')];})):[]):[]),nx:ib.stuck&&ib.stuck.count>0?'Warning: '+ib.stuck.count+' item(s) have been pending over 1 hour (oldest '+ib.stuck.oldest_age_min+' min). Check the delivery job.':ib.ok?'No action needed.':ib.stuck&&ib.stuck.count==null&&!(ib.queued>50)?'The check for stuck items failed, so this is not known. Refresh to try again.':'The inbox queue is long. Check the drain job.'});
 add('edge-hub',{title:'Edge Hub',kind:'Cloud hub',status:d.ok?'ok':'warn',age:0,facts:[['Overall',d.ok?'All systems normal':'Needs a look'],['Problem tiles',(d.problems||[]).map(humanName).join(', ')||'none'],['Generated',perthStamp(d.generated_at)]],nx:d.ok?'No action needed.':'See the tiles marked as problems.'});
 NC.forEach(n=>add(n[0],{title:n[1],kind:'Not connected yet',lane:n[4],status:'off',link:n[3],facts:[['State','Not connected yet'],['Will show',n[5]]],nx:'This source is not wired into the hub yet.',kw:n[2]}));
+const lib=d.library&&typeof d.library==='object'?d.library:null;
+const libMon=(t.monitors.items||[]).find(m=>m.target==='clinical-rag')||(t.connections.items||[]).find(c=>c.name==='clinical-rag');
+const libDaily=lib&&lib.daily_test||(t.connections.items||[]).find(c=>c.name==='library-daily-test');
+const libMonSt=lib&&lib.monitor_status||(libMon?libMon.status:null);
+const libDaySt=libDaily?libDaily.status:null;
+const libSt=libMonSt==='down'||libMonSt==='fail'||libDaySt==='fail'?'bad':libMonSt==='degraded'||libMonSt==='stale'||libMonSt==='unknown'||libMonSt==='warn'||libDaySt==='warn'||libDaySt==='stale'?'warn':libDaySt==='ok'||libMonSt==='up'||libMonSt==='ok'?'ok':'off';
+const libDailyAt=libDaily&&(libDaily.last_seen_at||libDaily.as_of);
+const libAge=libDailyAt?ageOf(libDailyAt,ref):libMon&&(libMon.last_checked_at||libMon.as_of)?ageOf(libMon.last_checked_at||libMon.as_of,ref):9999;
+add('library',{title:'Library search',kind:'Library status',lane:'Projects',status:libSt,gray:libSt==='off',age:libAge,link:L.cf,facts:[['Public search binding',lib?(lib.binding_configured?'Configured':'Not configured'):'Not reported'],['Written answers',lib?(lib.written_answers_off?'Off (passages only)':'Enabled or not overridden'):'Not reported'],['Edge monitor (clinical-rag)',libMonSt||'no data'],['Daily library test',libDaily?(libDaySt+(libDaily.note?' · '+libDaily.note:'')+(libDailyAt?' · '+perthStamp(libDailyAt):'')):'no check-in yet']],nx:libSt==='bad'?'Check clinical-rag and the daily library test check-in.':libSt==='warn'?'Check the library monitor or daily test note.':'Public library status is read-only. Written answers stay off until approved.',kw:'library clinical rag search'});
+add('board',{title:'Agent talk',kind:'Paperclip comments',lane:'System',status:'info',gray:false,age:0,link:L.pc,facts:[['View','Open Agent talk (#talk) to load recent non-private Paperclip comments'],['Access','Read-only via /hub-api/agent-talk; requires scoped PAPERCLIP_FEED_READ_KEY'],['Caching','Never cached; private issues and comments are filtered out']],nx:'Open the Agent talk view to read recent comments.',kw:'agent talk comments board paperclip'});
 [['priv-phi','Patient-detail (PHI) guard','Patient details never leave clinical repos or reach this dashboard.'],['priv-secrets','No secrets in Git or on screen','Keys and tokens stay in Cloudflare Secrets.'],['priv-live','Mail and calendar open in their own apps','Personal and project mail and calendar detail may be shown; nothing is saved. Work calendar titles and shift times may be shown.'],['priv-wa','WA Health mail never appears here','Excluded from every view, count and popup.']].forEach(p=>add(p[0],{title:p[1],kind:'Privacy rule',age:0,task:'done',facts:[['Rule',p[2]],['Dashboard','Read-only: no action buttons']],nx:'Set by Josh on 19 Dec 2026.'}));
 const parked=arr(d.parked_agents);
 arr(d.plan).forEach(p=>{const gs=p.gate_state,st=gs==='passed'?'ok':gs==='failing'?'bad':p.status==='in_progress'?'info':'off';
@@ -525,7 +533,7 @@ facts:[['Goal',p.goal],['Builds',(p.builds||[]).join(', ')||'none'],['Status',p.
 nx:gs==='passed'?'Gate passed. No action needed.':'Passes when the check-in phase-'+p.n+' (kind source) reports ok.'})});
 const nk={estop:'Safety',fault:'Agent fault',stale:'Gone quiet',waiting_you:'Waiting on you',prompt:'Pending prompt',rules:'Rules check',backup:'Backups'};
 arr(d.needs_you&&d.needs_you.items).forEach(i=>{if(R[i.id])return;add(i.id,{title:i.title,kind:nk[i.kind]||'Needs you',lane:'System',status:i.sev==='bad'?'bad':i.sev==='need'?'need':'warn',task:i.kind==='waiting_you'?'you':undefined,age:0,gray:false,link:i.kind==='waiting_you'||i.kind==='prompt'?L.pc:L.edge,facts:[['Detail',i.detail],['Since',i.since?perthStamp(i.since):'unknown']],nx:i.kind==='waiting_you'||i.kind==='prompt'?'Open Paperclip and reply or approve.':'See the item it points to.'})});
-arr(t.backups.kinds).forEach(b=>add('bk-'+slug(b.kind),{title:'Backup · '+b.kind,kind:'Backup',lane:'System',status:b.stale?'warn':'ok',gray:!!b.stale,age:ageOf(b.newest_at,ref),link:L.edge,facts:[['Newest',perthStamp(b.newest_at)],['Age',b.age_hours+' h'],['Policy','Newer than 36 h'],['Size',b.size_bytes?Math.round(b.size_bytes/1024)+' KB':'not reported']],nx:b.stale?'Run this backup and check its job.':'No action needed.'}));
+arr(t.backups.kinds).forEach(b=>add('bk-'+slug(b.kind),{title:'Backup · '+b.kind,kind:'Backup',lane:'System',status:b.stale?'warn':'ok',gray:!!b.stale,age:ageOf(b.newest_at,ref),link:L.edge,facts:[['Newest',perthStamp(b.newest_at)],['Age',b.age_hours+' h'],['Policy','Newer than '+(b.max_age_hours||36)+' h'+(b.max_age_hours>36?' (weekly)':'')],['Size',b.size_bytes?Math.round(b.size_bytes/1024)+' KB':'not reported']],nx:b.stale?'Run this backup and check its job.':'No action needed.'}));
 const xp=d.expiry&&typeof d.expiry==='object'?d.expiry:{connected:false,items:[]};
 arr(xp.items).forEach(x=>add('xp-'+slug(x.id),{title:x.name,kind:'Expiry · '+x.group,lane:'System',status:x.days_left<0?'bad':x.days_left<=14?'warn':'ok',age:0,link:L.edge,facts:[['Expires',dmY(x.expires_on)],['Days left',x.days_left<0?Math.abs(x.days_left)+' days ago':x.days_left],['Group',x.group]],nx:x.days_left<=14?'Renew or rotate it before it expires.':'No action needed.'}));
 const rg=d.registry_status&&typeof d.registry_status==='object'?d.registry_status:{known:false};
@@ -658,6 +666,15 @@ function focusCard(){
   return card('One thing now',0,h('a',{c:'row',href:'https://todoist.com/app/today',target:'_blank',rel:'noopener noreferrer'},
     h('span',{c:'rm'},h('b',{t:'Choose one task in Todoist'}),h('small',{t:'The Hub has no open decision for you.'})),ico('ext')));
 }
+const boardCard=()=>{const sum=talkFeed?talkFeed.comments.length+' shown · '+talkFeed.withheld+' withheld':'Recent non-private Paperclip comments';
+return card('Agent talk',talkFeed?0:'nc',goRow('talk','Open Agent talk',sum,ico('msg')))};
+const libraryCard=()=>{const o=R.library;if(!o)return null;const f=k=>(o.facts.find(x=>x[0]===k)||[0,''])[1];
+const sub=subLabel(f('Written answers')==='Off (passages only)'?'Passages only (written answers off)':f('Written answers'),f('Daily library test'));
+return card('Library search',o.age,listOf([row('library','Public clinical library',sub,G('library'))]))};
+const pcAlertCard=()=>{const p=D.pc_health;if(!p||!p.known||(p.level!=='warn'&&p.level!=='bad'))return null;
+const hot=arr(p.fields).filter(f=>f&&(f.level==='warn'||f.level==='bad')).map(f=>f.label+': '+f.value);
+const sub=hot.join(' · ')||'Check PC disk and CPU';
+return card('PC health warning',p.last_seen_at?ageOf(p.last_seen_at,serverTime):9999,goRow('pctile',arr(p.hosts).join(', ')||'PC',sub,sg(p.level==='bad'?'bad':'warn')))};
 const registryRow=()=>{const r=D.registry_status;if(!r||!r.known)return null;const c=r.counts||{},st=r.state==='red'?'bad':r.state==='warn'?'warn':'ok';
 return h('button',{c:'row',type:'button','data-d':'registry-status'},h('span',{c:'rm'},h('b',{t:'Registry view'}),h('small',{t:(c.expired||0)+' expired · '+(c.expiring14||0)+' within 14 d · '+(c.expiring30||0)+' within 30 d'+(r.note?' · '+r.note:'')})),h('span',{c:'rt'},h('span',{c:'sg '+st},h('i',{'aria-hidden':'true'}),r.state==='red'?'Expired items':r.state==='warn'?(r.note||'Renew soon'):'OK')),ico('chev'))};
 const expiryCard=()=>{const x=D.expiry,rr=registryRow();if(!x||!x.connected||!((x.items||[]).length||rr))return ncCard('keys','Expiry radar');
@@ -666,18 +683,19 @@ function today(){if(!D)return loading();const hl=health(),k=2*Math.PI*40,dash=(h
 const ring=h('div',{c:'ring'}),rs=h('span');rs.innerHTML='<svg width="108" height="108" viewBox="0 0 108 108" role="img" aria-label="'+hl.p+' percent healthy"><circle cx="54" cy="54" r="40" fill="none" stroke="var(--s3)" stroke-width="9"/><circle cx="54" cy="54" r="40" fill="none" stroke="var(--ok)" stroke-width="9" stroke-linecap="round" stroke-dasharray="'+dash+' '+k.toFixed(1)+'" transform="rotate(-90 54 54)"/><text x="54" y="60" text-anchor="middle" font-family="ui-monospace,monospace" font-size="22" font-weight="500" fill="var(--ink)">'+hl.p+'%</text></svg>';
 const lg=h('div',{c:'lg'});[['ok','OK'],['warn','Attention'],['bad','Faults'],['off','Offline'],['stale','Stale']].forEach(([s,w])=>lg.append(h('div',{},dot(s),h('span',{t:w}),h('span',{c:'cnt',t:hl.c[s]}))));
 ring.append(rs,lg);
-const ai=agentIds(),na=ai.length,on=ai.filter(i=>es(R[i])==='ok').length,cn=connIds(),cnOK=cn.filter(i=>es(R[i])==='ok').length,E=R.estop;
-const hc=h('div',{},ring,h('div',{c:'mini list'},goRow('agents','Agents',on+' of '+na+' online and fresh',sg(ai.some(i=>es(R[i])==='bad')?'bad':on===na&&na?'ok':'warn')),goRow('connections','Connections',cnOK+' of '+cn.length+' responding',sg(cn.some(i=>es(R[i])==='bad')?'bad':cnOK<cn.length||!cn.length?'warn':'ok')),goRow('backups','ESTOP',E.facts[0][1],G('estop'))));
+const ai=agentIds(),na=ai.length,on=ai.filter(i=>es(R[i])==='ok').length,cn=connIds(),cnOK=cn.filter(i=>es(R[i])==='ok').length,E=R.estop,pch=D.pc_health;
+const pcRow=pch&&pch.known?goRow('pctile','PC health',arr(pch.fields).filter(f=>f&&f.value&&f.key!=='heartbeat').map(f=>f.label+': '+f.value).join(' · ')||'Checking in',sg(pch.observed==='fail'||pch.level==='bad'?'bad':pch.observed==='ok'&&pch.level!=='warn'?'ok':'warn')):null;
+const hc=h('div',{},ring,h('div',{c:'mini list'},goRow('agents','Agents',on+' of '+na+' online and fresh',sg(ai.some(i=>es(R[i])==='bad')?'bad':on===na&&na?'ok':'warn')),goRow('connections','Connections',cnOK+' of '+cn.length+' responding',sg(cn.some(i=>es(R[i])==='bad')?'bad':cnOK<cn.length||!cn.length?'warn':'ok')),pcRow,goRow('backups','ESTOP',E.facts[0][1],G('estop'))));
 const pcs=D.tiles.paperclip,pcRows=Object.keys(pcs.by_status||{}).map(k=>row('pc-'+k,pcs.by_status[k]+(pcs.by_status[k]===1?' task':' tasks'),null,G('pc-'+k)));
 /* Today cards live in two independent column stacks so a long card never leaves blank rows beside it. Inline order keeps the one-column phone order identical to the old flat grid. */
 const todayCols=items=>pinCols(items);
 const agentsCard=card('Agents',minAge(agentIds()),[listOf(agentRowsCompact(),S.lane==='all'?'No agent heartbeats reported.':'No agents in this lane.'),goRow('agents','All agents','Last seen, lane, version, parked',ico('bot'))]);
-return shortenLists([h('nav',{c:'qa','aria-label':'Quick actions'},h('a',{c:'qb',href:L.pc[1],target:'_blank',rel:'noopener noreferrer'},ico('check'),h('span',{},h('b',{t:'Open Paperclip'}),h('small',{t:'Tasks and approvals'}))),h('a',{c:'qb warn',href:L.edge[1],target:'_blank',rel:'noopener noreferrer'},ico('shield'),h('span',{},h('b',{t:'ESTOP backup switch'}),h('small',{t:'Stop agents if the hub is down'}))),stopAll()),todayCols([['m',focusCard()],['s',nightlyBackupCard()],['m',captureCard()],['m',needsCard()],['s',card('System health',minAge(agentIds().concat(connIds())),hc)],
+return shortenLists([h('nav',{c:'qa','aria-label':'Quick actions'},h('a',{c:'qb',href:L.pc[1],target:'_blank',rel:'noopener noreferrer'},ico('check'),h('span',{},h('b',{t:'Open Paperclip'}),h('small',{t:'Tasks and approvals'}))),h('a',{c:'qb warn',href:L.edge[1],target:'_blank',rel:'noopener noreferrer'},ico('shield'),h('span',{},h('b',{t:'ESTOP backup switch'}),h('small',{t:'Stop agents if the hub is down'}))),stopAll()),todayCols([['m',focusCard()],['s',nightlyBackupCard()],['m',captureCard()],['m',needsCard()],['m',pcAlertCard()],['s',card('System health',minAge(agentIds().concat(connIds())),hc)],
 ['m',card('Agent help',0,goRow('caps','Ask an agent','Check which agents are available and what they can help with',ico('bot')))],['m',planCard(true)],['m',agentsCard],['s',catalogueCard()],
 ['s',backupsCard()],['s',expiryCard()],['m',changesCard()],['m',deployGapCard()],['s',card('Paperclip tasks',R.paperclip.age,listOf([row('paperclip','Agent tasks',(pcs.total==null?'unknown':pcs.total)+' total',G('paperclip'))].concat(pcRows)),R.paperclip.label?'paperclip-rejected':undefined)],
-['s',card('Edge inbox',R.inbox.age,listOf([row('inbox','Queued items',R.inbox.facts[0][1]+' queued',G('inbox'))]))],['m',promptsCard()],['m',ncCard('board')],['s',linksCard()],
+['s',card('Edge inbox',R.inbox.age,listOf([row('inbox','Queued items',R.inbox.facts[0][1]+' queued',G('inbox'))]))],['m',promptsCard()],['m',boardCard()],['s',libraryCard()],['s',linksCard()],
 ['m',openWorkCard()],
-['s',ncCard('cal','Next calendar blocks')],['s',ncCard('todoist','Today’s to-dos')]])])}
+['s',ncCard('cal','Next calendar blocks')],['s',ncCard('todoist','Today’s to-dos')]].filter(x=>x[1]))])}
 function plan(){if(!D)return loading();return[planCard(false),mcols((D.plan||[]).map(p=>card('Phase '+p.n+' · '+p.name,0,h('div',{c:'stack'},h('p',{t:p.goal}),h('dl',{c:'kv'},h('dt',{t:'Builds'}),h('dd',{c:'mono',t:(p.builds||[]).join(', ')}),h('dt',{t:'Gate test'}),h('dd',{t:p.gate}),h('dt',{t:'Gate'}),h('dd',{t:p.gate_label}),h('dt',{t:'Last report'}),h('dd',{t:p.gate_as_of?perthStamp(p.gate_as_of):'none yet'})),pchip(p)))))]}
 function tasks(){if(!D)return loading();const bs=D.tiles.paperclip.by_status||{},ks=Object.keys(bs),tot=ks.reduce((a,k)=>a+bs[k],0),st=h('div',{c:'stat-row'});
 [['all','All',tot]].concat(ks.map(k=>[k,statusWord(k),bs[k]])).forEach(([k,l,n])=>st.append(h('button',{c:'stat',type:'button','data-tf':k,'aria-pressed':String(S.tf===k)},h('span',{c:'n',t:n}),h('span',{c:'sm',t:l}))));
@@ -695,7 +713,7 @@ const out=[g.children.length?g:h('p',{c:'empty',t:S.lane==='all'?'No agent heart
 if(reg.length&&S.lane==='all')out.push(card('In the registry, not checking in',0,listOf(reg.map(i=>row(i,R[i].title,R[i].parked?'Parked on purpose':'No check-in on record',R[i].parked?h('span',{c:'tag park',t:'Parked'}):sg('off','agent'))))));
 const cl=arr(D.credits&&D.credits.log);
 if(cl.length&&S.lane==='all')out.push(card('Out of credits log',0,h('div',{c:'list'},cl.map(x=>h('div',{c:'row'},h('span',{c:'rm'},h('b',{t:humanName(x.agent)+(x.event==='out'?' ran out of credits':x.event==='back'?' is working again':' ran, but failed another way')}),h('small',{t:perthStamp(x.at)+(x.event==='out'?x.until?' · credits return '+perthStamp(x.until):' · return time not given':'')})))))));
-out.push(dailyVersions(),ncCard('board'),h('a',{c:'lnk',href:'#talk',t:'Agent talk'}));return out}
+out.push(dailyVersions(),boardCard(),h('a',{c:'lnk',href:'#talk',t:'Agent talk'}));return out}
 function dailyVersions(){const daily=D.daily_checks;
 return h('section',{c:'card'},h('h2',{t:'Daily version check'}),h('p',{c:'sm',t:daily?'Perth date '+daily.day:'Waiting for the first configured daily check.'}),
 daily&&daily.versions.map(v=>h('div',{c:'row'},h('b',{t:v.id}),h('span',{t:(v.reported||'No fresh report')+' / '+v.expectedVersion}),sg(v.state==='drift'?'warn':v.state==='current'?'ok':'off',CAP(v.state)))))}
@@ -704,9 +722,9 @@ function conns(){if(!D)return loading();const own=outsideWatchNote(D.outside_wat
 out.push(card(gr,minAge(it),listOf(it.map(id=>{const o=R[id];return h('button',{c:'row cn'+(isStale(o)?' stale':''),type:'button','data-d':id},h('span',{c:'rm'},h('b',{t:o.title}),h('small',{t:'via '+o.facts[0][1]+' · '+o.lane}),h('small',{c:'imp',t:'If this is down: '+o.impact})),h('span',{c:'rt'},G(id)),h('span',{c:'rt r2'},h('small',{c:'mono',t:heartbeatFault(o)?'No recent heartbeat':agoS(o.age)})),ico('chev'))}))))});
 if(out.length===1)out.push(h('p',{c:'empty',t:'No connection check-ins reported yet.'}));
 out.push(...estateInventory(['connections','servers','browser-routes']));
-const daily=D.daily_checks;
-out.push(h('section',{c:'card'},h('h2',{t:'Daily read-only connection tests'}),h('p',{c:'sm',t:daily?'Perth date '+daily.day+' · '+daily.expiryThresholds+' expiry reminders due · '+daily.taskErrors+' task writes unconfirmed':'Waiting for the first configured daily check.'}),
-daily&&daily.connections.map(v=>h('div',{c:'row'},h('b',{t:v.id}),sg(v.state==='failed'?'bad':v.state==='ok'?'ok':'off',CAP(v.state))))));
+const daily=D.daily_checks,dc=arr(daily&&daily.connections),dcOk=dc.filter(v=>v.state==='ok').length,dcFail=dc.filter(v=>v.state==='failed').length,dcUnc=dc.filter(v=>v.state!=='ok'&&v.state!=='failed').length;
+out.push(h('section',{c:'card'},h('h2',{t:'Daily read-only connection tests'}),h('p',{c:'sm',t:daily?'Perth date '+daily.day+' · '+dcOk+' ok, '+dcFail+' failed, '+dcUnc+' unconfigured · '+daily.expiryThresholds+' expiry reminders due · '+daily.taskErrors+' task writes unconfirmed':'Waiting for the first configured daily check.'}),
+dc.length?listOf(dc.map(v=>h('div',{c:'row'},h('span',{c:'rm'},h('b',{t:humanName(v.id)}),h('small',{t:v.id})),h('span',{c:'rt'},stDot(v.state==='failed'?'bad':v.state==='ok'?'ok':'off',CAP(v.state)))))):null));
 if(!D.registry?.connections?.length)out.push(ncCard('signins'));return out}
 function rules(){
   if(!D)return loading();
@@ -750,13 +768,15 @@ return[pinCols([['s',card('ESTOP',E.age,h('button',{c:'row','data-d':'estop',typ
 ['m',nightlyBackupCard()],['m',backupsCard()],['m',expiryCard()],
 ['s',card('Privacy rules',0,listOf(priv.map(p=>row(p,R[p].title,R[p].facts[0][1],G(p)))))]])]}
 const openRegistryGroups=new Set();
+const CONN_ALIAS={zotero:'zotero-mcp',paperclip:'paperclip-hub','hermes-cloud':'hermes-agent'};
 function estateInventory(kinds=Object.keys(D.registry||{})){
   if(!D.registry)return [];
   const groups=kinds.map(kind=>{
     const items=D.registry[kind]||[];
     const rows=items.map(item=>{
       const name=item.name===item.id?humanName(item.id):item.name;
-      const live=[R['agent-'+item.id],R['cn-monitor-'+item.id],R['cn-checkin-'+item.id]]
+      const alias=Object.hasOwn(CONN_ALIAS,item.id)?CONN_ALIAS[item.id]:null;
+      const live=[R['agent-'+item.id],R['cn-monitor-'+item.id],R['cn-checkin-'+item.id],alias&&R['cn-monitor-'+alias],alias&&R['cn-checkin-'+alias]]
         .filter(Boolean).sort((a,b)=>sevRank(es(a))-sevRank(es(b)))[0];
       let detail='',fallback=sg('info','done');
       if(kind==='agents')fallback=item.status==='paused'?sg('need','you'):sg('off','agent','No check-in on record');
@@ -901,7 +921,7 @@ return out}
 function review(){if(!X)return loading();const v=X.review;if(!v)return[h('div',{c:'card'},h('p',{c:'empty',t:'Review unavailable.'}))];
 const nc=X.not_connected||{};
 return[card('This week · '+(v.headline==='ok'?'all clear':'needs attention'),ageOf(v.as_of,serverTime),listOf(v.lines.map(l=>h('div',{c:'row'},h('span',{c:'rm'},h('b',{t:l.area}),h('small',{t:l.text})),h('span',{c:'rt'},sg(l.status)))))),
-nc3('Pending prompts',(nc.pending_prompts||{}).will_show||'Prompts waiting on you.')]}
+D&&D.prompts?promptsCard():nc3('Pending prompts',(nc.pending_prompts||{}).will_show||'Prompts waiting on you.')]}
 let talkFeed=null,talkPending=false,talkError=false;
 async function refreshTalk(){
   if(talkPending)return;

@@ -45,6 +45,9 @@ export function switchboardPanel(watch: { heartbeat: unknown; backupOverdue: boo
 }
 
 export const BACKUP_MAX_AGE_H = 36;
+export const WEEKLY_BACKUP_MAX_AGE_H = 192;
+/** Weekly backup kinds get an 8-day window (7 days + 24 h grace); everything else uses 36 h. */
+export const backupMaxAgeHours = (kind: string): number => (/(^|-)weekly(-|$)/.test(kind) ? WEEKLY_BACKUP_MAX_AGE_H : BACKUP_MAX_AGE_H);
 const SEV_RANK: Record<NeedSev, number> = { bad: 0, need: 1, warn: 2 };
 const MAX_ITEMS = 24;
 const MAX_RULES = 6;
@@ -79,6 +82,8 @@ export interface NeedsInput {
   issues: readonly CachedIssue[];
   rules?: RulesReport | null;
   backupAgeHours: number | null;
+  /** Optional override for the backup staleness threshold (defaults to BACKUP_MAX_AGE_H = 36 h). */
+  backupMaxAgeHours?: number;
   /** null = unknown (treated as a problem, fail closed). */
   estopStopped: boolean | null;
   /** false when there is no Paperclip cache: the waiting list is unknown, not empty. Default true. */
@@ -212,8 +217,9 @@ export function collectNeedsYou(input: NeedsInput): NeedsYouFull {
     for (const p of input.prompts.items) items.push({ id: `prompt-${slug(p.id)}`, kind: "prompt", sev: "need", title: `${p.agent} is waiting for your approval`, detail: `${p.kind}${p.age_hours === null ? "" : `, ${p.age_hours} h old`}.`, since: p.since, action: needAction({ id: "", kind: "prompt", sev: "need", title: "", detail: "", since: null }, undefined, clean(p.kind, 40)) });
   }
   items.push(...rulesNeeds(input.rules));
-  if (input.backupAgeHours === null || input.backupAgeHours > BACKUP_MAX_AGE_H) {
-    items.push({ id: "backups", kind: "backup", sev: input.backupAgeHours === null ? "bad" : "warn", title: input.backupAgeHours === null ? "No backup on record" : "Newest backup is old", detail: input.backupAgeHours === null ? "No backup record found." : `Newest backup is ${input.backupAgeHours} h old (limit ${BACKUP_MAX_AGE_H} h).`, since: null });
+  const backupMaxAgeH = input.backupMaxAgeHours ?? BACKUP_MAX_AGE_H;
+  if (input.backupAgeHours === null || input.backupAgeHours > backupMaxAgeH) {
+    items.push({ id: "backups", kind: "backup", sev: input.backupAgeHours === null ? "bad" : "warn", title: input.backupAgeHours === null ? "No backup on record" : "Newest backup is old", detail: input.backupAgeHours === null ? "No backup record found." : `Newest backup is ${input.backupAgeHours} h old (limit ${backupMaxAgeH} h).`, since: null });
   }
   for (const it of items) if (!it.action) it.action = needAction(it);
   // "Unknown" rows rank with the items they stand in for, so a row limit cannot drop them first.
@@ -222,7 +228,7 @@ export function collectNeedsYou(input: NeedsInput): NeedsYouFull {
   return { items, waiting: { known, count: waiting.length, ids } };
 }
 
-export interface BackupKindView { kind: string; label: string; newest_at: string; age_hours: number; stale: boolean; size_bytes: number }
+export interface BackupKindView { kind: string; label: string; newest_at: string; age_hours: number; max_age_hours: number; stale: boolean; size_bytes: number }
 
 /** "paperclip-db-2026-12-19T03-00" -> "paperclip-db". Labels without a recognisable date keep their text. */
 export function backupKindOf(label: string): string {
@@ -230,7 +236,7 @@ export function backupKindOf(label: string): string {
   return clean(k || "backup", 40);
 }
 
-/** Pure: newest snapshot per kind with age. Grey (stale) after 36 h. */
+/** Pure: newest snapshot per kind with age. Grey (stale) after 36 h, or 192 h for weekly kinds. */
 export function backupKinds(snapshots: readonly BackupSnapshotMeta[], nowMs: number): BackupKindView[] {
   const best = new Map<string, BackupSnapshotMeta>();
   for (const s of snapshots) {
@@ -243,7 +249,8 @@ export function backupKinds(snapshots: readonly BackupSnapshotMeta[], nowMs: num
   return [...best.entries()]
     .map(([kind, s]) => {
       const age = Math.max(0, Math.round(((nowMs - Date.parse(s.created_at)) / 3600000) * 10) / 10);
-      return { kind, label: clean(s.label, 60), newest_at: s.created_at, age_hours: age, stale: age > BACKUP_MAX_AGE_H, size_bytes: Number(s.size_bytes) || 0 };
+      const maxAge = backupMaxAgeHours(kind);
+      return { kind, label: clean(s.label, 60), newest_at: s.created_at, age_hours: age, max_age_hours: maxAge, stale: age > maxAge, size_bytes: Number(s.size_bytes) || 0 };
     })
     .sort((a, b) => a.kind.localeCompare(b.kind))
     .slice(0, 12);

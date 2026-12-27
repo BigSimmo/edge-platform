@@ -59,7 +59,7 @@ import { buildDocsRegisterView, isDocsRegisterCheckin } from "./docsRegister";
 import { readBackupsOpen, readRealDrill } from "./backupGate";
 import { readRegistryStatus } from "./registryStatus";
 import { decisionBatch, pcHealth, systemMap, withReasons } from "./hubInsights";
-import { backupKinds, buildOpenWork, collectNeedsYou, NEEDS_YOU_MAX_AGE_MS, needsSnapshot, truncateNeedsYou, expiryRadar, mergeRegistryExpiry, pendingPrompts, rulesNeeds, switchboardPanel } from "./hubPanels";
+import { BACKUP_MAX_AGE_H, backupKinds, buildOpenWork, collectNeedsYou, NEEDS_YOU_MAX_AGE_MS, needsSnapshot, truncateNeedsYou, expiryRadar, mergeRegistryExpiry, pendingPrompts, rulesNeeds, switchboardPanel, WEEKLY_BACKUP_MAX_AGE_H } from "./hubPanels";
 import { readSwitchboardWatch } from "./switchboardMonitor";
 import { parseMetrics, storeMetrics, validateMetrics, type PcMetrics } from "./pcMetrics";
 import { isRulesFingerprint, listRulesFingerprints, readCanaryReceipt, RULES_SOURCE_ID, storeRulesFingerprint, validateRulesFingerprint } from "./rulesCheckin";
@@ -456,13 +456,32 @@ export async function buildHubSummary(env: Env, nowMs = Date.now()) {
 
   const newest = backups.value?.[0] ?? null;
   const backupAgeH = newest ? (nowMs - Date.parse(newest.created_at)) / 3600000 : null;
-  const backupTile: Tile & { newest_at: string | null; age_hours: number | null; kinds: ReturnType<typeof backupKinds> } = {
-    ok: backupAgeH !== null && backupAgeH <= 36,
+  const backupKindRows = backupKinds(backups.value ?? [], nowMs);
+  const backupMaxAgeH =
+    newest && backupKindRows.length > 0 && backupKindRows.every((k) => k.max_age_hours === WEEKLY_BACKUP_MAX_AGE_H)
+      ? WEEKLY_BACKUP_MAX_AGE_H
+      : BACKUP_MAX_AGE_H;
+  const backupTile: Tile & { newest_at: string | null; age_hours: number | null; max_age_hours: number; kinds: ReturnType<typeof backupKinds> } = {
+    ok: backupAgeH !== null && backupAgeH <= backupMaxAgeH,
     as_of: nowIso,
-    kinds: backupKinds(backups.value ?? [], nowMs),
+    kinds: backupKindRows,
     newest_at: newest?.created_at ?? null,
     age_hours: backupAgeH === null ? null : Math.round(backupAgeH * 10) / 10,
+    max_age_hours: backupMaxAgeH,
     ...(backups.error ? { error: backups.error } : {}),
+  };
+
+  const libraryDailyRow = allCheckins.find((c) => c.agent === "library-daily-test") ?? null;
+  const libraryMonitor = monitorItems.find((m) => m.target === "clinical-rag") ?? null;
+  const libraryTools = monitorItems.find((m) => m.target === "clinical-rag-tools") ?? null;
+  const library = {
+    binding_configured: Boolean(env.PUBLIC_RAG_SEARCH),
+    written_answers_off: env.RAG_WRITTEN_ANSWERS === "off",
+    monitor_status: libraryMonitor?.status ?? null,
+    tools_status: libraryTools?.status ?? null,
+    daily_test: libraryDailyRow
+      ? { status: libraryDailyRow.observed, last_seen_at: libraryDailyRow.last_seen_at, note: libraryDailyRow.note }
+      : null,
   };
 
   const byStatus: Record<string, number> = {};
@@ -491,6 +510,7 @@ export async function buildHubSummary(env: Env, nowMs = Date.now()) {
     issuesKnown: snapshot.issuesKnown,
     prompts,
     backupAgeHours: backupAgeH === null ? null : Math.round(backupAgeH * 10) / 10,
+    backupMaxAgeHours: backupMaxAgeH,
     estopStopped: estop.value ? Boolean(estop.value.stopped || estop.value.corrupt) : null,
   });
   const needs_you = truncateNeedsYou(needs_full);
@@ -499,6 +519,7 @@ export async function buildHubSummary(env: Env, nowMs = Date.now()) {
     generated_at: nowIso,
     problems,
     tiles,
+    library,
     docs_register,
     backups_open: backupsOpen,
     nightly_backup: nightlyBackup,

@@ -198,4 +198,60 @@ describe("Hub daily checks switched on (A11-24, A27-5)", () => {
     assert.equal(f.posts.filter((p) => p.title.startsWith("Update passed renewal dates")).length, 1);
     assert.equal(outOfDateTask([{ id: "renewals:made-up", expiresOn: "2027-01-01" }], "2027-01-08").length, 0);
   });
+
+  it("runs strictly read-only daily probes for zotero, edge-hub, josh-gateway, openclaw-cloud, hermes-cloud, telegram, and notion", async (t) => {
+    const stored = new Map<string, string>();
+    const seenUrls: string[] = [];
+    const secretToken = "synthetic-bot-secret-token";
+    t.mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
+      const u = String(input);
+      seenUrls.push(u);
+      assert.equal(init?.method, "GET");
+      assert.equal(init?.redirect, "manual");
+      if (u === "https://zotero.example.test/health") return Response.json({ ok: true });
+      if (u === "https://mcp.joshsimpson.me/health") return Response.json({ ok: true });
+      if (u === "https://openclaw.example.test/") return new Response("<html>OpenClaw ready</html>", { status: 200 });
+      if (u === "https://hermes.example.test/health") return Response.json({ ok: false });
+      if (u === `https://api.telegram.org/bot${secretToken}/getMe`) return Response.json({ ok: true, result: { is_bot: true } });
+      if (u === "https://api.notion.com/v1/users/me") {
+        assert.equal(new Headers(init?.headers).get("notion-version"), "2026-03-11");
+        return Response.json({ object: "user", id: "u-1" });
+      }
+      return new Response("unexpected", { status: 404 });
+    });
+    const env = {
+      HUB_REGISTRY_CHECKS: JSON.stringify({
+        agents: [],
+        connections: ["zotero", "edge-hub", "josh-gateway", "openclaw-cloud", "hermes-cloud", "telegram", "notion", "todoist"],
+        expiries: [],
+      }),
+      OAUTH_KV: {
+        get(key: string, type?: string) { const v = stored.get(key); return v && type === "json" ? JSON.parse(v) : v ?? null; },
+        put(key: string, value: string) { stored.set(key, value); },
+        delete(key: string) { stored.delete(key); },
+      },
+      HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null, getSummary: async () => ({ monitors: [] }) }) },
+      ZOTERO_MCP_URL: "https://zotero.example.test",
+      CF_ACCESS_CLIENT_ID: "cid",
+      CF_ACCESS_CLIENT_SECRET: "csec",
+      OPENCLAW_PUBLIC_URL: "https://openclaw.example.test",
+      HERMES_AGENT_HEALTH_URL: "https://hermes.example.test/health",
+      TELEGRAM_BOT_TOKEN: secretToken,
+      NOTION_SEARCH_TOKEN: "ntn_synthetic_fixture",
+    } as unknown as Env;
+    await runHubDailyChecks(env, async () => [], now);
+    const report = JSON.parse(stored.get("hub-daily:report")!);
+    assert.deepEqual(report.connections, [
+      { id: "zotero", state: "ok" },
+      { id: "edge-hub", state: "ok" },
+      { id: "josh-gateway", state: "ok" },
+      { id: "openclaw-cloud", state: "ok" },
+      { id: "hermes-cloud", state: "failed" },
+      { id: "telegram", state: "ok" },
+      { id: "notion", state: "ok" },
+      { id: "todoist", state: "unconfigured" },
+    ]);
+    assert.equal(JSON.stringify(report).includes(secretToken), false);
+    assert.equal(seenUrls.length, 6);
+  });
 });
