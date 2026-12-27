@@ -84,8 +84,11 @@ describe("PR2 security.ts and checkinKeys.ts hardening", () => {
     // Soft hyphen and CGJ inserted inside UMRN
     assert.equal(checkStoreSendPatientData("U\u00adM\u00adR\u00adN: A1234567").blocked, true);
     assert.equal(checkStoreSendPatientData("U\u034fMRN: A\u20601234567").blocked, true);
-    // Bidi override inside label
+    // Bidi override inside label and reversed full string (D1 residual)
     assert.equal(checkStoreSendPatientData("\u202eUMRN\u202c: A1234567").blocked, true);
+    assert.equal(checkStoreSendPatientData("\u202e7654321A NRMU").blocked, true);
+    assert.equal(checkStoreSendPatientData("\u20677654321A\u034f :NRMU\u2069").blocked, true);
+    assert.equal(checkStoreSendPatientData("\u202e7654321A NRMU nezitiC enaJ :tneitaP").blocked, true);
     // Fullwidth NFKC digits + label
     assert.equal(checkStoreSendPatientData("\uff35\uff2d\uff32\uff2e: \uff21\uff11\uff12\uff13\uff14\uff15\uff16\uff17").blocked, true);
     // Cyrillic lookalikes: М (U+041C), е (U+0435), С (U+0421), А (U+0410), О (U+041E)

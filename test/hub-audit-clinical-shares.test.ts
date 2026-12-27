@@ -2,14 +2,15 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { deflateRawSync } from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
-import { isWithheldChart } from "../src/withheldCharts.ts";
+import { isWithheldChart, isWithheldChunk } from "../src/withheldCharts.ts";
 import { cleanChunks, isWithheldRow, PASSAGE_NOTICE, plain, type PassageRule } from "../src/withheldPassages.ts";
+import { parseLibraryHides, parseLibraryReadings, showLibraryChunks, type LibraryHides } from "../src/libraryHides.ts";
 import { wrongReadings, wrongReadingsIn } from "../src/withheldReadings.ts";
 import { buildCloudSearchAdapters } from "../src/searchEverywhere.ts";
-import { SHARE_WARNING_PICTURES, SHARE_WARNING_SECRET, sharedDocumentWarning } from "../src/shareCheck.ts";
+import { SHARE_WARNING_FOUND, SHARE_WARNING_PICTURES, SHARE_WARNING_SECRET, sharedDocumentWarning } from "../src/shareCheck.ts";
 import { createShareLink, ShareBlockedError } from "../src/shares.ts";
 import { handleTelegramWebhook } from "../src/webhooks.ts";
-import { withLibraryHides } from "./libraryHidesFixture.ts";
+import { MADE_UP_LIST, MADE_UP_READINGS, withLibraryHides } from "./libraryHidesFixture.ts";
 import type { Env } from "../src/types.ts";
 
 function makeMemoryD1(): D1Database {
@@ -85,7 +86,46 @@ describe("PR2 clinical safety hides, passages, readings, and RAG fail-closed", (
     assert.equal(isWithheldChart(["Ordinary_Guideline_abcdef12.md"]), false);
   });
 
-  it("expands numeric page ranges in isWithheldRow and caps extreme spans", () => {
+  it("ignores chunk UUIDs and opaque chunk ids when clearing plain book titles (Codex P1 #5066277527)", () => {
+    const hides: LibraryHides = {
+      ...parseLibraryHides(JSON.stringify(MADE_UP_LIST)),
+      readings: parseLibraryReadings(JSON.stringify(MADE_UP_READINGS)),
+    };
+    const uuidChunk = {
+      id: "1234abcd-0000-4000-8000-0123456789ab",
+      text: "Synthetic withheld dose text",
+      item: { key: "opaque.md", metadata: { title: "Medicine" } },
+    };
+    assert.equal(isWithheldChunk(uuidChunk, hides.documents), true);
+    const shownUuid = showLibraryChunks(hides, [uuidChunk]);
+    assert.equal(shownUuid.chunks.length, 0);
+    assert.equal(shownUuid.hidden, 1);
+    assert.equal(shownUuid.complete, false);
+
+    // Non-UUID opaque chunk/passage IDs must also never clear a plain book title.
+    assert.equal(
+      isWithheldChunk({
+        id: "abcd1234",
+        text: "Synthetic withheld dose text",
+        item: { key: "opaque.md", id: "ef567890", metadata: { title: "Medicine", chunk_id: "cafe1234", passage_id: "beef5678" } },
+      }, hides.documents),
+      true,
+    );
+
+    // A different stored file with a real non-UUID code in its canonical key still clears.
+    const otherBookChunk = {
+      id: "1234abcd-0000-4000-8000-0123456789ab",
+      text: "Synthetic unrelated text",
+      item: { key: "abcd1234_other_book.md", metadata: { title: "Medicine" } },
+    };
+    assert.equal(isWithheldChunk(otherBookChunk, hides.documents), false);
+    const shownOther = showLibraryChunks(hides, [otherBookChunk]);
+    assert.equal(shownOther.chunks.length, 1);
+    assert.equal(shownOther.hidden, 0);
+    assert.equal(shownOther.complete, true);
+  });
+
+  it("matches numeric page ranges via safe-integer intervals without looping and fails closed on malformed bounds (Codex P2 #5066277530)", () => {
     const rule: PassageRule = {
       about: "synthetic range test",
       document: /range doc/,
@@ -93,12 +133,35 @@ describe("PR2 clinical safety hides, passages, readings, and RAG fail-closed", (
       pages: [12],
       hide: "page",
     };
+    const deepRule: PassageRule = {
+      about: "synthetic wide range test",
+      document: /range doc/,
+      wrong: [],
+      pages: [250],
+      hide: "page",
+    };
     assert.equal(isWithheldRow({ page_numbers: "11-13" }, "range_doc", [rule]), true);
     assert.equal(isWithheldRow({ page_numbers: "11\u201313" }, "range_doc", [rule]), true);
+    assert.equal(isWithheldRow({ page_numbers: [11, 12] }, "range_doc", [rule]), true);
+    assert.equal(isWithheldRow({ page: 12 }, "range_doc", [rule]), true);
     assert.equal(isWithheldRow({ page_numbers: "1-5" }, "range_doc", [rule]), false);
-    // Extreme span > 200 checks endpoints without OOM allocation.
-    assert.equal(isWithheldRow({ page_numbers: "1-500" }, "range_doc", [rule]), false);
+    assert.equal(isWithheldRow({ page_numbers: "[]" }, "range_doc", [rule]), false);
+    // Wide intervals match interior withheld pages directly without enumeration.
+    assert.equal(isWithheldRow({ page_numbers: "1-500" }, "range_doc", [rule]), true);
+    assert.equal(isWithheldRow({ page_numbers: "1-500" }, "range_doc", [deepRule]), true);
     assert.equal(isWithheldRow({ page_numbers: "12-500" }, "range_doc", [rule]), true);
+
+    // Unsafe integers and malformed/reversed bounds fail closed immediately (< 5 ms).
+    const t0 = performance.now();
+    const unsafe = isWithheldRow({ page_numbers: "9007199254740992-9007199254740992" }, "range_doc", [rule]);
+    const elapsedMs = performance.now() - t0;
+    assert.equal(unsafe, true);
+    assert.ok(elapsedMs < 5, `unsafe page range took ${elapsedMs.toFixed(2)} ms (expected < 5 ms)`);
+    assert.equal(isWithheldRow({ page_numbers: "13-11" }, "range_doc", [rule]), true);
+    assert.equal(isWithheldRow({ page_numbers: "0-5" }, "range_doc", [rule]), true);
+    assert.equal(isWithheldRow({ page_numbers: "1.5" }, "range_doc", [rule]), true);
+    assert.equal(isWithheldRow({ page_numbers: "unknown" }, "range_doc", [rule]), true);
+    assert.equal(isWithheldRow({ page_numbers: "1-2-3" }, "range_doc", [rule]), true);
   });
 
   it("preserves non-HTML inequalities like <y and x> while still stripping real HTML tags", () => {
@@ -261,6 +324,26 @@ describe("PR2 share scanning hardening (H1, Word parts, PDF hex names, binary sp
         part,
       );
     }
+
+    // XML attributes on word/people.xml and word/comments.xml (D5 residual), including entity-encoded values.
+    const peopleAttrXml = '<w15:people><w15:person w15:author="Patient: Jane Citizen &#x55;MRN A1234567"/></w15:people>';
+    assert.equal(
+      await sharedDocumentWarning({} as Env, makeZip({ "word/document.xml": cleanDoc, "word/people.xml": peopleAttrXml }), "a.docx", ""),
+      SHARE_WARNING_FOUND,
+      "word/people.xml w15:author",
+    );
+    const commentAuthorXml = `<w:comments><w:comment w:author="UMRN A1234567" w:initials="${fakeSecret}"><w:p><w:r><w:t>ok</w:t></w:r></w:p></w:comment></w:comments>`;
+    assert.equal(
+      await sharedDocumentWarning({} as Env, makeZip({ "word/document.xml": cleanDoc, "word/comments.xml": commentAuthorXml }), "a.docx", ""),
+      SHARE_WARNING_FOUND,
+      "word/comments.xml w:author",
+    );
+    const commentInitialsSecretXml = `<w:comments><w:comment w:author="Author" w:initials="${fakeSecret}"><w:p><w:r><w:t>ok</w:t></w:r></w:p></w:comment></w:comments>`;
+    assert.equal(
+      await sharedDocumentWarning({} as Env, makeZip({ "word/document.xml": cleanDoc, "word/comments.xml": commentInitialsSecretXml }), "a.docx", ""),
+      SHARE_WARNING_SECRET,
+      "word/comments.xml w:initials",
+    );
   });
 
   it("blocks plaintext secrets and PHI smuggled inside binary-header spoof files (e.g. PNG header .bin)", async () => {

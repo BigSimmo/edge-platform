@@ -690,6 +690,12 @@ export function checkStoreSendPatientData(text: string): PatientFilterResult {
     variantSet.add(folded);
     if (folded.includes("_")) variantSet.add(folded.replace(/_+/g, " "));
   }
+  const hasBidiControl = /[\u202a-\u202e\u2066-\u2069]/.test(input);
+  const reversed = hasBidiControl ? [...folded].reverse().join("") : null;
+  if (reversed !== null) {
+    variantSet.add(reversed);
+    if (reversed.includes("_")) variantSet.add(reversed.replace(/_+/g, " "));
+  }
   const variants = Array.from(variantSet);
   const reasons: string[] = [];
   const addReason = (id: string) => {
@@ -703,6 +709,11 @@ export function checkStoreSendPatientData(text: string): PatientFilterResult {
   }
   if (folded !== input && !reasons.includes("read_umrn_and_name")) {
     if (hasCanonicalCorePatientMatch(checkCorePatientData(folded))) {
+      addReason("read_umrn_and_name");
+    }
+  }
+  if (reversed !== null && !reasons.includes("read_umrn_and_name")) {
+    if (hasCanonicalCorePatientMatch(checkCorePatientData(reversed))) {
       addReason("read_umrn_and_name");
     }
   }

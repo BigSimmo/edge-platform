@@ -107,11 +107,17 @@ async function inflate(data: Uint8Array, limit: number): Promise<Uint8Array> {
 
 /** Word splits one word across several tags, so tags vanish and only real breaks become spaces. */
 function wordXmlToText(xml: string): string {
-  return xml
+  const attrs: string[] = [];
+  for (const m of xml.matchAll(/\b(?:w15:author|w:author|w:initials)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) {
+    const val = (m[1] ?? m[2] ?? "").trim();
+    if (val) attrs.push(val);
+  }
+  const body = xml
     .replace(/<\/w:p>|<w:(?:br|cr)\b[^<>]*>/g, "\n")
     .replace(/<\/(?!w:)[^<>]*>/g, " ") // document properties: one per tag
     .replace(/<\/w:tc>|<w:p?tab\b[^<>]*>/g, " ")
-    .replace(/<[^<>]*>/g, "")
+    .replace(/<[^<>]*>/g, "");
+  return (attrs.length ? `${body}\n${attrs.join("\n")}` : body)
     .replace(/&#(x[0-9a-f]+|\d+);/gi, (_, n: string) => {
       const code = /^x/i.test(n) ? parseInt(n.slice(1), 16) : Number(n);
       return code <= 0x10ffff ? String.fromCodePoint(code) : " ";

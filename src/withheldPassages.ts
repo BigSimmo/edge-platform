@@ -1273,7 +1273,10 @@ const PAGE_NUMBER = /(?:\bp\.\s?|\bPage )(\d+)(?:\s?[-\u2013]\s?(\d+))?/i;
 
 function pagesIn(text: string): readonly [number, number] | null {
   const m = PAGE_NUMBER.exec(text);
-  return m ? [Number(m[1]), Number(m[2] ?? m[1])] : null;
+  if (!m) return null;
+  const start = Number(m[1]);
+  const end = Number(m[2] ?? m[1]);
+  return Number.isSafeInteger(start) && Number.isSafeInteger(end) && start > 0 && end >= start ? [start, end] : null;
 }
 
 /** What a line says about the page of the text after it, or null when it says nothing. */
@@ -1323,28 +1326,64 @@ function hideByPage(rule: PassageRule, isWrong: (text: string) => boolean, lines
   }
 }
 
-const MAX_PAGE_RANGE_SPAN = 200;
-const PAGE_RANGE_OR_NUM_RE = /(\d+)\s*[-\u2010-\u2015\u2212]\s*(\d+)|(\d+)/g;
+const PAGE_DASH = "[-\u2010-\u2015\u2212]";
+const PAGE_RANGE_OR_NUM_RE = new RegExp(`(\\d+)\\s*${PAGE_DASH}\\s*(\\d+)|(\\d+)`, "g");
+const MALFORMED_PAGE_RE = new RegExp(
+  `\\d+\\s*${PAGE_DASH}\\s*\\d+\\s*${PAGE_DASH}|(?:^|[\\s,\\[(;])(?:${PAGE_DASH}\\s*\\d+|\\d+\\s*${PAGE_DASH}(?!\\s*\\d))|\\d+\\.\\d+`,
+);
 
-function extractPageNumbers(value: unknown): number[] {
-  if (typeof value === "number") return Number.isFinite(value) ? [value] : [];
-  if (typeof value !== "string" && !Array.isArray(value)) return [];
-  const raw = Array.isArray(value) ? value.map((item) => String(item)).join(", ") : value;
-  const out: number[] = [];
-  for (const m of raw.matchAll(PAGE_RANGE_OR_NUM_RE)) {
+interface PageSpec {
+  intervals: Array<[number, number]>;
+  invalid: boolean;
+}
+
+const isSafePage = (n: number): boolean => Number.isSafeInteger(n) && n > 0;
+
+function extractPageSpecs(value: unknown): PageSpec {
+  if (value === undefined || value === null) return { intervals: [], invalid: false };
+  if (typeof value === "number") {
+    return isSafePage(value) ? { intervals: [[value, value]], invalid: false } : { intervals: [], invalid: true };
+  }
+  if (Array.isArray(value)) {
+    const intervals: Array<[number, number]> = [];
+    let invalid = false;
+    for (const item of value) {
+      const sub = extractPageSpecs(item);
+      if (sub.invalid) invalid = true;
+      intervals.push(...sub.intervals);
+    }
+    return { intervals, invalid };
+  }
+  if (typeof value !== "string") return { intervals: [], invalid: true };
+  const trimmed = value.trim();
+  if (trimmed === "" || /^\[\s*\]$/.test(trimmed)) return { intervals: [], invalid: false };
+  if (MALFORMED_PAGE_RE.test(trimmed)) return { intervals: [], invalid: true };
+  const leftover = trimmed
+    .replace(PAGE_RANGE_OR_NUM_RE, " ")
+    .replace(/\b(?:pages?|pp?|pdf_page|and)\b\.?|&/gi, " ")
+    .replace(/[\s,;\[\]()]+/g, "");
+  if (leftover !== "") return { intervals: [], invalid: true };
+  const intervals: Array<[number, number]> = [];
+  let invalid = false;
+  for (const m of trimmed.matchAll(PAGE_RANGE_OR_NUM_RE)) {
     if (m[1] !== undefined && m[2] !== undefined) {
       const start = Number(m[1]);
       const end = Number(m[2]);
-      if (Number.isInteger(start) && Number.isInteger(end) && end >= start && end - start <= MAX_PAGE_RANGE_SPAN) {
-        for (let p = start; p <= end; p += 1) out.push(p);
+      if (isSafePage(start) && isSafePage(end) && start <= end) {
+        intervals.push([start, end]);
       } else {
-        out.push(start, end);
+        invalid = true;
       }
     } else if (m[3] !== undefined) {
-      out.push(Number(m[3]));
+      const page = Number(m[3]);
+      if (isSafePage(page)) {
+        intervals.push([page, page]);
+      } else {
+        invalid = true;
+      }
     }
   }
-  return out;
+  return { intervals, invalid: invalid || intervals.length === 0 };
 }
 
 /** Whether a search row or an opened table comes from a page that is hidden, going by its own page number or table name. */
@@ -1355,13 +1394,19 @@ export function isWithheldRow(row: Record<string, unknown>, named: string, more:
   const table = typeof row.table_id === "string" ? row.table_id.toLowerCase() : "";
   // A bare "pages" can be how many pages the document has, so it counts only as a list.
   const list = Array.isArray(row.pages) || /^\s*\[/.test(String(row.pages ?? "")) ? row.pages : undefined;
-  const pages = [row.page_numbers, row.page_number, row.page, row.pdf_page, list].flatMap(extractPageNumbers);
+  const specs = [row.page_numbers, row.page_number, row.page, row.pdf_page, list].map(extractPageSpecs);
+  const intervals = specs.flatMap((spec) => spec.intervals);
+  const invalid = specs.some((spec) => spec.invalid);
   const isReading = /^(?:figure_summary|rescue_ocr)$/.test(String(row.chunk_type ?? "")) || typeof row.figure_id === "string";
-  return rules.some(
-    (rule) =>
-      // Copies number their tables differently, so a page number wins over a table's name.
-      ((rule.tables ?? []).includes(table) && (!rule.pages || pages.length === 0)) || ((rule.hide === "page" || isReading) && pages.some((n) => (rule.pages ?? []).includes(n))),
-  );
+  return rules.some((rule) => {
+    const pageRuleApplies = (rule.hide === "page" || isReading) && (rule.pages?.length ?? 0) > 0;
+    if (pageRuleApplies && invalid) return true;
+    // Copies number their tables differently, so a page number wins over a table's name.
+    return (
+      ((rule.tables ?? []).includes(table) && (!rule.pages || intervals.length === 0)) ||
+      (pageRuleApplies && (rule.pages ?? []).some((p) => intervals.some(([a, b]) => p >= a && p <= b)))
+    );
+  });
 }
 
 function hideInText(rule: PassageRule, lines: string[], hidden: boolean[], marked: boolean): void {

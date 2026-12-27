@@ -34,9 +34,12 @@ const MIXED_BOOKS: ReadonlyArray<readonly [upload: string, file: string, title: 
   ["6a1223b7a79d", "37509fb4", "medical approaches"],
 ];
 const BOOK_TITLES: ReadonlySet<string> = new Set(MIXED_BOOKS.map(([, , title]) => title));
-/** A stored file's code, but not the one inside a book's own title. */
+/** A random id (UUID), which starts with eight hex characters like a stored file code. */
+const RANDOM_ID = /(?<![0-9a-z])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9a-z])/gi;
+/** A stored file's code, but not the one inside a book's own title or a random UUID. */
 const NAMES_A_FILE = /(?<![0-9a-z])(?!91fffc7e)[0-9a-f]{8}(?:[0-9a-f]{4})?(?![0-9a-z])/i;
-export const namesAFile = (name: unknown): boolean => typeof name === "string" && NAMES_A_FILE.test(name.replace(/_/g, " "));
+export const namesAFile = (name: unknown): boolean =>
+  typeof name === "string" && NAMES_A_FILE.test(decoded(name).replace(/_/g, " ").replace(RANDOM_ID, " "));
 /** The codes of every hidden document, for matching inside a longer name. */
 export const HIDDEN_CODES = [
   "fec425ba4140", "0e2b1bbaa72f", "1a4acec9fc53", "d2dfc4b3", "843248a0", "4be81a79", "f87d72d7201e", "59573548", "4169cf3fa2e1", "82e689bf",
@@ -49,6 +52,10 @@ const STORAGE_PREFIX = /^(?:\d{4}_?\d{2}_?\d{2}_+)?(?:(?:[a-z_]*library_+)?(?:b[
 const IDENTITY_FIELDS: ReadonlySet<string> = new Set([
   "key", "r2_key", "source_key", "id", "item_id", "doc_id", "document_id", "slug", "name", "title", "document_title",
   "file", "filename", "file_name", "source", "source_file", "source_path", "origin", "path", "file_path", "original_path", "drive_path",
+]);
+/** Canonical stored-file location fields whose non-UUID file code can distinguish a different stored document from a plain book title. */
+const FILE_PROVENANCE_FIELDS: ReadonlySet<string> = new Set([
+  "key", "r2_key", "source_key", "file", "filename", "file_name", "source_file", "source_path", "path", "file_path", "original_path", "drive_path",
 ]);
 
 function decoded(value: string): string {
@@ -93,15 +100,25 @@ function namesHidden(value: string, more?: HiddenDocuments): boolean {
   });
 }
 
+function checkWithheldChart(
+  denyIdentifiers: readonly unknown[],
+  provenanceIdentifiers: readonly unknown[],
+  metadata?: Record<string, unknown>,
+  more?: HiddenDocuments,
+): boolean {
+  const entries = metadata && typeof metadata === "object" ? Object.entries(metadata) : [];
+  const identityFields = entries.filter(([name]) => IDENTITY_FIELDS.has(name.toLowerCase())).map(([, value]) => value);
+  const provenanceFields = entries.filter(([name]) => FILE_PROVENANCE_FIELDS.has(name.toLowerCase())).map(([, value]) => value);
+  const names = [...denyIdentifiers, ...identityFields].filter((value): value is string => typeof value === "string");
+  if (names.some((value) => namesHidden(value, more))) return true;
+  // Titles as plain as "Psychiatry" count only as the whole name, and only when a canonical stored-file identifier carries another non-UUID file code.
+  const provenance = [...provenanceIdentifiers, ...provenanceFields].filter((value): value is string => typeof value === "string");
+  return names.some(isBookTitle) && !provenance.some(namesAFile);
+}
+
 /** True when any identifier, or any identifying metadata field, belongs to one of the hidden documents, or to `more`. */
 export function isWithheldChart(identifiers: readonly unknown[], metadata?: Record<string, unknown>, more?: HiddenDocuments): boolean {
-  const fields = metadata && typeof metadata === "object"
-    ? Object.entries(metadata).filter(([name]) => IDENTITY_FIELDS.has(name.toLowerCase())).map(([, value]) => value)
-    : [];
-  const names = [...identifiers, ...fields].filter((value): value is string => typeof value === "string");
-  if (names.some((value) => namesHidden(value, more))) return true;
-  // Titles as plain as "Psychiatry" count only as the whole name, and only when nothing names another stored file.
-  return names.some(isBookTitle) && !names.some(namesAFile);
+  return checkWithheldChart(identifiers, identifiers, metadata, more);
 }
 
 /** Every name a passage's own metadata gives its document, for rules that go by a document's code. */
@@ -120,5 +137,13 @@ export function isNamedChunk(chunk: Record<string, unknown>): boolean {
 export function isWithheldChunk(chunk: Record<string, unknown>, more?: HiddenDocuments): boolean {
   const item = (chunk.item && typeof chunk.item === "object" ? chunk.item : {}) as Record<string, unknown>;
   const metadata = item.metadata && typeof item.metadata === "object" ? (item.metadata as Record<string, unknown>) : undefined;
-  return !isNamedChunk(chunk) || isWithheldChart([item.key, chunk.filename, chunk.id, item.id, metadata?.chunk_id, metadata?.passage_id], metadata, more);
+  return (
+    !isNamedChunk(chunk) ||
+    checkWithheldChart(
+      [item.key, chunk.filename, chunk.id, item.id, metadata?.chunk_id, metadata?.passage_id],
+      [item.key, chunk.filename],
+      metadata,
+      more,
+    )
+  );
 }
