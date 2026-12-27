@@ -55,8 +55,14 @@ function cleanReason(v: unknown, field: string): string | undefined {
 export function validateBackupGate(body: unknown, nowMs = Date.now()): BackupGateResult {
   if (!isObj(body)) throw new Error("invalid_body");
   const rawAt = body.checkedAt;
-  if (typeof rawAt !== "string" || !/^\d{4}-\d{2}-\d{2}T/.test(rawAt)) throw new Error("invalid_checkedAt");
-  const at = Date.parse(rawAt);
+  const m = typeof rawAt === "string" ? /^(\d{4})-(\d{2})-(\d{2})T/.exec(rawAt) : null;
+  if (!m) throw new Error("invalid_checkedAt");
+  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const cal = new Date(Date.UTC(year, month - 1, day));
+  if (cal.getUTCFullYear() !== year || cal.getUTCMonth() !== month - 1 || cal.getUTCDate() !== day) {
+    throw new Error("invalid_checkedAt");
+  }
+  const at = Date.parse(rawAt as string);
   if (!Number.isFinite(at) || at > nowMs + FUTURE_SKEW_MS) throw new Error("invalid_checkedAt");
   if (!Array.isArray(body.kinds) || body.kinds.length > BACKUP_GATE_MAX_KINDS) throw new Error("invalid_kinds");
   const kinds = body.kinds.map((k): BackupGateKind => {

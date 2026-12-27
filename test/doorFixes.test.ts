@@ -156,9 +156,10 @@ describe("ops query and share links (EF-job2-06)", () => {
 
   it("still reads the other tables, with joins and subqueries", async () => {
     const { env } = setup();
-    for (const table of ["monitor_history", "webhook_audit", "watcher_snapshots", "alert_digest_queue", "alert_digest_sent", "rule_source", "approvals"]) {
+    for (const table of ["monitor_history", "webhook_audit", "watcher_snapshots", "alert_digest_queue", "alert_digest_sent", "rule_source"]) {
       assert.equal((await runReadOnlyOpsQuery(env, `SELECT COUNT(*) AS c FROM ${table}`)).count, 1, table);
     }
+    assert.throws(() => validateReadOnlySelectSql("SELECT COUNT(*) AS c FROM approvals"), /not readable/);
     const joined = await runReadOnlyOpsQuery(env, "SELECT w.id FROM watcher_snapshots w LEFT JOIN monitor_history m ON m.target = w.id WHERE w.id IN (SELECT id FROM watcher_snapshots)");
     assert.equal(joined.count, 3);
   });

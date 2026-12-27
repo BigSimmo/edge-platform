@@ -30,7 +30,7 @@ import { AgentCredits } from "./agentCredits";
 import { oldestWaitingWork } from "./health";
 import { readAgentAnswers, withAnswer } from "./agentAnswers";
 import { buildMonitorTargets } from "./monitor";
-import { readEstopState } from "./estop";
+import { readStopGate } from "./estop";
 import { listBackups } from "./backups";
 import { readPaperclipBackupObservation } from "./paperclipBackups";
 import { readPaperclipIssueCache } from "./paperclipIssueCache";
@@ -132,7 +132,9 @@ function optShort(body: Record<string, unknown>, key: string): string | null {
   const v = body[key];
   if (v === undefined || v === null || v === "") return null;
   if (typeof v !== "string" || !SHORT_RE.test(v.trim())) throw new Error(`invalid_${key}`);
-  return v.trim();
+  const trimmed = v.trim();
+  if (checkStoreSendPatientData(trimmed).blocked) throw new Error("patient_data_refused");
+  return redactSecrets(trimmed);
 }
 
 /** Validates a check-in body. Throws Error("invalid_<field>") or Error("patient_data_refused"). */
@@ -207,27 +209,31 @@ async function checkinDb(env: Env): Promise<D1Database | null> {
 export async function recordCheckin(env: Env, input: CheckinInput, nowMs = Date.now()): Promise<CheckinRow> {
   const db = await checkinDb(env);
   if (!db) throw new Error("ops_db_unavailable");
-  const existing = await db.prepare("SELECT first_seen_at FROM agent_checkins WHERE agent = ?").bind(input.agent).first<{ first_seen_at: string }>();
-  if (!existing) {
-    const count = await db.prepare("SELECT COUNT(*) AS n FROM agent_checkins WHERE instr(agent, '/') = 0").first<{ n: number }>();
-    if (Number(count?.n ?? 0) >= CHECKIN_MAX_AGENTS) throw new Error("too_many_agents");
-  }
   const now = new Date(nowMs).toISOString();
-  const first = existing?.first_seen_at ?? now;
   const metrics_json = storeMetrics(parseMetrics(input.metrics_json), nowMs);
-  await db
+  const isSlash = input.agent.includes("/") ? 1 : 0;
+  const res = await db
     .prepare(
       `INSERT INTO agent_checkins (agent, kind, host, version, rules_version, status, note, interval_min, lane, rules_json, metrics_json, first_seen_at, last_seen_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE ? = 1
+          OR EXISTS (SELECT 1 FROM agent_checkins WHERE agent = ?)
+          OR (SELECT COUNT(*) FROM agent_checkins WHERE instr(agent, '/') = 0) < ?
        ON CONFLICT(agent) DO UPDATE SET kind = excluded.kind, host = excluded.host, version = excluded.version,
          rules_version = excluded.rules_version, status = excluded.status, note = excluded.note,
          interval_min = excluded.interval_min, lane = excluded.lane, rules_json = excluded.rules_json,
          metrics_json = COALESCE(excluded.metrics_json, agent_checkins.metrics_json),
          last_seen_at = excluded.last_seen_at`,
     )
-    .bind(input.agent, input.kind, input.host, input.version, input.rules_version, input.status, input.note, input.interval_min, input.lane, input.rules_json, metrics_json, first, now)
+    .bind(
+      input.agent, input.kind, input.host, input.version, input.rules_version, input.status, input.note,
+      input.interval_min, input.lane, input.rules_json, metrics_json, now, now,
+      isSlash, input.agent, CHECKIN_MAX_AGENTS,
+    )
     .run();
-  return { ...input, metrics_json, first_seen_at: first, last_seen_at: now };
+  const stored = await db.prepare("SELECT first_seen_at FROM agent_checkins WHERE agent = ?").bind(input.agent).first<{ first_seen_at: string }>();
+  if (res.meta?.changes === 0 && !stored) throw new Error("too_many_agents");
+  return { ...input, metrics_json, first_seen_at: stored?.first_seen_at ?? now, last_seen_at: now };
 }
 
 /** A check-in is stale once twice its expected interval has passed with no new heartbeat. */
@@ -254,12 +260,13 @@ export async function listCheckins(env: Env, nowMs = Date.now(), { includeRetire
 
 /** `placeKey` is true only when the caller proved itself with its own per-place key. */
 export async function handleCheckinPost(request: Request, env: Env, placeKey = false): Promise<Response> {
-  let body: Record<string, unknown>;
+  let body: Record<string, unknown> | null;
   try {
-    body = (await parseBoundedJsonObject(request, 16384)) as Record<string, unknown>;
+    body = await parseBoundedJsonObject(request, 16384);
   } catch {
     return jsonResponse({ error: "invalid_json" }, 400);
   }
+  if (!body || typeof body !== "object") return jsonResponse({ error: "invalid_json" }, 400);
   if (body.agent === B8_PROOF_ID && body.status === "retired") {
     if (typeof body.last_seen_at !== "string" || !Number.isFinite(Date.parse(body.last_seen_at))) {
       return jsonResponse({ error: "invalid_last_seen_at" }, 400);
@@ -369,7 +376,7 @@ export async function buildHubSummary(env: Env, nowMs = Date.now()) {
     safe(() => getHubState(env).getInboxStuck(nowMs)),
     safe(() => listCheckins(env, nowMs)),
     safe(() => getHubState(env).getSummary()),
-    safe(() => readEstopState(env, nowMs)),
+    safe(() => readStopGate(env, nowMs)),
     safe(() => listBackups(env, 30)),
     safe(() => readPaperclipIssueCache(env)),
     safe(() => listChanges(env, nowMs)),
@@ -630,7 +637,7 @@ export async function buildHubV3(env: Env, nowMs = Date.now()) {
     safe(() => listCheckins(env, nowMs)),
     safe(() => readPaperclipIssueCache(env)),
     safe(() => listBackups(env, 1)),
-    safe(() => readEstopState(env, nowMs)),
+    safe(() => readStopGate(env, nowMs)),
   ]);
   const rows = checkins.value ?? [];
   const issues = cache.value?.issues ?? [];
@@ -725,7 +732,9 @@ export async function hubV3Cycle(env: Env, opts: { hourly: boolean; onHourlyFail
 
 async function postJson(request: Request, max: number): Promise<Record<string, unknown> | Response> {
   try {
-    return (await parseBoundedJsonObject(request, max)) as Record<string, unknown>;
+    const body = await parseBoundedJsonObject(request, max);
+    if (!body || typeof body !== "object") return jsonResponse({ error: "invalid_json" }, 400);
+    return body;
   } catch {
     return jsonResponse({ error: "invalid_json" }, 400);
   }

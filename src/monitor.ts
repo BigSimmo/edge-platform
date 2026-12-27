@@ -2,7 +2,7 @@ import type { Env, InboxItem, PcMailCommand, ProbeResult, ProbeStatus, ProbeTarg
 import { matchesClinicalPolicy, redactSecrets, resolveSecret, validatePcMailCommand } from "./security";
 import { getHubState } from "./state";
 import { ensureOpsSchema, logMonitorHistory } from "./opsDb";
-import { HELD_BY_STOP_ERROR, heldByStop, readEstopState, readStopGate } from "./estop";
+import { HELD_BY_STOP_ERROR, heldByStop, readStopGate } from "./estop";
 import { bridgeInboxAlerts, tellStuckAlerts, type BridgeRunResult } from "./alertBridge";
 import { collectHealth, evaluateHealthAlerts, type HealthAlertRun } from "./health";
 import { isHealthOnly } from "./alertEvents";
@@ -809,7 +809,7 @@ export async function runMonitorCycle(
   // Under ESTOP (or an unreadable ESTOP state) the engine does not act, so the old transition alerts stay on:
   // ESTOP stops actions, never observation or paging.
   const engine = options.repairThenAlert === true &&
-    (await readEstopState(env).then((e) => !e.stopped && !e.corrupt).catch(() => false));
+    (await readStopGate(env).then((e) => !e.stopped && !e.corrupt).catch(() => false));
 
   const tooSoon = new Set<string>();
   for (const r of results) {

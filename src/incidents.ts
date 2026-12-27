@@ -4,6 +4,7 @@ import { cleanText, isAlertsToPaperclipEnabled, isHealthOnly, type AlertEventInp
 import { listCheckins } from "./hub";
 import { incidentKeyImpact } from "./impacts";
 import { getHubState } from "./state";
+import { ensureOpsSchema } from "./opsDb";
 import { readStopGate } from "./estop";
 import { RULES_SOURCE_ID } from "./rulesCheckin";
 import { isRetiredMonitorTarget } from "./monitorStatus";
@@ -173,19 +174,28 @@ async function saveIncident(env: Env, key: string, st: IncidentState | null): Pr
   );
 }
 
+const INCIDENT_LEASE_MS = 60_000;
+const LIST_OPEN_CHUNK = 20;
+
 export async function listOpenIncidents(env: Env): Promise<{
   open: Array<{ key: string; since: string; state: "repairing" | "alerted"; repair_result: string | null }>;
 }> {
   if (!env.OAUTH_KV || typeof env.OAUTH_KV.list !== "function") return { open: [] };
-  const listed = await env.OAUTH_KV.list({ prefix: INCIDENT_KV_PREFIX, limit: 100 });
   const open: Array<{ key: string; since: string; state: "repairing" | "alerted"; repair_result: string | null }> = [];
-  for (const k of listed.keys) {
-    if (open.length >= MAX_OPEN_LISTED) break;
-    const inc = await loadIncident(env, k.name.slice(INCIDENT_KV_PREFIX.length));
-    if (inc && inc.phase !== "closed") {
-      open.push({ key: inc.key, since: new Date(inc.opened_at).toISOString(), state: inc.phase, repair_result: inc.repair_result });
+  let cursor: string | undefined;
+  do {
+    const listed = await env.OAUTH_KV.list({ prefix: INCIDENT_KV_PREFIX, limit: 100, ...(cursor ? { cursor } : {}) });
+    for (let i = 0; i < listed.keys.length && open.length < MAX_OPEN_LISTED; i += LIST_OPEN_CHUNK) {
+      const chunk = listed.keys.slice(i, i + LIST_OPEN_CHUNK);
+      const records = await Promise.all(chunk.map((k) => loadIncident(env, k.name.slice(INCIDENT_KV_PREFIX.length))));
+      for (const inc of records) {
+        if (inc && inc.phase !== "closed" && open.length < MAX_OPEN_LISTED) {
+          open.push({ key: inc.key, since: new Date(inc.opened_at).toISOString(), state: inc.phase, repair_result: inc.repair_result });
+        }
+      }
     }
-  }
+    cursor = listed.list_complete || open.length >= MAX_OPEN_LISTED ? undefined : listed.cursor;
+  } while (cursor);
   open.sort((a, b) => a.since.localeCompare(b.since));
   return { open };
 }
@@ -244,105 +254,138 @@ export async function runIncidentCycle(
     out.skipped = "estop";
     return out;
   }
+  const lockDb = env.OPS_DB ? await ensureOpsSchema(env).catch(() => null) : null;
   let at = options.nowMs ?? Date.now();
   for (const o of observations) {
     if (!KEY_RE.test(o.key)) continue;
+    let leaseToken: string | null = null;
+    if (lockDb) {
+      const token = crypto.randomUUID();
+      const leaseNow = options.nowMs ?? Date.now();
+      try {
+        const lock = await lockDb
+          .prepare(
+            `INSERT INTO incident_locks (key, token, expires_at) VALUES (?, ?, ?)
+             ON CONFLICT(key) DO UPDATE SET token = excluded.token, expires_at = excluded.expires_at
+             WHERE incident_locks.expires_at <= ?`,
+          )
+          .bind(o.key, token, leaseNow + INCIDENT_LEASE_MS, leaseNow)
+          .run();
+        if (Number(lock.meta?.changes ?? 0) !== 1) continue; // another cycle currently owns this key
+        leaseToken = token;
+      } catch {
+        out.errors++;
+        continue;
+      }
+    }
     try {
       let cur = await loadIncident(env, o.key);
-      // Write only on change: a healthy key with no incident, or an unchanged closed record, costs no KV write.
+      // Coalesce KV writes per key per cycle: buffer updates and flush only before an external
+      // side effect (alert/recovered/flapResolved) and once at the end of the key's pass.
       let last: string = JSON.stringify(cur);
-      const persist = async (s: IncidentState | null) => {
-        const j = JSON.stringify(s);
-        if (j === last) return;
-        await saveIncident(env, o.key, s);
-        last = j;
+      let dirty = false;
+      const stage = (s: IncidentState | null) => {
+        cur = s;
+        dirty = JSON.stringify(s) !== last;
       };
-      // A previous cycle crashed after writing the alerted marker but before the alert went out: retry it. The alert
-      // event id is stable, so this can never create a second task.
-      if (cur?.phase === "alerted" && cur.alert_pending && (cur.alert_kind === "alert" || cur.alert_kind === "flapping")) {
-        try {
-          await deps.alert(cur, cur.alert_kind);
-          cur = { ...cur, alert_pending: false };
-          await persist(cur);
-        } catch {
-          out.errors++;
-        }
-      }
-      if (cur?.phase === "closed" && cur.resolve_pending) {
-        try {
-          await deps.recovered(cur);
-          out.recovered++;
-          cur = { ...cur, resolve_pending: false };
-        } catch {
-          out.errors++;
-        }
-      }
-      if (cur?.flap_resolve_pending_at) {
-        try {
-          await deps.flapResolved?.(cur);
-          out.recovered++;
-          cur = { ...cur, flap_resolve_pending_at: null };
-        } catch {
-          out.errors++;
-        }
-      }
-      let obs = { key: o.key, ok: o.ok, at };
-      for (let pass = 0; pass < 2; pass++) {
-        const { next, actions } = stepIncident(cur, obs);
-        await persist(next); // marker first, then the side effects
-        cur = next;
-        let reprobe: boolean | undefined;
-        if (actions.includes("repair") && cur) {
-          out.repairs++;
-          let res: { result: string; ok?: boolean };
+      const flush = async () => {
+        if (!dirty) return;
+        const j = JSON.stringify(cur);
+        await saveIncident(env, o.key, cur);
+        last = j;
+        dirty = false;
+      };
+      try {
+        // A previous cycle crashed after writing the alerted marker but before the alert went out: retry it. The alert
+        // event id is stable, so this can never create a second task.
+        if (cur?.phase === "alerted" && cur.alert_pending && (cur.alert_kind === "alert" || cur.alert_kind === "flapping")) {
           try {
-            res = await deps.repair(o.key);
-          } catch (err) {
-            res = { result: `repair error: ${err instanceof Error ? err.message : String(err)}` };
-          }
-          cur = { ...cur, repair_result: cleanText(res.result, 200) };
-          await persist(cur);
-          reprobe = res.ok;
-        }
-        const kind = actions.includes("alert") ? "alert" : actions.includes("flapping") ? "flapping" : null;
-        if (kind && cur) {
-          try {
-            await deps.alert(cur, kind);
-            out.alerts++;
-            cur = { ...cur, alert_pending: false };
-            await persist(cur);
+            await deps.alert(cur, cur.alert_kind);
+            stage({ ...cur, alert_pending: false });
           } catch {
-            out.errors++; // stays alert_pending; retried next cycle, idempotent
+            out.errors++;
           }
         }
-        if (actions.includes("recovered") && cur) {
+        if (cur?.phase === "closed" && cur.resolve_pending) {
           try {
             await deps.recovered(cur);
             out.recovered++;
-            cur = { ...cur, resolve_pending: false };
-            await persist(cur);
+            stage({ ...cur, resolve_pending: false });
           } catch {
-            out.errors++; // stays resolve_pending; retried next cycle, idempotent
+            out.errors++;
           }
         }
-        if (actions.includes("flap_resolved") && cur) {
+        if (cur?.flap_resolve_pending_at) {
           try {
             await deps.flapResolved?.(cur);
             out.recovered++;
-            const keep =
-              cur.phase !== "closed" || cur.alert_times.length > 0 || cur.flap_alerted_at !== null || Boolean(cur.resolve_pending);
-            cur = keep ? { ...cur, flap_resolve_pending_at: null } : null;
-            await persist(cur);
+            stage({ ...cur, flap_resolve_pending_at: null });
           } catch {
-            out.errors++; // stays flap_resolve_pending_at; retried next cycle, idempotent
+            out.errors++;
           }
         }
-        if (reprobe === undefined) break;
-        at += 1;
-        obs = { key: o.key, ok: reprobe, at };
+        let obs = { key: o.key, ok: o.ok, at };
+        for (let pass = 0; pass < 2; pass++) {
+          const { next, actions } = stepIncident(cur, obs);
+          stage(next);
+          let reprobe: boolean | undefined;
+          if (actions.includes("repair") && cur) {
+            out.repairs++;
+            let res: { result: string; ok?: boolean };
+            try {
+              res = await deps.repair(o.key);
+            } catch (err) {
+              res = { result: `repair error: ${err instanceof Error ? err.message : String(err)}` };
+            }
+            stage({ ...cur, repair_result: cleanText(res.result, 200) });
+            reprobe = res.ok;
+          }
+          const kind = actions.includes("alert") ? "alert" : actions.includes("flapping") ? "flapping" : null;
+          if (kind && cur) {
+            await flush(); // crash-safe: persist alerted marker before sending alert
+            try {
+              await deps.alert(cur, kind);
+              out.alerts++;
+              stage({ ...cur, alert_pending: false });
+            } catch {
+              out.errors++; // stays alert_pending; retried next cycle, idempotent
+            }
+          }
+          if (actions.includes("recovered") && cur) {
+            await flush(); // persist resolve_pending before notifying recovery
+            try {
+              await deps.recovered(cur);
+              out.recovered++;
+              stage({ ...cur, resolve_pending: false });
+            } catch {
+              out.errors++; // stays resolve_pending; retried next cycle, idempotent
+            }
+          }
+          if (actions.includes("flap_resolved") && cur) {
+            await flush(); // persist flap_resolve_pending_at before notifying resolution
+            try {
+              await deps.flapResolved?.(cur);
+              out.recovered++;
+              const keep =
+                cur.phase !== "closed" || cur.alert_times.length > 0 || cur.flap_alerted_at !== null || Boolean(cur.resolve_pending);
+              stage(keep ? { ...cur, flap_resolve_pending_at: null } : null);
+            } catch {
+              out.errors++; // stays flap_resolve_pending_at; retried next cycle, idempotent
+            }
+          }
+          if (reprobe === undefined) break;
+          at += 1;
+          obs = { key: o.key, ok: reprobe, at };
+        }
+      } finally {
+        await flush();
       }
     } catch {
       out.errors++;
+    } finally {
+      if (lockDb && leaseToken) {
+        await lockDb.prepare("DELETE FROM incident_locks WHERE key = ? AND token = ?").bind(o.key, leaseToken).run().catch(() => undefined);
+      }
     }
   }
   try {

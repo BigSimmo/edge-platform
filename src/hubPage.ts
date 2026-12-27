@@ -254,10 +254,11 @@ button.pc:hover{border-color:var(--ink)}
 .po .rm{flex:1}.po .k{font-size:12px;color:var(--mu)}
 .empty{padding:14px;text-align:center;color:var(--mu)}
 @media(min-width:960px){.vh h1{display:none}}
+details>summary{cursor:pointer;min-height:44px;padding:10px 0;line-height:24px}
 @media(max-width:959px){
 .app{display:block}.side{display:none}
 .top{padding:6px 12px}.tr h1{display:none}.tr{gap:6px}
-.meta{padding:12px 12px 0}#view{padding:12px 12px 96px;gap:14px}
+.meta{padding:12px 12px 0}#view{padding:12px 12px calc(96px + env(safe-area-inset-bottom));gap:14px}
 .tabs{display:grid;grid-template-columns:repeat(5,1fr);position:fixed;left:0;right:0;bottom:0;z-index:30;background:color-mix(in srgb,var(--s1) 94%,transparent);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-top:1px solid var(--ln);padding:4px 4px calc(4px + env(safe-area-inset-bottom))}
 .tabs a{min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:52px;border-radius:10px;color:var(--mu);font-size:12px;font-weight:500;text-decoration:none;position:relative}
 .tabs a[aria-current=page]{color:var(--ink)}
@@ -445,10 +446,10 @@ const agoS=a=>a>=9999?'no data':ago(A(a));
 const slug=s=>String(s).toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
 const h=(t,a,...k)=>{const e=document.createElement(t);for(const n in a||{}){const v=a[n];if(v==null||v===false)continue;if(n==='c')e.className=v;else if(n==='t')e.textContent=v;else if(n==='style')e.style.cssText=v;else e.setAttribute(n,v===true?'':v)}for(const c of k.flat(9))if(c!=null&&c!==false)e.append(c.nodeType?c:document.createTextNode(String(c)));return e};
 function stopAll(){const w=h('div',{c:'stopall',role:'group','aria-label':'Emergency stop'}),msg=h('span',{c:'sm',role:'status','aria-live':'polite'});
-function idle(){w.replaceChildren(h('button',{type:'button',t:'Stop everything'}),msg);w.firstChild.addEventListener('click',ask)}
-function ask(){msg.textContent='This stops ALL agents until you send /go in Telegram. Sure?';const y=h('button',{type:'button',t:'Yes, stop everything'}),n=h('button',{type:'button',c:'alt',t:'Cancel'});w.replaceChildren(y,n,msg);n.addEventListener('click',()=>{msg.textContent='';idle()});y.addEventListener('click',async()=>{y.disabled=n.disabled=true;msg.textContent='Stopping...';try{const r=await fetch('/dashboard-api/estop/stop',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify({reason:'Stop everything button on the hub'})});const d=await r.json().catch(()=>null);if(r.ok&&d&&d.ok){w.replaceChildren(msg);msg.textContent='STOPPED. All agents are stopped. Send /go in Telegram to resume.'}else{msg.textContent='Stop failed ('+(d&&(d.detail||d.error)||r.status)+'). Use the ESTOP backup switch.';idle()}}catch(e){msg.textContent='Stop failed: network error. Use the ESTOP backup switch.';idle()}})}
-idle();return w}
-const P={cal:'<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',check:'<path d="m9 11 3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',bot:'<path d="M12 8V4H8"/><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/>',plug:'<path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',more:'<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',list:'<path d="m3 17 2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8"/>',key:'<path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/><circle cx="7.5" cy="15.5" r="5.5"/>',shield:'<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',share:'<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.59 13.51 6.83 3.98M15.41 6.51l-6.82 3.98"/>',mail:'<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>',refresh:'<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/>',x:'<path d="M18 6 6 18M6 6l12 12"/>',ext:'<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',chev:'<path d="m9 18 6-6-6-6"/>',back:'<path d="m15 18-6-6 6-6"/>',lock:'<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',power:'<path d="M12 2v10M18.4 6.6a9 9 0 1 1-12.77.04"/>',sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',moon:'<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',search:'<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',db:'<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5M3 12a9 3 0 0 0 18 0"/>',folder:'<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',cloud:'<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',file:'<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',ok:'<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',life:'<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4"/><path d="m4.93 4.93 4.24 4.24M14.83 14.83l4.24 4.24M14.83 9.17l4.24-4.24M4.93 19.07l4.24-4.24"/>',route:'<circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/>',clock:'<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',archive:'<rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4"/>',msg:'<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>'};
+function idle(focus){const b=h('button',{type:'button',t:'Stop everything'});b.addEventListener('click',ask);w.replaceChildren(b,msg);if(focus)b.focus()}
+function ask(){msg.textContent='This stops ALL agents until you send /go in Telegram. Sure?';const y=h('button',{type:'button',t:'Yes, stop everything'}),n=h('button',{type:'button',c:'alt',t:'Cancel'});w.replaceChildren(y,n,msg);n.focus();n.addEventListener('click',()=>{msg.textContent='';idle(true)});y.addEventListener('click',async()=>{y.disabled=n.disabled=true;msg.textContent='Stopping...';try{const r=await fetch('/dashboard-api/estop/stop',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify({reason:'Stop everything button on the hub'})});const d=await r.json().catch(()=>null);if(r.ok&&d&&d.ok){msg.setAttribute('tabindex','-1');w.replaceChildren(msg);msg.textContent='STOPPED. All agents are stopped. Send /go in Telegram to resume.';msg.focus()}else{msg.textContent='Stop failed ('+(d&&(d.detail||d.error)||r.status)+'). Use the ESTOP backup switch.';idle(true)}}catch(e){msg.textContent='Stop failed: network error. Use the ESTOP backup switch.';idle(true)}})}
+idle(false);return w}
+const P={alert:'<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/>',cal:'<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',check:'<path d="m9 11 3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',bot:'<path d="M12 8V4H8"/><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/>',plug:'<path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',more:'<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',list:'<path d="m3 17 2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8"/>',key:'<path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/><circle cx="7.5" cy="15.5" r="5.5"/>',shield:'<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',share:'<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.59 13.51 6.83 3.98M15.41 6.51l-6.82 3.98"/>',mail:'<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>',refresh:'<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/>',x:'<path d="M18 6 6 18M6 6l12 12"/>',ext:'<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',chev:'<path d="m9 18 6-6-6-6"/>',back:'<path d="m15 18-6-6 6-6"/>',lock:'<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',power:'<path d="M12 2v10M18.4 6.6a9 9 0 1 1-12.77.04"/>',sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',moon:'<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',search:'<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',db:'<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 9 0 0 0 18 0V5M3 12a9 9 0 0 0 18 0"/>',folder:'<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',cloud:'<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',file:'<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',ok:'<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',life:'<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4"/><path d="m4.93 4.93 4.24 4.24M14.83 14.83l4.24 4.24M14.83 9.17l4.24-4.24M4.93 19.07l4.24-4.24"/>',route:'<circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/>',clock:'<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',archive:'<rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4"/>',msg:'<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>'};
 const ico=(n,c)=>{const s=h('span',{c:'ic'+(c?' '+c:'')});s.innerHTML='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+P[n]+'</svg>';return s};
 const sg=(st,key=HEALTH_WORD[st],reason)=>h('span',{c:'sg '+st,title:reason},h('i',{'aria-hidden':'true'}),statusWord(key),reason&&h('span',{c:'sr',t:' — '+reason}));
 const dot=st=>h('span',{c:'sg '+st,'aria-hidden':'true'},h('i',{}));
@@ -478,7 +479,8 @@ const NC=[
 ['signins','Sign-in methods','Connections',L.cf,'System','How each connection signs in, and its token health.'],
 ['drive','Google Drive','Files',L.drive,'System','Folder links for Personal, Work, Projects, System, Library and Archive.'],
 ['notion','Notion','Docs',L.notion,'Projects','Workspace pages and recent changes.'],
-['prompts','Pending prompts','Prompts',L.pc,'System','Prompts agents are waiting on you for, by agent, oldest first (served live in /hub-api/summary when readable).']];
+['prompts','Pending prompts','Prompts',L.pc,'System','Prompts agents are waiting on you for, by agent, oldest first (served live in /hub-api/summary when readable).'],
+['agent_cost','Tokens and cost per agent','Costs',L.pc,'System','Weekly token usage and dollar cost per agent, against the warning budget.']];
 const arr=v=>Array.isArray(v)?v:[];
 let ALERTS=[];
 function build(d0,received=performance.now()){
@@ -533,6 +535,7 @@ facts:[['Goal',p.goal],['Builds',(p.builds||[]).join(', ')||'none'],['Status',p.
 nx:gs==='passed'?'Gate passed. No action needed.':'Passes when the check-in phase-'+p.n+' (kind source) reports ok.'})});
 const nk={estop:'Safety',fault:'Agent fault',stale:'Gone quiet',waiting_you:'Waiting on you',prompt:'Pending prompt',rules:'Rules check',backup:'Backups'};
 arr(d.needs_you&&d.needs_you.items).forEach(i=>{if(R[i.id])return;add(i.id,{title:i.title,kind:nk[i.kind]||'Needs you',lane:'System',status:i.sev==='bad'?'bad':i.sev==='need'?'need':'warn',task:i.kind==='waiting_you'?'you':undefined,age:0,gray:false,link:i.kind==='waiting_you'||i.kind==='prompt'?L.pc:L.edge,facts:[['Detail',i.detail],['Since',i.since?perthStamp(i.since):'unknown']],nx:i.kind==='waiting_you'||i.kind==='prompt'?'Open Paperclip and reply or approve.':'See the item it points to.'})});
+arr(d.decisions&&d.decisions.items).forEach(i=>{if(!i||!i.id||R[i.id])return;add(i.id,{title:i.title,kind:nk[i.kind]||'Decision',lane:'System',status:i.sev==='bad'?'bad':i.sev==='need'?'need':'warn',task:i.kind==='waiting_you'?'you':undefined,age:0,gray:false,link:i.kind==='waiting_you'||i.kind==='prompt'?L.pc:L.edge,facts:[['Detail',i.detail||'Open in Paperclip for details'],['Since',i.since?perthStamp(i.since):'unknown']],nx:i.action||(i.kind==='waiting_you'||i.kind==='prompt'?'Open Paperclip and reply or approve.':'See the item it points to.')})});
 arr(t.backups.kinds).forEach(b=>add('bk-'+slug(b.kind),{title:'Backup · '+b.kind,kind:'Backup',lane:'System',status:b.stale?'warn':'ok',gray:!!b.stale,age:ageOf(b.newest_at,ref),link:L.edge,facts:[['Newest',perthStamp(b.newest_at)],['Age',b.age_hours+' h'],['Policy','Newer than '+(b.max_age_hours||36)+' h'+(b.max_age_hours>36?' (weekly)':'')],['Size',b.size_bytes?Math.round(b.size_bytes/1024)+' KB':'not reported']],nx:b.stale?'Run this backup and check its job.':'No action needed.'}));
 const xp=d.expiry&&typeof d.expiry==='object'?d.expiry:{connected:false,items:[]};
 arr(xp.items).forEach(x=>add('xp-'+slug(x.id),{title:x.name,kind:'Expiry · '+x.group,lane:'System',status:x.days_left<0?'bad':x.days_left<=14?'warn':'ok',age:0,link:L.edge,facts:[['Expires',dmY(x.expires_on)],['Days left',x.days_left<0?Math.abs(x.days_left)+' days ago':x.days_left],['Group',x.group]],nx:x.days_left<=14?'Renew or rotate it before it expires.':'No action needed.'}));
@@ -760,7 +763,7 @@ if(!s||!s.connected)return ncWhy('subs','Subscriptions and spend',s&&s.reason);
 const lv=s.level==='unknown'?'off':s.level,word={ok:'Under 80% of cap',warn:'80% of cap or more',bad:'At or over the cap',off:'Forecast or cap unknown'}[lv];
 return card('Subscriptions and spend',moneyAge(m,s),[h('p',{c:'sm',t:s.summary,style:'margin-bottom:8px'}),h('div',{c:'list'},h('div',{c:'row'},h('span',{c:'rm'},h('b',{t:'Forecast vs cap'}),h('small',{t:(s.forecast_aud==null?'Forecast unknown':'AUD '+s.forecast_aud.toFixed(2))+' of '+(s.cap_aud==null?'cap unknown':'AUD '+s.cap_aud.toFixed(2))+(s.pct==null?'':' · '+s.pct+'%')})),h('span',{c:'rt'},h('span',{c:'sg '+lv},h('i',{'aria-hidden':'true'}),word)))),h('p',{c:'sm',t:s.note,style:'margin-top:8px'}),h('p',{c:'sm',t:'Meter document dated '+s.date+'',style:'margin-top:4px'}),moneyNote(s)])};
 const agentCostCard=()=>{const m=D.money,a=m&&m.agents;if(moneyRejected(a))return card('Tokens and cost per agent · 7 days',a.connected?moneyAge(m,a):null,sg('bad','paperclipKeyRejected'),'paperclip-rejected');
-if(!a||!a.connected)return ncWhy('subs','Tokens and cost per agent',a&&a.reason);
+if(!a||!a.connected)return ncWhy('agent_cost','Tokens and cost per agent',a&&a.reason);
 return card('Tokens and cost per agent · 7 days',moneyAge(m,a),[listOf(arr(a.rows).map(r=>h('div',{c:'row'},h('span',{c:'rm'},h('b',{t:r.agent}),h('small',{t:fmtTok(r.tokens)+' tokens · '+(r.cost_usd>0?'US$'+r.cost_usd.toFixed(2):'no dollar cost')})),h('span',{c:'rt'},h('span',{c:'sg '+(r.over?'warn':'ok')},h('i',{'aria-hidden':'true'}),r.over?'Over weekly warning':'Within warning')))),'No agent usage reported in the last 7 days.'),h('p',{c:'sm',t:'Warning budget: '+fmtTok(a.budget.tokens)+' tokens or US$'+a.budget.usd+' a week (warning only, nothing stops). '+a.note,style:'margin-top:8px'}),moneyNote(a)])};
 function money(){if(!D)return loading();return[pinCols([['s',spendCard()],['m',agentCostCard()],['m',expiryCard()]])]}
 function backups(){if(!D)return loading();const E=R.estop,priv=['priv-phi','priv-secrets','priv-live','priv-wa'];
@@ -819,7 +822,7 @@ const stDot=(st,w)=>h('span',{c:'sg '+st},h('i',{'aria-hidden':'true'}),w);
 function decide(){if(!D)return loading();const b=D.decisions&&typeof D.decisions==='object'?D.decisions:null;
 if(!b)return[h('div',{c:'card'},h('p',{c:'empty',t:'Decisions unavailable: this summary has no decision list.'}))];
 const it=arr(b.items),w=D.needs_you&&D.needs_you.waiting,blind=!(w&&w.known&&D.prompts&&D.prompts.known),unk='Unknown: this list may be incomplete. Check Paperclip directly.';
-return[card('Decide in one sitting · '+it.length,0,[h('p',{c:'sm',t:'Open questions for you, oldest first. Answer them in Paperclip, then refresh.'}),blind&&it.length?h('p',{c:'sm',t:unk}):null,listOf(it.map((i,n)=>h('button',{c:'row',type:'button','data-d':i.id},h('span',{c:'rm'},h('b',{t:(n+1)+'. '+i.title}),h('small',{t:i.since?'waiting since '+perthStamp(i.since):'waiting since unknown'}),whyLine(i),i.action?h('small',{c:'need-act',t:'Do this: '+i.action}):null),h('span',{c:'rt'},sg('need','you')),ico('chev'))),blind?unk:'No open questions for you.')])]}
+return[card('Decide in one sitting · '+it.length,0,[h('p',{c:'sm',t:'Open questions for you, oldest first. Answer them in Paperclip, then refresh.'}),blind&&it.length?h('p',{c:'sm',t:unk}):null,listOf(it.map((i,n)=>{const canOpen=!!(i&&i.id&&R[i.id]);const kids=[h('span',{c:'rm'},h('b',{t:(n+1)+'. '+i.title}),h('small',{t:i.since?'waiting since '+perthStamp(i.since):'waiting since unknown'}),whyLine(i),i.action?h('small',{c:'need-act',t:'Do this: '+i.action}):null),h('span',{c:'rt'},sg('need','you')),canOpen?ico('chev'):null];return canOpen?h('button',{c:'row',type:'button','data-d':i.id},...kids):h('div',{c:'row nr'},...kids)}),blind?unk:'No open questions for you.')])]}
 function pcTile(){if(!D)return loading();const p=D.pc_health&&typeof D.pc_health==='object'?D.pc_health:null;
 if(!p||!p.known)return[h('div',{c:'card'},h('p',{c:'empty',t:'PC not reported: no check-in names a PC host yet.'}))];
 const st=p.observed==='fail'||p.level==='bad'?'bad':p.observed==='ok'&&p.level!=='warn'?'ok':'warn',nr=arr(p.not_reported);
@@ -872,7 +875,7 @@ async function refreshLedger(){
     if(!r.ok)throw new Error('HTTP '+r.status);
     ledgerFeed=await r.json();ledgerError=false;
   }catch{ledgerError=true}
-  finally{ledgerPending=false;if(S.view==='ledger'&&ov.hidden)render()}
+  finally{ledgerPending=false;if(S.view==='ledger'){if(ov.hidden)render();else refreshUnderOverlay=true}}
 }
 function ledger(){
   if(ledgerError&&!ledgerFeed)return[h('div',{c:'card'},h('p',{c:'empty',t:'The ledger could not be loaded. Pull to refresh to try again.'}))];
@@ -933,7 +936,7 @@ async function refreshTalk(){
       talkFeed=null;talkError=failure&&failure.error==='${PAPERCLIP_AUTH_ERROR}'?'paperclipKeyRejected':true;
     }else{talkFeed=await r.json();talkError=false}
   }catch{talkFeed=null;talkError=true}
-  finally{talkPending=false;if(S.view==='talk'&&ov.hidden)render()}
+  finally{talkPending=false;if(S.view==='talk'){if(ov.hidden)render();else refreshUnderOverlay=true}}
 }
 function talk(){
   if(talkError==='paperclipKeyRejected')return[card('Recent comments',null,sg('bad','paperclipKeyRejected'),'paperclip-rejected')];
@@ -944,15 +947,16 @@ function talk(){
   return[card('Recent comments',0,[
     h('p',{c:'sm',t:summary}),
     comments.length?h('ul',{c:'list'},comments.map(c=>h('li',{},
-      h('a',{href:'https://paperclip.joshsimpson.me/JOSA/issues/'+c.issue,t:c.issue}),
-      h('time',{datetime:c.createdAt,c:'sm',t:' · '+new Date(c.createdAt).toLocaleString()}),
+      h('a',{href:'https://paperclip.joshsimpson.me/JOSA/issues/'+c.issue,target:'_blank',rel:'noopener noreferrer',style:'display:inline-flex;align-items:center;min-height:44px',t:c.issue}),
+      h('time',{datetime:c.createdAt,c:'sm',t:' · '+perthStamp(c.createdAt)}),
       h('p',{t:c.text})))):h('p',{c:'empty',t:'No recent comments to show.'})
   ])];
 }
 const VIEWS={today,plan,tasks,agents,connections:conns,rules,rulescheck,docs,threads,review,money,backups,structure,mail,talk,decide,pctile:pcTile,hostmap,caps,ledger,deps,more};
 const TT=v=>(V.find(x=>x[0]===v)||['','More'])[1];
 /* ===== chrome ===== */
-function chrome(){const n=D?summaryProblemCount(needsList().length,D.switchboard_watchdog):0,hl=D?health():{c:{bad:0,warn:0,stale:0},p:0},cur=S.view,dk=document.documentElement.dataset.theme==='dark';
+function backupWarn(){const scheduled=D?.nightly_backup&&nightlyBackupState(D.nightly_backup,heartbeatNow());return scheduled==='missed'?'Paperclip missed its nightly backup.':scheduled==='suspect'?'Paperclip backup needs checking.':scheduled==='unknown'?'Paperclip backup status is unknown.':''}
+function chrome(){const n=D?summaryProblemCount(needsList().length,D.switchboard_watchdog)+Number(!!backupWarn()):0,hl=D?health():{c:{bad:0,warn:0,stale:0},p:0},cur=S.view,dk=document.documentElement.dataset.theme==='dark';
 $('#side').replaceChildren(h('div',{c:'brand'},h('span',{c:'mark',t:'H'}),'Hub'),h('nav',{'aria-label':'Sections'},V.map(v=>h('a',{c:'nv',href:'#'+v[0],'aria-current':cur===v[0]?'page':null},ico(v[2]),v[1],v[0]==='today'&&n?h('span',{c:'bdg',t:n}):null))),h('div',{c:'foot'},D&&R.estop?G('estop'):null,h('div',{t:'Signed in as '+(document.body.dataset.who||'unknown'),style:'margin-top:6px'})));
 $('#topbar').replaceChildren(h('h1',{t:TT(cur)}),h('span',{c:'sp'}),
 h('a',{c:'pill need',href:'#today','aria-label':n+' items need you'},h('i'),h('span',{c:'n',t:n}),h('span',{t:'need you'})),
@@ -963,8 +967,7 @@ h('button',{c:'ib',type:'button','data-theme-t':'1','aria-label':'Switch to '+(d
 $('#tabs').replaceChildren(...[['today','Today','cal'],['tasks','Tasks','check'],['agents','Agents','bot'],['connections','Connections','plug'],['more','More','more']].map(t=>h('a',{href:'#'+t[0],'aria-current':(cur===t[0]||(t[0]==='more'&&!['today','tasks','agents','connections'].includes(cur)))?'page':null},ico(t[2]),t[1])))}
 const laneBar=()=>h('div',{c:'chips',role:'group','aria-label':'Lane'},['all','Personal','Work','Projects','System'].map(l=>h('button',{c:'chip',type:'button','data-lane':l,'aria-pressed':String(S.lane===l),t:l==='all'?'All lanes':l})));
 function sumInfo(){
-const scheduled=D?.nightly_backup&&nightlyBackupState(D.nightly_backup,heartbeatNow());
-const backupWarning=scheduled==='missed'?'Paperclip missed its nightly backup.':scheduled==='suspect'?'Paperclip backup needs checking.':scheduled==='unknown'?'Paperclip backup status is unknown.':'';
+const backupWarning=backupWarn();
 const n=D?summaryProblemCount(needsList().length,D.switchboard_watchdog)+Number(!!backupWarning):0,tot=D?agentIds().length+connIds().length:0,lm=Math.floor((Date.now()-Tref)/6e4);
 const status=summarySentence({loaded:!!D,error:ERR,problems:n,total:tot,lastMin:lm});
 return{text:[backupWarning,status].filter(Boolean).join(' '),cls:!D?'':n?'bad':ERR||!tot?'warn':'ok'}}
@@ -986,9 +989,9 @@ if(n)n.textContent=shown?shown+(shown===1?' match':' matches'):'No matches';
 if(!shown)v.append(h('p',{c:'nomatch',id:'nm',t:'Nothing on this page matches “'+q+'”.'}))}
 function nav(v){if(!Object.hasOwn(VIEWS,v))v='today';S.view=v;if(v==='talk')refreshTalk();if(v==='ledger')refreshLedger();if(v==='today')refreshCatalogue();if(location.hash!=='#'+v)history.replaceState(null,'','#'+v);render();scrollTo(0,0)}
 /* ===== overlay ===== */
-let stack=[],last=null,refreshUnderOverlay=false;const ov=$('#ov'),dlg=ov.querySelector('.dlg');
+let stack=[],last=null,refreshUnderOverlay=false,searchCtrl=null;const ov=$('#ov'),dlg=ov.querySelector('.dlg');
 function show(nodes,cls){if(ov.hidden){last=document.activeElement;ov.hidden=false;$('#app').inert=true;$('#tabs').inert=true;document.body.classList.add('ovo');history.pushState({ov:1},'',location.href)}dlg.className='dlg'+(cls?' '+cls:'');dlg.replaceChildren(...nodes)}
-function closeOv(pop){if(ov.hidden)return;ov.hidden=true;stack=[];$('#app').inert=false;$('#tabs').inert=false;document.body.classList.remove('ovo');if(!pop&&history.state&&history.state.ov)history.back();const sel=last&&last.isConnected?last:null;if(sel)sel.focus({preventScroll:true});else $('#view').focus({preventScroll:true});if(refreshUnderOverlay){refreshUnderOverlay=false;render()}}
+function closeOv(pop){if(ov.hidden)return;searchCtrl?.abort();searchCtrl=null;ov.hidden=true;stack=[];$('#app').inert=false;$('#tabs').inert=false;document.body.classList.remove('ovo');if(!pop&&history.state&&history.state.ov)history.back();const sel=last&&last.isConnected?last:null;if(sel)sel.focus({preventScroll:true});else $('#view').focus({preventScroll:true});if(refreshUnderOverlay){refreshUnderOverlay=false;render()}}
 const chip=id=>R[id]?h('button',{c:'pc',type:'button','data-d':id,t:R[id].title}):h('span',{c:'pc',t:id});
 const heartbeatDetail=o=>heartbeatFault(o)?'Fault: no recent heartbeat':'Received within the expected window';
 const nextAction=o=>o.heartbeat&&es(o)==='ok'?'No action needed.':o.nx||'No action needed.';
@@ -1019,9 +1022,9 @@ function openEmerg(){const hd=h('div',{c:'dh'},h('div',{c:'tt'},h('div',{c:'ey',
 const body=h('div',{c:'db emg',tabindex:'0','aria-label':'Emergency steps'},h('ol',{},EMERGENCY.steps.map(s=>h('li',{},h('span',{},h('b',{t:s[0]}),h('span',{c:'sm',t:s[1]}))))),h('p',{c:'sm',t:EMERGENCY.foot}));
 const ft=h('div',{c:'df'},h('small',{t:'Read-only'}),h('a',{c:'btn',href:'/health',target:'_blank',rel:'noopener noreferrer'},'Open hub status',ico('ext')));
 dlg.removeAttribute('aria-label');dlg.setAttribute('aria-labelledby','dt');show([h('div',{c:'grab','aria-hidden':'true'}),hd,body,ft]);dlg.focus({preventScroll:true})}
-function openPal(){const inp=h('input',{type:'text',placeholder:'Find a Hub item or search connected sources','aria-label':'Search everything',role:'combobox','aria-expanded':'true','aria-controls':'pl',autocomplete:'off',autocapitalize:'off',spellcheck:'false'}),pl=h('div',{c:'pl',id:'pl',role:'listbox'}),results=h('div',{c:'pl','aria-live':'polite'}),search=h('button',{c:'btn',type:'button',t:'Search sources'});let sel=0,res=[],active;
+function openPal(){const inp=h('input',{type:'text',placeholder:'Find a Hub item or search connected sources','aria-label':'Search everything',role:'combobox','aria-expanded':'true','aria-controls':'pl',autocomplete:'off',autocapitalize:'off',spellcheck:'false'}),pl=h('div',{c:'pl',id:'pl',role:'listbox'}),results=h('div',{c:'pl','aria-live':'polite'}),search=h('button',{c:'btn',type:'button',t:'Search sources'});let sel=0,res=[];
 const names={clinical_rag:'Library',drive:'Drive',notion:'Notion',mail_personal:'Mail'};
-const find=async()=>{const query=inp.value.trim();if(!query)return;active?.abort();const ctrl=new AbortController();active=ctrl;results.replaceChildren(h('p',{c:'empty',t:'Searching…'}));
+const find=async()=>{const query=inp.value.trim();if(!query)return;searchCtrl?.abort();const ctrl=new AbortController();searchCtrl=ctrl;results.replaceChildren(h('p',{c:'empty',t:'Searching…'}));
 try{const response=await fetch('/hub-api/search',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify({query}),signal:ctrl.signal});
 if(!response.ok)throw new Error('search');const data=await response.json();if(ctrl.signal.aborted||!results.isConnected)return;
 if(data.estop){results.replaceChildren(h('p',{c:'empty',t:'Search paused by ESTOP.'}));return}
@@ -1035,7 +1038,7 @@ const idx=[...V.map(v=>({v:v[0],t:v[1],k:'Go to section',l:'',x:sub1[v[0]]})),..
 const draw=()=>{const q=inp.value.toLowerCase().split(/\s+/).filter(Boolean);res=idx.filter(e=>q.every(w=>(e.t+' '+e.k+' '+e.l+' '+(e.x||'')).toLowerCase().includes(w))).slice(0,q.length?40:12);sel=Math.min(sel,Math.max(res.length-1,0));
 pl.replaceChildren(...(res.length?res.map((e,i)=>h('button',{c:'po',type:'button',role:'option',id:'po'+i,'aria-selected':String(i===sel),'data-i':i},h('span',{c:'rm'},h('b',{t:e.t}),h('span',{c:'k',t:e.k+(e.l?' · '+e.l:'')})),e.id?h('span',{'data-hit-status':e.id},G(e.id)):ico('chev'))):[h('p',{c:'empty',t:'No matches'})]));inp.setAttribute('aria-activedescendant',res.length?'po'+sel:'');const s=pl.children[sel];s&&s.scrollIntoView&&s.scrollIntoView({block:'nearest'})};
 const go=i=>{const e=res[i];if(!e)return;if(e.v){closeOv(true);nav(e.v)}else{stack=[];openD(e.id)}};
-inp.addEventListener('input',()=>{active?.abort();results.replaceChildren();sel=0;draw()});
+inp.addEventListener('input',()=>{searchCtrl?.abort();searchCtrl=null;results.replaceChildren();sel=0;draw()});
 inp.addEventListener('keydown',e=>{if(e.key==='ArrowDown'){sel=Math.min(sel+1,res.length-1);draw();e.preventDefault()}else if(e.key==='ArrowUp'){sel=Math.max(sel-1,0);draw();e.preventDefault()}else if(e.key==='Enter'){if(e.shiftKey||!res.length)find();else go(sel);e.preventDefault()}});
 pl.addEventListener('click',e=>{const b=e.target.closest('[data-i]');b&&go(+b.dataset.i)});
 dlg.removeAttribute('aria-labelledby');dlg.setAttribute('aria-label','Search everything');show([h('div',{c:'pi'},ico('search'),inp,h('button',{c:'ib',type:'button','data-close':'1','aria-label':'Close search'},ico('x'))),search,results,pl],'pal');draw();inp.focus()}
@@ -1044,9 +1047,9 @@ document.addEventListener('click',e=>{const t=e.target,c=t.closest('[data-d],[da
 if(!c){if(t.classList&&t.classList.contains('bd'))closeOv();return}
 const D=c.dataset;if(D.close!=null)return closeOv();if(D.back!=null){stack.pop();return openD(stack.pop())}
 if(D.d)return openD(D.d);if(D.go){closeOv(true);return nav(D.go)}if(D.lane){S.lane=D.lane;return render()}if(D.tf){S.tf=D.tf;return render()}if(D.pal!=null)return openPal();if(D.emerg!=null)return openEmerg();
-if(D.themeT!=null)return setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark');if(D.rf!=null)return refresh()});
+if(D.themeT!=null)return setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark');if(D.rf!=null)return refresh(true)});
 document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();ov.hidden?openPal():closeOv();return}
-if(ov.hidden)return;if(e.key==='Escape'){e.preventDefault();closeOv()}else if(e.key==='Tab'){const f=[...dlg.querySelectorAll('a[href],button,input')].filter(x=>x.offsetParent!==null);if(!f.length)return;const a=f[0],z=f[f.length-1],cur=document.activeElement;if(e.shiftKey&&(cur===a||cur===dlg)){z.focus();e.preventDefault()}else if(!e.shiftKey&&cur===z){a.focus();e.preventDefault()}}});
+if(ov.hidden)return;if(e.key==='Escape'){e.preventDefault();closeOv()}else if(e.key==='Tab'){const f=[...dlg.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex="0"]')].filter(x=>x.offsetParent!==null);if(!f.length)return;const a=f[0],z=f[f.length-1],cur=document.activeElement;if(e.shiftKey&&(cur===a||cur===dlg)){z.focus();e.preventDefault()}else if(!e.shiftKey&&cur===z){a.focus();e.preventDefault()}}});
 addEventListener('hashchange',()=>{const v=location.hash.slice(1);if(v!==S.view)nav(v)});
 const metas=()=>[...document.querySelectorAll('meta[name=theme-color]')];
 function applyTheme(t){document.documentElement.dataset.theme=t;applyThemeMeta(t,metas())}
@@ -1060,11 +1063,11 @@ addEventListener('popstate',()=>{if(!ov.hidden)closeOv(true)});
 const V3V=['rulescheck','docs','threads','review'];
 async function getJ(u,ms){const ac=new AbortController(),t=setTimeout(()=>ac.abort(),ms);try{const r=await fetch(u,{credentials:'same-origin',cache:'no-store',headers:{accept:'application/json'},signal:ac.signal});if(!r.ok)throw new Error('HTTP '+r.status);return await r.json()}finally{clearTimeout(t)}}
 let catalogueFeed=null,catalogueFetched=0;
-async function refreshCatalogue(){
-  if(Date.now()-catalogueFetched<6e4)return;
+async function refreshCatalogue(force){
+  if(!force&&Date.now()-catalogueFetched<6e4)return;
   catalogueFetched=Date.now();
   catalogueFeed=await getJ('/hub-api/catalogue',10000).catch(()=>({status:'amber',reason:'unavailable',data:null}));
-  if(S.view==='today'&&ov.hidden)render();
+  if(S.view==='today'){if(ov.hidden)render();else refreshUnderOverlay=true}
 }
 function catalogueCard(){
   const f=catalogueFeed,d=f&&f.data;
@@ -1076,7 +1079,7 @@ function catalogueCard(){
   return h('section',{c:'card'},h('div',{c:'hd'},h('h2',{t:'Catalogue'})),info,
     facts.length?h('dl',{c:'kv'},facts.flatMap(([key,value])=>[h('dt',{t:key}),h('dd',{t:value==null?'Unknown':String(value)})])):null);
 }
-async function refresh(){if(S.view==='talk')refreshTalk();if(S.view==='ledger')refreshLedger();if(S.view==='today')refreshCatalogue();if(BUSY)return;BUSY=true;Ttry=Date.now();metaBar();let n3=null;
+async function refresh(manual){if(S.view==='talk')refreshTalk();if(S.view==='ledger')refreshLedger();if(S.view==='today')refreshCatalogue(manual);if(BUSY)return;BUSY=true;Ttry=Date.now();metaBar();let n3=null;
 try{const want3=!X||V3V.includes(S.view)||Date.now()-T3>3e5,p3=want3?getJ('/hub-api/v3',15000).catch(()=>null):Promise.resolve(null),d=await getJ('/hub-api/summary',15000),received=performance.now();n3=await p3;
 if(!d||typeof d!=='object'||!d.tiles)throw new Error('bad response');
 Tref=Date.now();D=build(d,received);ERR=null;if(n3){X=n3;T3=Date.now()}if(X)build3(X)}
@@ -1089,7 +1092,7 @@ let ns=Q.refresh_s-Math.floor((Date.now()-Ttry)/1e3);if(ns<=0&&!BUSY){refresh();
 let py=null,pd=0;const pt=h('div',{c:'ptr',role:'status'});document.body.append(pt);
 addEventListener('touchstart',e=>{py=scrollY<=0&&ov.hidden&&e.touches.length===1?e.touches[0].clientY:null;pd=0},{passive:true});
 addEventListener('touchmove',e=>{if(py==null)return;pd=e.touches[0].clientY-py;if(pd>70){pt.textContent='Release to refresh';pt.classList.add('on')}else pt.classList.remove('on')},{passive:true});
-addEventListener('touchend',()=>{if(py!=null&&pd>70&&!BUSY)refresh();py=null;pd=0;pt.classList.remove('on')},{passive:true});
+addEventListener('touchend',()=>{if(py!=null&&pd>70&&!BUSY)refresh(true);py=null;pd=0;pt.classList.remove('on')},{passive:true});
 const topEl=$('#top'),setTopH=()=>document.documentElement.style.setProperty('--toph',topEl.offsetHeight+'px');
 setTopH();addEventListener('resize',setTopH);if(window.ResizeObserver)new ResizeObserver(setTopH).observe(topEl);
 S.view=Object.hasOwn(VIEWS,location.hash.slice(1))?location.hash.slice(1):'today';metaBar();render();refresh();
