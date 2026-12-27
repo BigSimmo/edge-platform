@@ -385,7 +385,7 @@ export async function executeReadonlyPcCommand(
     options.fetcher ?? fetch,
     READONLY_PC_CMD_TIMEOUT_MS,
   );
-  const common = { route, cmd, timeoutMs: READONLY_PC_CMD_TIMEOUT_MS, status: result.status };
+  const common = { route, cmd, timeoutMs: READONLY_PC_CMD_TIMEOUT_MS, status: result.status } as const;
   if (!result.ok) return { ...common, ok: false, error: result.failure };
   const receipt = protectReadonlyPcReceipt(result.rawText, {
     checkRaw: checkStoreSendPatientData,
