@@ -466,6 +466,11 @@ export async function fetchEdgeHubGet<T = Record<string, unknown>>(
             chunks.push(value);
           }
         }
+      } catch (err) {
+        if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+          void reader.cancel().catch(() => {});
+        }
+        throw err;
       } finally {
         reader.releaseLock();
       }

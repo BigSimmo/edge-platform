@@ -1,7 +1,7 @@
 // B11 gate (JOSA-1020): the Needs-you tile lists exactly the Paperclip tasks assigned to josh, with generic titles.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { buildNeedsYou, NEEDS_YOU_MAX_AGE_MS, needsSnapshot, pendingPrompts } from "../src/hubPanels.ts";
+import { buildNeedsYou, collectNeedsYou, NEEDS_YOU_MAX_AGE_MS, needsSnapshot, pendingPrompts } from "../src/hubPanels.ts";
 import { compactIssue } from "../src/paperclipIssueCache.ts";
 
 const base = { checkins: [], backupAgeHours: 1, estopStopped: false } as const;
@@ -22,13 +22,28 @@ describe("Needs-you parity with Paperclip", () => {
     const n = buildNeedsYou({ ...base, issues });
     assert.deepEqual(n.waiting.ids, ["JOSA-1", "JOSA-2", "JOSA-3", "JOSA-4", "JOSA-8"]);
     assert.equal(n.waiting.count, 5);
-    assert.equal(n.items.filter((i) => i.kind === "waiting_you").length, 5);
+    // The backlog one is parked: still counted as his, but not asked of him now.
+    assert.deepEqual(n.items.filter((i) => i.kind === "waiting_you").map((i) => i.id), ["task-josa-1", "task-josa-2", "task-josa-3", "task-josa-4"]);
+  });
+  it("lists parked tasks and automatic health tickets apart, with titles only there", () => {
+    const n = collectNeedsYou({ ...base, issues: [iss(1, "todo", true, "Pick a date"), iss(2, "backlog", true, "Someday"), iss(3, "todo", true, "[health] agent silent"), iss(4, "todo", true, "")] });
+    assert.deepEqual(n.items.map((i) => i.id), ["task-josa-1", "task-josa-4"]);
+    assert.deepEqual(n.owner_tasks.items.map((t) => [t.id, t.title, t.parked]), [["JOSA-1", "Pick a date", false], ["JOSA-2", "Someday", true], ["JOSA-3", "[health] agent silent", true], ["JOSA-4", null, false]]);
+    assert.ok(!JSON.stringify(n.items).includes("Pick a date"));
+    assert.equal(collectNeedsYou({ ...base, issues: [], issuesKnown: false }).owner_tasks.known, false);
   });
   it("uses generic titles only: never the task's own title", () => {
     const n = buildNeedsYou({ ...base, issues: [iss(9, "todo", true, "Patient Jane Doe review")] });
     const json = JSON.stringify(n);
     assert.ok(!json.includes("Jane") && !json.includes("Patient"));
     assert.equal(n.items[0].title, "Paperclip task JOSA-9 is waiting on you");
+  });
+  it("lists an agent that leaves work waiting once, and never a quiet or parked one", () => {
+    const w = (name: string, answer: "failing" | "unproven", state: "waiting" | "error" | "parked") => ({ name, answer, state, last_run_at: null });
+    const n = buildNeedsYou({ ...base, issues: [], agentWork: [w("OpenClaw Cloud", "failing", "waiting"), w("codex", "failing", "error"), w("grokbot", "unproven", "parked")] });
+    assert.deepEqual(n.items.map((i) => [i.id, i.kind, i.sev]), [["agent-openclaw-cloud", "fault", "bad"], ["agent-codex", "fault", "bad"]]);
+    const both = buildNeedsYou({ ...base, issues: [], checkins: [{ agent: "codex", kind: "agent", observed: "fail", note: null, last_seen_at: null }] as any, agentWork: [w("codex", "failing", "error")] });
+    assert.equal(both.items.length, 1);
   });
   it("keeps the exact count and full id list when the visible list is capped", () => {
     const issues = Array.from({ length: 30 }, (_, k) => iss(100 + k, "todo", true));

@@ -273,3 +273,18 @@ test("backup accepts a receipt between any two board agents", async t => {
   assert.equal(result.status, 200);
   assert.equal((await send("/backup", exported([{ ...other, from: "stranger" }]))).status >= 400, true);
 });
+
+test("backup accepts and stores a receipt addressed to and answered by paperclip", async t => {
+  t.mock.method(Date, "now", () => asOfMs + 10);
+  const { send, objects, marks } = fixture();
+  const paperclipRow = { ...row, from: "codex", to: "paperclip", by: "paperclip" };
+  const body = exported([paperclipRow]);
+  const key = keyOf(body);
+  const result = await send("/backup", body);
+  assert.equal(result.status, 200);
+  assert.deepEqual(await result.json(), { ok: true, count: 1, asOfMs });
+  assert.equal(objects.get(key), body);
+  assert.equal(marks.get(verified), key);
+  assert.equal((await send("/backup", exported([{ ...paperclipRow, from: "paperclip" }]))).status, 400);
+  assert.equal((await send("/backup", exported([{ ...paperclipRow, by: "stranger" }]))).status, 400);
+});

@@ -52,6 +52,8 @@ const escHtml = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").re
 
 /** Plain offline page (static text only: no data, no email). Shown when the network is down. */
 const OFFLINE_CSS = ":root{color-scheme:light dark}body{margin:0;font:16px/1.5 system-ui,-apple-system,sans-serif;background:Canvas;color:CanvasText;padding:max(20px,env(safe-area-inset-top)) max(20px,env(safe-area-inset-right)) max(20px,env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left))}main{max-width:560px;margin:0 auto}.c{border:1px solid GrayText;border-radius:14px;padding:18px;margin:16px 0}h1{font-size:22px;margin:8px 0}li{margin:10px 0}a.b{display:inline-flex;align-items:center;min-height:48px;padding:0 20px;border-radius:12px;background:CanvasText;color:Canvas;font-weight:600;text-decoration:none}a.b:focus-visible{outline:3px solid Highlight;outline-offset:2px}";
+export const OFFLINE_STYLE_SHA256 = "A+7kDQivUhbj8TzUOVEqY/PtyLj9MJ9Kgfdcp0P6kMw=";
+export const OFFLINE_CSP = `default-src 'none'; style-src 'sha256-${OFFLINE_STYLE_SHA256}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 export const HUB_OFFLINE_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="light dark"><meta name="theme-color" content="#0e1217"><title>Hub is offline</title><style>${OFFLINE_CSS}</style></head><body><main><p><a class="b" href="">Try again</a></p><h1>You're offline: the hub can't be reached</h1><p>Nothing is wrong with your agents just because this page can't load. If you need to stop agents right now:</p><div class="c"><h2>${escHtml(EMERGENCY_TITLE)}</h2><ol>${EMERGENCY_STEPS.map(([h, t]) => `<li><strong>${escHtml(h)}.</strong> ${escHtml(t)}</li>`).join("")}</ol><p>${escHtml(EMERGENCY_FOOT)}</p></div></main></body></html>`;
 
 /**
@@ -62,9 +64,10 @@ export const HUB_OFFLINE_HTML = `<!doctype html><html lang="en"><head><meta char
 export const HUB_SW_JS = `const CACHE = "__VERSION__";
 const SHELL = __SHELL__;
 const OFFLINE = __OFFLINE__;
+const OFFLINE_CSP = __OFFLINE_CSP__;
 self.addEventListener("install", (e) => {
   self.skipWaiting();
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).catch(() => {}));
+  e.waitUntil(caches.open(CACHE).then((c) => Promise.allSettled(SHELL.map((u) => c.add(u)))).catch(() => {}));
 });
 self.addEventListener("activate", (e) => {
   e.waitUntil(
@@ -78,14 +81,14 @@ self.addEventListener("fetch", (e) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/hub-api/")) return;
   if (req.mode === "navigate") {
-    e.respondWith(fetch(req).catch(() => new Response(OFFLINE, { status: 503, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } })));
+    e.respondWith(fetch(req).catch(() => new Response(OFFLINE, { status: 503, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": OFFLINE_CSP, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" } })));
     return;
   }
   if (SHELL.includes(url.pathname)) {
     e.respondWith(caches.match(req).then((hit) => hit || fetch(req)));
   }
 });
-`.replace("__VERSION__", HUB_SW_VERSION).replace("__SHELL__", JSON.stringify(HUB_SW_SHELL)).replace("__OFFLINE__", () => JSON.stringify(HUB_OFFLINE_HTML));
+`.replace("__VERSION__", HUB_SW_VERSION).replace("__SHELL__", JSON.stringify(HUB_SW_SHELL)).replace("__OFFLINE__", () => JSON.stringify(HUB_OFFLINE_HTML)).replace("__OFFLINE_CSP__", () => JSON.stringify(OFFLINE_CSP));
 
 const ASSET_HEADERS = { "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" };
 

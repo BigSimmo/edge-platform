@@ -340,12 +340,12 @@ export async function runHubDailyChecks(env: Env, loadCheckins: () => Promise<Ch
   let created = 0;
   let deferred = 0;
   for (const task of new Map(tasks.map((item) => [item.key, item])).values()) {
-    const receipt = `hub-daily:task:${task.key}`;
-    if (await env.OAUTH_KV.get(receipt)) continue;
     if (created + taskErrors >= MAX_NEW_TASKS_PER_RUN) {
       deferred++; // left for tomorrow's run
       continue;
     }
+    const receipt = `hub-daily:task:${task.key}`;
+    if (await env.OAUTH_KV.get(receipt)) continue;
     const episode = task.key.startsWith("reconnect:") ? Number(await env.OAUTH_KV.get(`hub-daily:episode:${task.key}`) || 0) : 0;
     const state = await readStopGate(env);
     if (state.stopped || state.corrupt) return;

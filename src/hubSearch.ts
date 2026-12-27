@@ -33,7 +33,8 @@ export async function handleHubSearch(request: Request, env: Env): Promise<Respo
   }
   if (checkStoreSendPatientData(query).blocked) return jsonResponse({ error: "patient_data_refused" }, 422);
 
-  const { adapters, unavailable } = buildCloudSearchAdapters(env, { hubOwner: true });
+  // Owner checked above. hubOwner opens the private library, so no other route may pass it.
+  const { adapters, unavailable, notes } = buildCloudSearchAdapters(env, { hubOwner: true });
   const out = await runSearchEverywhere(env, { query, sources: SOURCES, limit: 20 }, { client: "hub-owner", adapters, unavailable });
   const sources = Object.fromEntries(SOURCES.map((name) => [name, {
     status: out.sources[name]?.status ?? "unavailable",
@@ -43,6 +44,7 @@ export async function handleHubSearch(request: Request, env: Env): Promise<Respo
         : { title: result.title, link: safeLink(result.link), date: result.date?.slice(0, 10) };
       return checkStoreSendPatientData(Object.values(item).filter(Boolean).join("\n")).blocked ? [] : [item];
     }),
+    ...(out.sources[name]?.status === "ok" && notes[name] ? { note: notes[name] } : {}),
   }]));
   return jsonResponse({
     sources,
