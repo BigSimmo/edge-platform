@@ -119,6 +119,8 @@ it("a stop stays a stop when permission is only a later condition", () => {
     "Stop until I give explicit permission",
     "stop until I give explicit permission",
     "Stop. I will give explicit permission later",
+    "Stop until you have my permission",
+    "Stop. You have my permission later",
     "Stop until I override the blocker",
   ]) {
     assert.equal(meansStop(text), true, text);

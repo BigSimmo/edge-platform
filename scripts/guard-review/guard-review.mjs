@@ -51,25 +51,34 @@ const spokenAt = ([, , day, month, year, hour, minute]) => {
 const GRANT_RE = new RegExp('^(?:(?:yes|ok|okay)[,.!:]? )?(?:please |i )?override '
   + '(?:(?:the|my|agent|guard|outside|independent|reviews?|checks?|and|merge|on|for|of|prs?|pull requests?) )*'
   + '(#?\\d+(?:(?:, and|,| and)(?: prs?| pull requests?)? #?\\d+)*)(?: and merge(?: it| them| both)?)?(?:,? (?:please|now))?[.!]?$', 'i');
-const RELAYED_GRANT_RE = /\b(?:josh|he|she|they|owner|agent|user)\s+(?:said|wrote|replied|approved|quoted)\b|"[^"]{2,}"|\u201c[^\u201d]{2,}\u201d/i;
+const RELAYED_GRANT_RE = /^\s*(?:>|'|\u2018)|\b(?:josh|he|she|they|owner|agent|user)\s+(?:said|wrote|replied|approved|quoted)\b|"[^"]{2,}"|\u201c[^\u201d]{2,}\u201d/i;
 const GRANT_CONDITION_RE = /\b(?:if|once|when|unless|assuming|provided|pending|after|until|but not|not yet|tomorrow)\b/i;
+const GRANT_EXCLUSION_RE = /\b(?:skip|close|leave|ignore|instead|except|only|apart from|excluding|without)\b/i;
 const PERMISSION_GRANT_RE = /\b(?:i (?:hereby )?give(?: you)?(?: my)? explicit permission|you have my (?:explicit )?permission|i grant(?: you)?(?: my)? explicit permission|explicit permission(?: to)?|(?:i )?approve[ds]?|override (?:the |this |that )?blockers?)\b/i;
+const prNumbersIn = (text) => {
+  const nums = new Set();
+  for (const m of String(text ?? '').matchAll(/(?:^|[^\w])#(\d+)\b/g)) nums.add(Number(m[1]));
+  for (const m of String(text ?? '').matchAll(/\b(?:prs?|pull requests?)\s*#?(\d+(?:\s*(?:,|and|&)\s*#?\d+)*)/gi)) {
+    for (const d of m[1].match(/\d+/g) || []) nums.add(Number(d));
+  }
+  return nums;
+};
 const grantsOverride = (words, number) => {
   const text = String(words ?? '').trim().replace(/\s+/g, ' ');
   const named = (GRANT_RE.exec(text)?.[1].match(/\d+/g) || []).some((n) => Number(n) === Number(number));
   if (named) return true;
-  if (!text || text.includes('?') || RELAYED_GRANT_RE.test(text) || REFUSAL_RE.test(plainQuotes(text)) || GRANT_CONDITION_RE.test(text)) {
+  if (!text || text.includes('?') || RELAYED_GRANT_RE.test(text) || REFUSAL_RE.test(plainQuotes(text)) || GRANT_CONDITION_RE.test(text) || GRANT_EXCLUSION_RE.test(text)) {
     return false;
   }
   if (!PERMISSION_GRANT_RE.test(text)) return false;
   // Permission to review, test or comment on the PR is a different step from overriding the review gate.
-  if (!/\b(?:merge|override|overriding)\b/i.test(text)) return false;
+  const clause = text.match(/\b(?:merge|override|overriding)\b[^,.!?]*/i)?.[0] || '';
+  if (!clause) return false;
   // Typed permission can settle a review blocker. It cannot authorise a force-push, an admin merge, or a push to main.
   if (/\bforce[\s._-]?push\b/i.test(text) || /\badmin[\s._-]?merge\b/i.test(text) || (/\bpush\b/i.test(text) && /\bmain\b/i.test(text))) {
     return false;
   }
-  const prNums = [...text.matchAll(/\b(?:prs?|pull requests?|#)\s*#?(\d+)\b/gi)].map((m) => Number(m[1]));
-  return prNums.includes(Number(number));
+  return prNumbersIn(clause).has(Number(number));
 };
 // Two rounds at most (Josh, 22 Dec 2026 22:36 AWST). Once two commits have had an independent verdict and the last one
 // was CHANGES, the author fixes each must-fix, proves it with a test, and posts these column-0 lines in one comment:

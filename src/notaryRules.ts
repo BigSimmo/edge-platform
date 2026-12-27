@@ -512,7 +512,7 @@ function lastGoAheadIndex(text: string): number {
   for (const m of text.matchAll(GO_AHEAD_RE)) {
     const at = m.index ?? 0;
     const window = text.slice(Math.max(0, at - 48), at + m[0].length + 24);
-    if (CONDITIONAL_GO_AHEAD_RE.test(window) && /\b(?:explicit permission|blockers?)\b/.test(m[0])) continue;
+    if (CONDITIONAL_GO_AHEAD_RE.test(window) && /\b(?:permission|blockers?)\b/.test(m[0])) continue;
     last = at;
   }
   return last;
