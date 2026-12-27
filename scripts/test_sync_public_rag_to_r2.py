@@ -263,6 +263,85 @@ class TestSyncPublicRagHardening(unittest.TestCase):
 
         self.assertEqual(sync_mod.resolve_cf_argv("/usr/local/bin/cf"), ["/usr/local/bin/cf"])
 
+    def test_state_file_checks_remote_r2_existence_bucket_scope_and_separate_ai_search_state(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inbox = root / "inbox"
+            inbox.mkdir()
+            doc = inbox / "guide.md"
+            doc.write_text("Public clinical guidance v1 without identifiers.", encoding="utf-8")
+            state_file = root / "sync_state.json"
+            r2_key = "public-rag/inbox/guide.md"
+
+            remote_r2: dict[str, dict[str, int]] = {"bucket-a": {}, "bucket-b": {}}
+            remote_ais: dict[str, str] = {}
+            r2_uploads: list[tuple[str, str]] = []
+            ais_uploads: list[str] = []
+
+            def fake_list_r2(_cf: str, bucket: str, _prefix: str) -> dict[str, int]:
+                return dict(remote_r2.get(bucket, {}))
+
+            def fake_upload_r2(_cf: str, bucket: str, item: sync_mod.CandidateFile) -> None:
+                r2_uploads.append((bucket, item.r2_key))
+                remote_r2.setdefault(bucket, {})[item.r2_key] = item.size_bytes
+
+            def fake_list_ais(_cf: str, _inst: str, _ns: str) -> dict[str, str]:
+                return dict(remote_ais)
+
+            def fake_upload_ais(
+                _cf: str, _inst: str, _ns: str, item: sync_mod.CandidateFile, _staged: Path
+            ) -> dict[str, object]:
+                key = sync_mod.ai_search_item_key(item)
+                ais_uploads.append(key)
+                remote_ais[key] = "completed"
+                return {"ok": True}
+
+            base_argv = [
+                "--apply",
+                "--inbox-dir", str(inbox),
+                "--ai-rules-dir", str(AI_RULES_DIR),
+                "--state-file", str(state_file),
+                "--delay-seconds", "0",
+            ]
+
+            with (
+                mock.patch.object(sync_mod.shutil, "which", return_value="/usr/local/bin/cf"),
+                mock.patch.object(sync_mod, "list_existing_r2_sizes", side_effect=fake_list_r2),
+                mock.patch.object(sync_mod, "upload_to_r2", side_effect=fake_upload_r2),
+                mock.patch.object(sync_mod, "list_existing_ai_search_statuses", side_effect=fake_list_ais),
+                mock.patch.object(sync_mod, "upload_to_ai_search", side_effect=fake_upload_ais),
+            ):
+                # 1. Initial R2 + AI Search sync uploads to both.
+                self.assertEqual(sync_mod.main([*base_argv, "--bucket", "bucket-a", "--sync-ai-search"]), 0)
+                self.assertEqual(len(r2_uploads), 1)
+                self.assertEqual(len(ais_uploads), 1)
+
+                # 2. Repeat unchanged skips both.
+                self.assertEqual(sync_mod.main([*base_argv, "--bucket", "bucket-a", "--sync-ai-search"]), 0)
+                self.assertEqual(len(r2_uploads), 1)
+                self.assertEqual(len(ais_uploads), 1)
+
+                # 3. Update file, run R2-only first, then run --sync-ai-search:
+                #    AI Search must still re-upload instead of skipping on the R2 SHA.
+                doc.write_text("Public clinical guidance v2 updated content without identifiers.", encoding="utf-8")
+                self.assertEqual(sync_mod.main([*base_argv, "--bucket", "bucket-a"]), 0)
+                self.assertEqual(len(r2_uploads), 2)
+                self.assertEqual(len(ais_uploads), 1)
+                self.assertEqual(sync_mod.main([*base_argv, "--bucket", "bucket-a", "--sync-ai-search"]), 0)
+                self.assertEqual(len(r2_uploads), 2)
+                self.assertEqual(len(ais_uploads), 2)
+
+                # 4. Remote R2 deletion restores the missing object despite matching local state SHA.
+                remote_r2["bucket-a"].pop(r2_key)
+                self.assertEqual(sync_mod.main([*base_argv, "--bucket", "bucket-a"]), 0)
+                self.assertEqual(len(r2_uploads), 3)
+                self.assertIn(r2_key, remote_r2["bucket-a"])
+
+                # 5. Reusing the same state file with a different bucket does not skip the new bucket.
+                self.assertEqual(sync_mod.main([*base_argv, "--bucket", "bucket-b"]), 0)
+                self.assertEqual(len(r2_uploads), 4)
+                self.assertIn(r2_key, remote_r2["bucket-b"])
+
 
 if __name__ == "__main__":
     unittest.main()

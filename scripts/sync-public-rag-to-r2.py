@@ -1065,6 +1065,14 @@ def upload_to_ai_search(
     raise RuntimeError(f"cf ai-search items upload failed for {_safe_ref(safe_name)} (exit={last_exit})")
 
 
+def _r2_state_key(bucket: str, r2_key: str) -> str:
+    return f"r2:{bucket}:{r2_key}"
+
+
+def _ais_state_key(instance_id: str, namespace: str, ais_key: str) -> str:
+    return f"ais:{instance_id}:{namespace}:{ais_key}"
+
+
 def _load_sha_state(state_file: Path | None) -> dict[str, str]:
     if state_file is None or not state_file.is_file():
         return {}
@@ -1270,7 +1278,7 @@ def main(argv: list[str] | None = None) -> int:
         return 3
 
     saved_shas = _load_sha_state(args.state_file)
-    list_existing_r2_sizes(cf_bin, args.bucket, args.prefix)
+    existing_r2 = list_existing_r2_sizes(cf_bin, args.bucket, args.prefix)
     existing_ais = (
         list_existing_ai_search_statuses(
             cf_bin, args.ai_search_instance, args.ai_search_namespace
@@ -1287,17 +1295,29 @@ def main(argv: list[str] | None = None) -> int:
         staged_dir = Path(tmpdir)
         for item in candidates:
             _assert_candidate_decision_2a(item)
-            item_unchanged = saved_shas.get(item.r2_key) == item.sha256
-            if item_unchanged:
+            r2_state_key = _r2_state_key(args.bucket, item.r2_key)
+            r2_remote_matches = (
+                item.r2_key in existing_r2 and existing_r2[item.r2_key] == item.size_bytes
+            )
+            r2_unchanged = r2_remote_matches and saved_shas.get(r2_state_key) == item.sha256
+            if r2_unchanged:
                 r2_skipped += 1
             else:
                 upload_to_r2(cf_bin, args.bucket, item)
-                saved_shas[item.r2_key] = item.sha256
+                saved_shas[r2_state_key] = item.sha256
                 _save_sha_state(args.state_file, saved_shas)
+                existing_r2[item.r2_key] = item.size_bytes
                 r2_uploaded += 1
             if args.sync_ai_search:
                 ais_key = ai_search_item_key(item)
-                if item_unchanged and existing_ais.get(ais_key) == "completed":
+                ais_state_key = _ais_state_key(
+                    args.ai_search_instance, args.ai_search_namespace, ais_key
+                )
+                ais_unchanged = (
+                    existing_ais.get(ais_key) == "completed"
+                    and saved_shas.get(ais_state_key) == item.sha256
+                )
+                if ais_unchanged:
                     ai_skipped += 1
                 else:
                     upload_to_ai_search(
@@ -1307,6 +1327,8 @@ def main(argv: list[str] | None = None) -> int:
                         item,
                         staged_dir,
                     )
+                    saved_shas[ais_state_key] = item.sha256
+                    _save_sha_state(args.state_file, saved_shas)
                     ai_uploaded += 1
                     if args.delay_seconds > 0:
                         time.sleep(args.delay_seconds)
