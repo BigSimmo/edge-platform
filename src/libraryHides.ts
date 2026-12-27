@@ -178,12 +178,72 @@ function storedList<T>(key: string, name: string, parse: (raw: string) => T): (e
 const storedHides = storedList(LIBRARY_HIDES_KEY, "wrong pages", parseLibraryHides);
 const storedReadings = storedList(LIBRARY_READINGS_KEY, "wrong page readings", parseLibraryReadings);
 
-/** Whether the library online is the corrected one. Anything but a good marker, or no answer, counts as no. */
+const PUBLIC_BUCKET_LABELS: ReadonlySet<string> = new Set([
+  "B1",
+  "BUCKET_1",
+  "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK",
+]);
+const RESTRICTED_PUBLIC_LABEL_RE = /BUCKET_2|BUCKET_3|QUARANTIN|RESTRICTED|\bPHI\b|\bB2\b|\bB3\b/i;
+const PUBLIC_SCREENING_VALUE = "c:B1:0";
+const BLOCKED_TRIAGE_STATUSES: ReadonlySet<string> = new Set(["quarantined", "blocked", "hold", "held", "failed"]);
+const hasOwn = (obj: Record<string, unknown>, key: string) => Object.prototype.hasOwnProperty.call(obj, key);
+const isTruthyFlag = (v: unknown): boolean =>
+  Array.isArray(v)
+    ? v.length > 0
+    : typeof v === "string"
+      ? v.trim() !== "" && v.trim().toLowerCase() !== "false" && v.trim() !== "0"
+      : Boolean(v);
+
+/**
+ * Decision 2A admission check for Public RAG (defense-in-depth behind the sync gate).
+ * Requires either compact `screening === "c:B1:0"` or an explicit BUCKET_1 label plus strict integer `phi_flags === 0`.
+ * Fails closed on missing metadata, unknown/conflicting fields, non-zero/non-integer `phi_flags`, or any quarantine/PHI marker.
+ */
+export function isAllowedPublicRagChunk(chunk: Record<string, unknown>): boolean {
+  const item = isRecord(chunk.item) ? chunk.item : undefined;
+  const scopes = [item?.metadata, chunk.metadata, item, chunk].filter(isRecord);
+  if (!scopes.length) return false;
+  let sawBucket1 = false;
+  let sawZeroPhiFlags = false;
+  let sawPublicScreening = false;
+
+  for (const scope of scopes) {
+    if (hasOwn(scope, "quarantined") && scope.quarantined !== false && scope.quarantined !== undefined && scope.quarantined !== null) return false;
+    if (hasOwn(scope, "bad") && scope.bad !== false && scope.bad !== undefined && scope.bad !== null) return false;
+    if (hasOwn(scope, "cloud_eligible") && scope.cloud_eligible !== true && scope.cloud_eligible !== undefined && scope.cloud_eligible !== null) return false;
+    if (hasOwn(scope, "has_phi_hits") && isTruthyFlag(scope.has_phi_hits)) return false;
+    if (hasOwn(scope, "phi_hits") && isTruthyFlag(scope.phi_hits)) return false;
+    if (hasOwn(scope, "quarantine_reason") && isTruthyFlag(scope.quarantine_reason)) return false;
+    if (hasOwn(scope, "triage_status") && scope.triage_status !== undefined && scope.triage_status !== null) {
+      if (typeof scope.triage_status !== "string" || BLOCKED_TRIAGE_STATUSES.has(scope.triage_status.trim().toLowerCase())) return false;
+    }
+    for (const field of ["privacy_bucket", "bucket"] as const) {
+      if (!hasOwn(scope, field)) continue;
+      const val = scope[field];
+      if (typeof val !== "string" || RESTRICTED_PUBLIC_LABEL_RE.test(val) || !PUBLIC_BUCKET_LABELS.has(val)) return false;
+      sawBucket1 = true;
+    }
+    if (hasOwn(scope, "phi_flags")) {
+      const val = scope.phi_flags;
+      if (typeof val !== "number" || !Object.is(val, 0)) return false;
+      sawZeroPhiFlags = true;
+    }
+    if (hasOwn(scope, "screening")) {
+      if (scope.screening !== PUBLIC_SCREENING_VALUE) return false;
+      sawPublicScreening = true;
+    }
+  }
+  return sawPublicScreening || (sawBucket1 && sawZeroPhiFlags);
+}
+
+/** Whether the library online is the corrected one for the active index version. Anything but an exact match counts as no. */
 export async function libraryIsCorrected(env: Env): Promise<boolean> {
   try {
+    const activeVersion = typeof env.LIBRARY_INDEX_VERSION === "string" ? env.LIBRARY_INDEX_VERSION.trim() : "";
+    if (!activeVersion) return false;
     const marker: unknown = JSON.parse((await env.OAUTH_KV?.get(LIBRARY_CORRECTED_KEY, { cacheTtl: CACHE_SECONDS })) ?? "null");
     return isRecord(marker) && hasOnly(marker, ["covers", "version"]) && marker.covers === "none"
-      && typeof marker.version === "string" && marker.version.trim() !== "";
+      && typeof marker.version === "string" && marker.version.trim() !== "" && marker.version === activeVersion;
   } catch {
     return false;
   }
@@ -214,25 +274,27 @@ function cleaned(chunks: Chunk[], hides: LibraryHides): { chunks: Chunk[]; chang
 
 const chunksOf = (result: { chunks?: unknown } | null): Chunk[] => (Array.isArray(result?.chunks) ? (result.chunks as Chunk[]) : []);
 
-/** Passages with hidden documents taken out (`hidden` counts them) and wrong passages replaced by the notice. `complete` is false when anything was. */
+/** Passages with non-public/unscreened and hidden documents taken out (`hidden` counts them) and wrong passages replaced by the notice. `complete` is false when anything was. */
 export function showLibraryChunks(hides: LibraryHides | null, stored: unknown): { chunks: Chunk[]; complete: boolean; hidden: number } {
   const all = Array.isArray(stored) ? (stored as Chunk[]) : [];
-  if (hides === null) return { chunks: all, complete: all.every((chunk) => typeof chunk.text === "string" && isNamedChunk(chunk)), hidden: 0 };
-  const allowed = all.filter((chunk) => !isWithheldChunk(chunk, hides.documents));
-  const clean = cleaned(allowed, hides);
+  const allowed = all.filter((chunk) => isAllowedPublicRagChunk(chunk) && (hides === null || !isWithheldChunk(chunk, hides.documents)));
   const hidden = all.length - allowed.length;
+  if (hides === null) {
+    return { chunks: allowed, complete: hidden === 0 && allowed.every((chunk) => typeof chunk.text === "string" && isNamedChunk(chunk)), hidden };
+  }
+  const clean = cleaned(allowed, hides);
   const unread = allowed.some((chunk) => typeof chunk.text !== "string"); // can't be checked
   return { chunks: clean.chunks, complete: hidden === 0 && !clean.changed && !unread, hidden };
 }
 
 /**
- * One library search. A hidden document can fill most of the places and leave few for the others, so when one took any,
+ * One library search. A hidden or disallowed document can fill most of the places and leave few for the others, so when one took any,
  * the search runs once more for a longer list and the best of the rest take them.
  */
 export async function searchLibrary(hides: LibraryHides | null, limit: number, search: LibrarySearch): Promise<Chunk[]> {
   const first = chunksOf(await search(limit));
-  if (hides === null) return first;
-  const visible = (chunks: Chunk[]) => chunks.filter((chunk) => !isWithheldChunk(chunk, hides.documents));
+  const visible = (chunks: Chunk[]) =>
+    chunks.filter((chunk) => isAllowedPublicRagChunk(chunk) && (hides === null || !isWithheldChunk(chunk, hides.documents)));
   let shown = visible(first);
   if (shown.length < first.length && limit < MOST_PASSAGES) {
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -244,5 +306,5 @@ export async function searchLibrary(hides: LibraryHides | null, limit: number, s
     const longer = visible(chunksOf(second)).slice(0, limit);
     if (longer.length > shown.length) shown = longer;
   }
-  return cleaned(shown, hides).chunks;
+  return hides === null ? shown : cleaned(shown, hides).chunks;
 }

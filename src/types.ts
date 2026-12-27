@@ -416,6 +416,8 @@ export interface Env {
   OPS_DB?: D1Database;
   AI?: Ai;
   PUBLIC_RAG_SEARCH?: PublicRagSearchBinding;
+  /** Active library index version. `library:corrected:v1` lifts hides only when its `version` matches this exact value. */
+  LIBRARY_INDEX_VERSION?: string;
   /** "off" makes /rag show library passages only, with no written answer. Unset = on. */
   RAG_WRITTEN_ANSWERS?: string;
   PAPERCLIP_SERVICE?: Fetcher;

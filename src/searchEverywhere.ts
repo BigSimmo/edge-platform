@@ -14,7 +14,7 @@
  *   dropped. Never the query text or any result.
  */
 import type { Env } from "./types";
-import { libraryIsCorrected, readLibraryHides, searchLibrary } from "./libraryHides";
+import { isAllowedPublicRagChunk, readLibraryHides, searchLibrary } from "./libraryHides";
 import { checkStoreSendPatientData, matchesClinicalPolicy, redactSecrets as redactGatewaySecrets, resolveSecret } from "./security";
 import { readEstopState } from "./estop";
 import { fetchTarget, resolveAccessAndBridgeAuth } from "./monitor";
@@ -680,13 +680,14 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
     // copy that the library made from its text before that still has the wrong steps, and stays out.
     const visible = async (rows: RawSearchItem[]) => {
       if (!FILE_SOURCES.has(source)) return rows;
-      const isHidden = (r: RawSearchItem) => isWithheldChart([r.title, r.path, r.id, r.link]);
-      if (!rows.some(isHidden)) return rows;
-      const corrected = await libraryIsCorrected(env);
+      if (!rows.length) return rows;
+      const hides = await readLibraryHides(env);
+      const isHidden = (r: RawSearchItem) => isWithheldChart([r.title, r.path, r.id, r.link], undefined, hides?.documents);
+      if (hides !== null) return rows.filter((r) => !isHidden(r));
       return rows.flatMap((r) => {
         if (!isHidden(r)) return [r];
         const isCopy = [r.title, r.path, r.id, r.link].some((name) => OLD_TEXT_COPY.test(name ?? ""));
-        return corrected && !isCopy ? [{ ...r, snippet: "" }] : [];
+        return !isCopy ? [{ ...r, snippet: "" }] : [];
       });
     };
     const viaPc: SearchAdapter = async (args) => visible(await askPc(args));
@@ -843,9 +844,9 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
       const chunks = await searchLibrary(hides, Math.min(limit, 25), (places) =>
         rag.search({
           query,
-          ai_search_options: { retrieval: { max_num_results: places, return_on_failure: true }, ...(live ? { cache: { enabled: false } } : {}) },
+          ai_search_options: { retrieval: { max_num_results: places, return_on_failure: false }, ...(live ? { cache: { enabled: false } } : {}) },
         }));
-      return chunks.map((c) => {
+      return chunks.filter(isAllowedPublicRagChunk).map((c) => {
         const item = (c.item && typeof c.item === "object" ? c.item : {}) as Record<string, unknown>;
         const meta = (item.metadata && typeof item.metadata === "object" ? item.metadata : {}) as Record<string, unknown>;
         const title = [meta.title, meta.doc_id, item.key, c.filename].find((v) => typeof v === "string" && v) as
