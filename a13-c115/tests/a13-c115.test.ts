@@ -1313,4 +1313,92 @@ it("bounds body consumption after headers and withholds upstream error text", as
   const refused = await fetchEdgeHubGet(responseEnv(new Response("private example", { status: 500 })), "/api/estop");
   assert.equal(refused.ok, false);
   if (!refused.ok) assert.equal(refused.detail, "Edge Hub returned HTTP 500");
+
+  // Declared Content-Length over 1 MiB fails closed with edge_hub_response_too_large
+  const tooLargeHeader = await fetchEdgeHubGet(
+    responseEnv(new Response("{}", { status: 200, headers: { "content-length": String(1_048_577) } })),
+    "/api/estop",
+  );
+  assert.equal(tooLargeHeader.ok, false);
+  if (!tooLargeHeader.ok) {
+    assert.equal(tooLargeHeader.status, 502);
+    assert.equal(tooLargeHeader.error, "edge_hub_response_too_large");
+  }
+
+  // Streamed body over 1 MiB without Content-Length also fails closed
+  const oversized = JSON.stringify({ ok: true, pad: "x".repeat(1_048_600) });
+  const tooLargeStream = await fetchEdgeHubGet(responseEnv(new Response(oversized, { status: 200 })), "/api/estop");
+  assert.equal(tooLargeStream.ok, false);
+  if (!tooLargeStream.ok) {
+    assert.equal(tooLargeStream.status, 502);
+    assert.equal(tooLargeStream.error, "edge_hub_response_too_large");
+  }
+});
+
+it("redacts string arrays under secret keys and exposes agent_stops, retired Crosswalk flag, and stuck queue counts", async () => {
+  const hub = makeMockEdgeHub({
+    "/api/estop": {
+      body: {
+        ok: true,
+        stopped: false,
+        corrupt: false,
+        api_token: ["redact-array-item"],
+        agent_stops: { ok: true, corrupt: false, agents: [{ agent: "grok-bot", reason: "paused", set_by: "josh", created_at: "2026-12-27T00:00:00Z" }] },
+      },
+    },
+    "/api/status": {
+      body: {
+        ok: true,
+        monitors: [{ target: "crosswalk-relay", last_ok: 0, last_code: 503 }],
+        recentWebhooks: [],
+      },
+    },
+    "/api/inbox": {
+      body: {
+        ok: true,
+        stuck_count: 3,
+        stuck_breakdown: { paperclip: 2, inbox: 1 },
+        items: [],
+      },
+    },
+  });
+  const env: GuardEnv = { ...BASE_ENV, EDGE_HUB: hub.binding };
+
+  const estopRes = await fetchEdgeHubGet<Record<string, unknown>>(env, "/api/estop");
+  assert.equal(estopRes.ok, true);
+  if (estopRes.ok) {
+    assert.deepEqual(estopRes.data.api_token, ["[REDACTED]"]);
+  }
+
+  const controlRes = await controlWorker.fetch(
+    makeMcpCallRequest("control_estop_status", { token: makeAccessJwt({ common_name: "pc-operator" }) }),
+    env,
+    {} as ExecutionContext,
+  );
+  const controlPayload = JSON.parse(
+    ((await controlRes.json()) as { result: { content: Array<{ text: string }> } }).result.content[0].text,
+  ) as { agent_stops: { agents: Array<{ agent: string }> } };
+  assert.equal(controlPayload.agent_stops.agents[0].agent, "grok-bot");
+
+  const commsRes = await commsWorker.fetch(
+    makeMcpCallRequest("comms_crosswalk_status", { token: makeAccessJwt({ common_name: "openclaw" }) }),
+    env,
+    {} as ExecutionContext,
+  );
+  const commsPayload = JSON.parse(
+    ((await commsRes.json()) as { result: { content: Array<{ text: string }> } }).result.content[0].text,
+  ) as { retired: boolean; retiredNote: string };
+  assert.equal(commsPayload.retired, true);
+  assert.match(commsPayload.retiredNote, /retired/i);
+
+  const brokerRes = await brokerWorker.fetch(
+    makeMcpCallRequest("broker_queue_backlog_summary", { token: makeAccessJwt({ common_name: "hermes-cloud" }) }),
+    env,
+    {} as ExecutionContext,
+  );
+  const brokerPayload = JSON.parse(
+    ((await brokerRes.json()) as { result: { content: Array<{ text: string }> } }).result.content[0].text,
+  ) as { stuck_count: number; stuck_breakdown: Record<string, number> };
+  assert.equal(brokerPayload.stuck_count, 3);
+  assert.deepEqual(brokerPayload.stuck_breakdown, { paperclip: 2, inbox: 1 });
 });

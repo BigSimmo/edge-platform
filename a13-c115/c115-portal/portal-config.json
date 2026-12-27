@@ -1,7 +1,7 @@
 {
   "portalId": "josh-estate-mcp-portal",
   "standard": "C115",
-  "status": "staged_l2_23_l2_24_pr3",
+  "status": "staged_pending_access_and_token_map_verification",
   "accountId": "3595a7fd319d3f70688957006273406a",
   "accessTeamDomain": "young-star-3948.cloudflareaccess.com",
   "plannedPortalUrl": "https://mcp-portal.joshsimpson.me",
@@ -16,6 +16,7 @@
     "rejectHeaderTokenConflict": true,
     "upstreamServiceTokenOnly": true,
     "upstreamRemoveOwnerEmailAllow": true,
+    "upstreamOwnerEmailRuleRemovedVerified": false,
     "mfaEnforcedForInteractive": true
   },
   "guardrails": {

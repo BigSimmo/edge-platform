@@ -27,6 +27,8 @@ const VALID_INBOX_STATUSES = new Set(["queued", "delivered", "acked", "failed"])
 
 interface InboxResponse {
   ok?: boolean;
+  stuck_count?: number;
+  stuck_breakdown?: Record<string, unknown>;
   items?: Array<{
     id?: string;
     created_at?: string;
@@ -164,6 +166,8 @@ export function buildServer(env: Env, allowedTools?: readonly string[]): McpServ
           source: "/api/inbox",
           autoApplyApprovals: false,
           totalItems: sanitizedItems.length,
+          stuck_count: res.data.stuck_count ?? null,
+          stuck_breakdown: res.data.stuck_breakdown ?? null,
           statusCounts,
           targetCounts,
           items: sanitizedItems,
