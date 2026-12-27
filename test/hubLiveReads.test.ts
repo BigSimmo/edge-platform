@@ -98,7 +98,7 @@ const finished = (over: Record<string, unknown> = {}) => ({ id: "7000", title: "
 const tasks = (over: Record<string, unknown> = {}) => ({ state: "ok", items: [task()], done: [finished()], ...over });
 const message = (over: Record<string, unknown> = {}) => ({ id: "AAMk-_1=", account: "personal", who: "Library Desk", subject: "Book ready", at: "2030-01-01T08:00:00+08:00", link: "https://outlook.live.com/owa/?ItemID=abc", ...over });
 const ACC = { personal: { state: "ok" }, stoicable: { state: "ok" }, examined_learning: { state: "ok" } };
-const mailbox = (over: Record<string, unknown> = {}) => ({ accounts: ACC, flagged: [message()], unread: [], waiting: [], drafts: [], ...over });
+const mailbox = (over: Record<string, unknown> = {}) => ({ workMailExcluded: true, accounts: ACC, flagged: [message()], unread: [], waiting: [], drafts: [], ...over });
 const shiftsOf = (b: any) => b.events.filter((e: any) => e.source === "shifts").map((e: any) => [e.start, e.end]);
 const personalOf = (b: any) => b.events.filter((e: any) => e.source === "personal");
 
@@ -599,7 +599,8 @@ describe("hub live reads: tasks", () => {
 
 describe("hub live reads: mail", () => {
   const ALL = ["personal", "stoicable", "examined_learning"];
-  const blankMail = (state: string) => ({ state, read_at: null, accounts: { ...Object.fromEntries(ALL.map((a) => [a, { state }])), wa_health: { state: "off" } }, flagged: [], unread: [], waiting: [], drafts: [] });
+  const blankWork = (state: string) => ({ state, read_at: null, flagged: [], unread: [] });
+  const blankMail = (state: string) => ({ state, read_at: null, accounts: { ...Object.fromEntries(ALL.map((a) => [a, { state }])), wa_health: { state: "off" } }, flagged: [], unread: [], waiting: [], drafts: [], work: blankWork(state) });
   it("returns headings only, in the agreed shape, and stores nothing", async () => {
     gate.mail = () => mailbox({ flagged: [message({ body: "Hidden body", preview: "Hidden preview" })] });
     const { env, store } = setup();
@@ -607,7 +608,7 @@ describe("hub live reads: mail", () => {
     assert.deepEqual(body, {
       state: "ok", read_at: new Date(NOW).toISOString(), accounts: { ...ACC, wa_health: { state: "off" } },
       flagged: [{ id: "AAMk-_1=", account: "personal", who: "Library Desk", subject: "Book ready", at: "2030-01-01T08:00:00+08:00", link: "https://outlook.live.com/owa/?ItemID=abc" }],
-      unread: [], waiting: [], drafts: [],
+      unread: [], waiting: [], drafts: [], work: blankWork("unavailable"),
     });
     assert.deepEqual([asked, store.puts.length, calls.length], [[["mail"]], 0, 0]);
   });
@@ -638,25 +639,57 @@ describe("hub live reads: mail", () => {
     assert.deepEqual(await flags({ accounts: { ...ACC, stoicable: { state: "ok", partial: true } } }), [false, true, false]);
     assert.deepEqual(await flags({ waiting: Array.from({ length: 16 }, () => message()), flagged: Array.from({ length: 25 }, () => message({ account: "stoicable" })) }), [true, false, false]);
   });
-  it("keeps work headings in the owner feed and distinguishes a disconnected PC", async () => {
-    const work = message({ account: "wa_health", who: "Team desk", subject: "Roster", link: "https://outlook.office.com/mail/?q=private%20details" });
-    gate.mail = () => mailbox({ accounts: { ...ACC, wa_health: { state: "ok" } }, unread: [
-      work, message({ ...work, held: true }), message({ subject: "Fwd: Roster" }),
-      message({ who: "desk@health.wa.gov.au" }), message({ forwarded: true }), message(),
-    ] });
-    const { body } = await read(setup().env, MAIL_PATH);
-    assert.deepEqual(body.accounts.wa_health, { state: "ok", partial: true });
-    assert.deepEqual(body.unread.map((m: any) => m.account), ["wa_health", "personal"]);
-    assert.equal(body.unread[0].subject, "Roster");
-    assert.equal(body.unread[0].link, null);
-    assert.equal(body.unread[1].subject, "Book ready");
+  it("keeps screened work visible while unattested personal mail is unavailable", async () => {
+    const ordinary = message({ subject: "Meeting notes" });
+    const work = message({ account: "wa_health", subject: "Work Inbox heading", link: "https://outlook.office.com/mail/?q=details" });
+    const data = { accounts: { ...ACC, wa_health: { state: "ok" } }, flagged: [ordinary, work],
+      unread: [ordinary, work], waiting: [ordinary, work], drafts: [ordinary, work] };
+    for (const proof of [{}, { workMailExcluded: false }, { workMailExcluded: "true" }]) {
+      gate.mail = () => ({ ...data, ...proof });
+      const heading = { subject: "Work Inbox heading", at: "2030-01-01T08:00:00+08:00" };
+      assert.deepEqual((await read(setup().env, MAIL_PATH)).body, {
+        ...blankMail("unavailable"), work: { state: "ok", read_at: new Date(NOW).toISOString(), flagged: [heading], unread: [heading] },
+      });
+    }
+  });
+  it("keeps work and forwarded rows out of every attested personal list while screening work headings", async () => {
+    const work = message({ account: "wa_health", subject: "Roster" });
+    const rows = [
+      work, message({ ...work, subject: "Held heading", held: true }), message({ ...work, at: "invalid" }),
+      message({ subject: "Fwd: Roster" }), message({ who: "desk@health.wa.gov.au" }), message({ forwarded: true }), message(),
+    ];
+    gate.mail = () => mailbox({ accounts: { ...ACC, wa_health: { state: "ok" } },
+      flagged: rows, unread: rows, waiting: rows, drafts: rows });
+    const { body, text } = await read(setup().env, MAIL_PATH);
+    assert.deepEqual(body.accounts.wa_health, { state: "off" });
+    for (const list of [body.flagged, body.unread, body.waiting, body.drafts]) {
+      assert.deepEqual(list.map((row: { account: string; subject: string }) => [row.account, row.subject]), [["personal", "Book ready"]]);
+    }
     assert.equal(body.accounts.personal.partial, true);
-    assert.equal(body.withheld, 1);
-    gate.mail = () => mailbox({ accounts: { ...ACC, personal: { state: "pc_off" }, wa_health: { state: "pc_off" } }, unread: [work] });
-    const offline = (await read(setup().env, MAIL_PATH)).body;
-    assert.deepEqual(offline.accounts.personal, { state: "unavailable" });
-    assert.deepEqual(offline.accounts.wa_health, { state: "pc_off" });
-    assert.deepEqual(offline.unread, []);
+    assert.equal(body.withheld, undefined);
+    const heading = { subject: "Roster", at: "2030-01-01T08:00:00+08:00" };
+    assert.deepEqual(body.work, {
+      state: "ok", read_at: new Date(NOW).toISOString(), partial: true, flagged: [heading], unread: [heading],
+    });
+    assert.doesNotMatch(text, /Held heading|desk@|Fwd: Roster/);
+  });
+  it("marks work coverage incomplete if gateway rows cannot be classified", async () => {
+    const accounts = { ...ACC, wa_health: { state: "ok" } };
+    gate.mail = () => mailbox({ accounts, flagged: [message()], unread: [message()] });
+    const clean = (await read(setup().env, MAIL_PATH)).body.work;
+    assert.deepEqual(clean, { state: "ok", read_at: new Date(NOW).toISOString(), flagged: [], unread: [] });
+    gate.mail = () => mailbox({ accounts, flagged: [null], unread: [{ subject: "Unknown account" }] });
+    const incomplete = (await read(setup().env, MAIL_PATH)).body.work;
+    assert.deepEqual(incomplete, { ...clean, partial: true });
+  });
+  it("reports the work PC state independently of personal availability", async () => {
+    gate.mail = () => mailbox({ accounts: { personal: { state: "pc_off" }, wa_health: { state: "pc_off" } }, unread: [message({ account: "wa_health" })] });
+    assert.deepEqual((await read(setup().env, MAIL_PATH)).body, { ...blankMail("unavailable"), work: blankWork("pc_off") });
+    gate.mail = () => mailbox({ accounts: { ...ACC, wa_health: { state: "off" } }, unread: [message({ account: "wa_health" })] });
+    const { body } = await read(setup().env, MAIL_PATH);
+    assert.equal(body.state, "ok");
+    assert.deepEqual(body.unread, []);
+    assert.deepEqual(body.work, blankWork("off"));
   });
   it("allows links only to the three mail sites", async () => {
     const good = ["https://outlook.live.com/a", "https://outlook.office.com/a", "https://mail.google.com/mail/u/0/#inbox/abc"];
