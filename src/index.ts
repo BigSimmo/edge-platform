@@ -958,9 +958,10 @@ export default {
           if (cycle.inboxDrain && cycle.githubArchived !== null) {
             await env.OAUTH_KV?.put(INBOX_DRAIN_PULSE_KEY, new Date().toISOString());
           }
-          // Only the scheduler advances its heartbeat, after checking the preceding run.
+          // Only the scheduler advances its heartbeat, after checking the preceding run. KV allows one write a second per
+          // key, so just after an alarm this write can be refused: the next run records it, and this run didn't fail.
           await evaluateCloudDeadManAlarm(env, { notify: true });
-          await recordCloudHeartbeat(env, "monitor-cycle");
+          await recordCloudHeartbeat(env, "monitor-cycle").catch(() => {});
         })().catch(async (err) => {
           await reportWorkerCrash(env, "josh-edge-hub", err, {
             path: "scheduled",

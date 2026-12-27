@@ -494,7 +494,7 @@ export async function evaluateCloudDeadManAlarm(
   if (options.notify !== false && !parsed.alerted) {
     const mins = Math.round(staleMs / 60000);
     const msg = `RED: Cloud dead-man alarm triggered. No heartbeat recorded for ${mins}m (last_seen=${parsed.last_seen_at}, source=${parsed.source}).`;
-    alerted = await sendTelegramAlert(env, msg, { category: "dead_man", nowMs });
+    alerted = await sendTelegramAlert(env, msg, { category: "dead_man", nowMs, retryRefused: true });
     if (alerted && typeof env.OAUTH_KV.put === "function") {
       await env.OAUTH_KV.put(
         DEADMAN_KV_KEY,

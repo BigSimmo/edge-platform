@@ -1,6 +1,7 @@
 import { getAgentBrief } from "./agentBrief";
 import { recordCheckin, validateCheckin } from "./hub";
 import type { Env, JobPayload } from "./types";
+import { observedMonitorStatus } from "./monitorStatus";
 import { collectHealth } from "./health";
 import { buildEstateHealthSummary } from "./estateHealth";
 import {
@@ -471,8 +472,12 @@ async function executeTool(
     }
   }
   switch (name) {
-    case "edge_status":
-      return { ...(await getHubState(env).getSummary()), health: await collectHealth(env) };
+    case "edge_status": {
+      const summary = await getHubState(env).getSummary();
+      const nowMs = Date.now();
+      const monitors = summary.monitors.map(row => ({ ...row, observedStatus: observedMonitorStatus(row, nowMs) }));
+      return { ...summary, monitors, health: await collectHealth(env, { nowMs }) };
+    }
 
     case "edge_brief":
       return await getAgentBrief(env);
