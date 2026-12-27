@@ -345,7 +345,7 @@ export async function searchGithubDirect(env: Env, { query, limit }: SearchAdapt
     const label = [repoName + num, text(o.title)].filter(Boolean).join(" ");
     return [{
       title: label || "(untitled GitHub item)",
-      snippet: text(o.body).slice(0, 4000),
+      snippet: text(o.body),
       date: text(o.updated_at) || text(o.created_at) || undefined,
       link,
       id: o.id !== undefined ? String(o.id) : undefined,

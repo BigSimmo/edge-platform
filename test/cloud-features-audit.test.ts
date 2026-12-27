@@ -198,6 +198,15 @@ describe("directSearch & searchEverywhere hardening", () => {
               repository_url: "https://api.github.com/repos/BigSimmo/PsychSift",
               html_url: "https://github.com/BigSimmo/edge-platform/issues/12",
             },
+            {
+              id: 6,
+              number: 13,
+              title: "Late patient leak",
+              body: `${"x".repeat(4200)} UMRN A7654321 Patient: John Sample`,
+              url: "https://api.github.com/repos/BigSimmo/edge-platform/issues/13",
+              repository_url: "https://api.github.com/repos/BigSimmo/edge-platform",
+              html_url: "https://github.com/BigSimmo/edge-platform/issues/13",
+            },
           ],
         });
       }
@@ -217,8 +226,10 @@ describe("directSearch & searchEverywhere hardening", () => {
       );
       assert.equal(out.sources.github.status, "ok");
       assert.equal(out.sources.github.count, 1);
-      assert.equal(out.dropped.patient, 1);
+      assert.equal(out.dropped.patient, 2);
       assert.equal(out.results[0].title, "BigSimmo/edge-platform#42 Fix cache");
+      assert.ok(!JSON.stringify(out.results).includes("A7654321"));
+      assert.ok(!JSON.stringify(out.results).includes("John Sample"));
       const q = new URL(seenUrls.find((u) => u.includes("api.github.com"))!).searchParams.get("q") ?? "";
       assert.ok(q.includes("org:BigSimmo"));
       assert.ok(q.includes("-repo:BigSimmo/PsychSift"));
