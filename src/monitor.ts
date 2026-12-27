@@ -41,7 +41,7 @@ const BLOCKED_MONITOR_HOSTS = new Set(["prescribing.tools", "www.prescribing.too
 
 const TUNNEL_UPSTREAM_UNKNOWN_CODES = new Set([0, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530]);
 
-function isBlockedMonitorUrl(rawUrl: string): boolean {
+export function isBlockedMonitorUrl(rawUrl: string): boolean {
   try {
     const host = new URL(rawUrl).hostname.toLowerCase().replace(/\.+$/, "");
     return BLOCKED_MONITOR_HOSTS.has(host) || host.endsWith(".prescribing.tools");
@@ -187,13 +187,17 @@ export function buildMonitorTargets(env: Env, auth?: MonitorAuthHeaders): ProbeT
     });
   }
 
-  const optionalTargets: Array<{ name: string; url?: string; expectJsonOk?: boolean }> = [
+  const optionalTargets: Array<{ name: string; url?: string; expectJsonOk?: boolean; headers?: Record<string, string> }> = [
     { name: "ward-flow", url: env.WARD_FLOW_URL },
     { name: "communication", url: env.COMMUNICATION_URL },
     { name: "hermes-agent", url: env.HERMES_AGENT_HEALTH_URL, expectJsonOk: true },
     { name: "josh-mcp-gateway", url: env.MCP_GATEWAY_HEALTH_URL, expectJsonOk: true },
     { name: "josh-telegram-bots", url: env.TELEGRAM_BOTS_HEALTH_URL, expectJsonOk: true },
     { name: "josh-approval-notary", url: env.APPROVAL_NOTARY_HEALTH_URL, expectJsonOk: true },
+    { name: "josh-mcp-broker", url: env.MCP_BROKER_HEALTH_URL, expectJsonOk: true, headers: accessHeaders },
+    { name: "josh-mcp-comms", url: env.MCP_COMMS_HEALTH_URL, expectJsonOk: true, headers: accessHeaders },
+    { name: "josh-mcp-control", url: env.MCP_CONTROL_HEALTH_URL, expectJsonOk: true, headers: accessHeaders },
+    { name: "josh-estate-mcp-portal", url: env.MCP_PORTAL_HEALTH_URL, expectJsonOk: true, headers: accessHeaders },
   ];
   for (const opt of optionalTargets) {
     const trimmed = (opt.url || "").trim();
@@ -203,6 +207,7 @@ export function buildMonitorTargets(env: Env, auth?: MonitorAuthHeaders): ProbeT
         url: trimmed,
         expectedStatuses: [200],
         ...(opt.expectJsonOk ? { expectJsonOk: true } : {}),
+        ...(opt.headers && Object.keys(opt.headers).length ? { headers: opt.headers } : {}),
       });
     }
   }
