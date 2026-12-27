@@ -21,7 +21,7 @@ export async function handleHubSearch(request: Request, env: Env): Promise<Respo
   // verifyOwnerHubAuth fails closed with 401 when HUB_ACCESS_AUD is unset.
   const owner = await verifyOwnerHubAuth(request, env);
   if (owner instanceof Response) return owner;
-  if (request.headers.get("content-type")?.split(";")[0].trim() !== "application/json") {
+  if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
     return jsonResponse({ error: "json_required" }, 415);
   }
   let query: string;

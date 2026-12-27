@@ -39,10 +39,14 @@ cf ai-gateway gateways providers create josh-ai-gateway --provider-slug openai -
 
 and insert a `type: "model"` node with `"provider": "openai"` (or `"openrouter"`) ahead of the `workers-ai` fallback nodes, or POST an ordered array to the AI Gateway Universal Endpoint (`/v1/<account_id>/josh-ai-gateway`).
 
+## Worker vs Gateway Routing
+
+The `josh-edge-hub` Worker binds `AI_GATEWAY_ID = "josh-ai-gateway"` and advertises the gateway URLs and defaults via `GET /api/ai-gateway` and MCP `edge_ai_gateway_info`. Worker-internal calls (`src/voice.ts`, `src/triage.ts`, `src/shareCheck.ts`) currently invoke the `env.AI` Workers AI binding directly rather than passing `{ gateway: { id } }`; external non-clinical clients call `https://gateway.ai.cloudflare.com/v1/3595a7fd319d3f70688957006273406a/josh-ai-gateway`.
+
 ## Verification
 
-Run the live smoke test (cache `MISS -> HIT` + live fallback probe):
+Run the live smoke test from the `edge-platform` repository root (cache `MISS -> HIT` + live fallback probe; set `CF_AIG_TOKEN` in the environment on macOS/Linux, or store `HermesSecrets/CF_AI_GATEWAY_TOKEN` in Windows Credential Manager):
 
 ```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File C:\Users\joshs\Tools\cloudflare-edge-hub\scripts\test-ai-gateway.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/test-ai-gateway.ps1
 ```

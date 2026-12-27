@@ -19,7 +19,15 @@ import { checkStoreSendPatientData, matchesClinicalPolicy, redactSecrets as reda
 import { readEstopState } from "./estop";
 import { fetchTarget, resolveAccessAndBridgeAuth } from "./monitor";
 import { PAPERCLIP_CACHE_MAX_AGE_MS, readPaperclipIssueCache, searchCachedIssues } from "./paperclipIssueCache";
-import { searchDriveDirect, searchNotionDirect } from "./directSearch";
+import {
+  MAX_SEARCH_RESPONSE_BYTES,
+  ResponseTooLargeError,
+  readBoundedText,
+  resolveGithubSearchToken,
+  searchDriveDirect,
+  searchGithubDirect,
+  searchNotionDirect,
+} from "./directSearch";
 import { isWithheldChart } from "./withheldCharts";
 import {
   ALL_SEARCH_SOURCES,
@@ -104,7 +112,7 @@ export interface RunSearchOptions {
 export const SEARCH_EVERYWHERE_TOOL = {
   name: "search_everywhere",
   description:
-    "Read-only search across Josh's sources reachable from the cloud gateway (Notion, Google Drive, OneDrive, Zotero, Crosswalk, Paperclip, the small public part of the clinical library (never the main library), mail, Outlook calendars, files on Josh's PC by name, Supermemory, GitHub). Returns one merged list of short, filtered results (source, title, snippet, link, date; Supermemory hits name their space; PC and OneDrive files give name and path only) plus a status for each source; filter with sources, since and until. Open a result with that source's own tool. DoH OneDrive is never searched from the cloud. Results with a patient number beside a likely name are masked or dropped, and only dropped ones are counted. Names and clinical details without a number can still appear.",
+    "Read-only search across Josh's sources reachable from the cloud gateway (Notion, Google Drive, OneDrive, Zotero, Paperclip, the small public part of the clinical library (never the main library), mail, Outlook calendars, files on Josh's PC by name, Supermemory, GitHub; Crosswalk and notes are retired — use Supermemory and Paperclip). When the PC is off, configured read-only direct cloud fallbacks cover Notion, the Drive AI-Agent-Storage folder, and GitHub issues/PRs (excluding BigSimmo/PsychSift). Returns one merged list of short, filtered results (source, title, snippet, link, date; Supermemory hits name their space; PC and OneDrive files give name and path only) plus a status for each source; filter with sources, since and until. Open a result with that source's own tool. DoH OneDrive is never searched from the cloud. Results with a patient number beside a likely name are masked or dropped, and only dropped ones are counted. Names and clinical details without a number can still appear.",
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   inputSchema: {
     type: "object",
@@ -547,8 +555,8 @@ function mailboxOf(o: Record<string, unknown>): string {
  * - paperclip: Paperclip issues list on the same host and API key used for issue delivery (GET only).
  * - clinical_rag: the bound public RAG library (`PUBLIC_RAG_SEARCH.search`), i.e. the public tier only.
  */
-/** Sources with no cloud route of their own, asked through the PC search door (never the cloud-excluded ones). */
-export const PC_DOOR_SOURCES = ["notion", "drive", "onedrive_personal", "zotero", "notes", "crosswalk", "mail_archive", "supermemory", "github", "pc_files", "calendar_personal", "calendar_wa_health"] as const satisfies readonly SearchSourceName[];
+/** Sources with no cloud route of their own, asked through the PC search door (never cloud-excluded or retired ones). */
+export const PC_DOOR_SOURCES = ["notion", "drive", "onedrive_personal", "zotero", "mail_archive", "supermemory", "github", "pc_files", "calendar_personal", "calendar_wa_health"] as const satisfies readonly SearchSourceName[];
 /** The PC answers slower than a cloud API (Outlook, several upstreams); 8 s cut most of them off. */
 export const PC_BRIDGE_TIMEOUT_MS = 20000;
 /**
@@ -566,13 +574,22 @@ const OLD_TEXT_COPY = /\.(?:md|markdown|txt|jsonl?|html?|mmd|csv|xlsx?)\s*$|(?:^
 /** Sources whose results are documents, so a hidden flowchart could be one of them. */
 const FILE_SOURCES: ReadonlySet<SearchSourceName> = new Set(["notion", "drive", "onedrive_personal", "pc_files", "zotero"]);
 
-/** A GitHub result is allowed only when its link names a repository that is not excluded (case-insensitive). */
+/** A GitHub result is allowed only when every present link names a non-excluded GitHub repository (case-insensitive). */
 export function isAllowedGithubResult(o: Record<string, unknown>): boolean {
-  const link = genericRecord(o).link;
-  const m = link ? /^https:\/\/github\.com\/([^/?#]+)\/([^/?#]+)/i.exec(link) : null;
-  if (!m) return false;
-  const repo = `${m[1]}/${m[2]}`.toLowerCase();
-  return !SEARCH_EXCLUSIONS.github_excluded_repos.some((r) => r.toLowerCase() === repo);
+  const candidates = (["url", "link", "web_url", "webLink"] as const)
+    .map((k) => o[k])
+    .filter((v): v is string => typeof v === "string" && v.trim().length > 0);
+  if (!candidates.length) return false;
+  for (const raw of candidates) {
+    const forms = decodedSearchForms(raw.trim());
+    for (const form of forms) {
+      const m = /^https:\/\/github\.com\/([^/?#]+)\/([^/?#]+)/i.exec(form);
+      if (!m) return false;
+      const repo = `${m[1]}/${m[2].replace(/\.git$/i, "")}`.toLowerCase();
+      if (SEARCH_EXCLUSIONS.github_excluded_repos.some((r) => r.toLowerCase() === repo)) return false;
+    }
+  }
+  return true;
 }
 
 export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean } = {}): {
@@ -585,8 +602,8 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
     drive: "the cloud gateway has no Drive route",
     onedrive_personal: "the cloud gateway has no OneDrive route",
     zotero: "the cloud gateway only health-checks Zotero; no search route",
-    notes: "the cloud gateway has no Crosswalk notes route",
-    crosswalk: "the cloud gateway only health-checks the Crosswalk relay; no search route",
+    notes: "Crosswalk retired; use supermemory",
+    crosswalk: "Crosswalk retired; use paperclip",
     mail_archive: "the cloud gateway has no archive-index route; mail is searched live via mail_personal and mail_wa_health",
     supermemory: "Supermemory is searched through the PC door, which is not configured",
     github: "GitHub is searched through the PC door, which is not configured",
@@ -612,23 +629,49 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
     const resp = await fetch(`${baseUrl}${path}`, {
       method: "POST",
       redirect: "manual",
+      signal: AbortSignal.timeout(PC_BRIDGE_TIMEOUT_MS),
       headers,
       body: JSON.stringify(body),
     }).catch((err) => {
       throw pcDoor ? new PcDoorDownError("pc bridge unreachable") : err;
     });
-    if (pcDoor && resp.status >= 500) throw new PcDoorDownError(`pc bridge HTTP ${resp.status}`);
-    if (!resp.ok) throw new Error(`pc bridge HTTP ${resp.status}`);
-    return resp.json().catch((err) => {
-      // A reply cut off part way is the PC going away; a complete reply that is not JSON is a real fault.
-      throw pcDoor && !(err instanceof SyntaxError) ? new PcDoorDownError("pc bridge dropped the reply") : err;
+    if (pcDoor && resp.status >= 500) {
+      await resp.body?.cancel().catch(() => {});
+      throw new PcDoorDownError(`pc bridge HTTP ${resp.status}`);
+    }
+    if (!resp.ok) {
+      await resp.body?.cancel().catch(() => {});
+      throw new Error(`pc bridge HTTP ${resp.status}`);
+    }
+    const raw = await readBoundedText(resp, MAX_SEARCH_RESPONSE_BYTES, "pc bridge").catch((err) => {
+      if (err instanceof ResponseTooLargeError) throw err;
+      throw pcDoor ? new PcDoorDownError("pc bridge dropped the reply") : err;
     });
+    return JSON.parse(raw);
   };
 
   // Direct cloud routes for when the PC is off. Each is on only when its own read-only key is set.
-  const direct: Partial<Record<SearchSourceName, { keyName: string; key?: string; search: SearchAdapter }>> = {
-    notion: { keyName: "NOTION_SEARCH_TOKEN", key: env.NOTION_SEARCH_TOKEN, search: (args) => searchNotionDirect(env, args) },
-    drive: { keyName: "DRIVE_SEARCH_SA_KEY", key: env.DRIVE_SEARCH_SA_KEY, search: (args) => searchDriveDirect(env, args) },
+  const direct: Partial<Record<SearchSourceName, { keyName: string; maybeConfigured: boolean; isConfigured: () => Promise<boolean>; search: SearchAdapter; partialNote?: string }>> = {
+    notion: {
+      keyName: "NOTION_SEARCH_TOKEN",
+      maybeConfigured: Boolean(env.NOTION_SEARCH_TOKEN?.trim()),
+      isConfigured: async () => Boolean(env.NOTION_SEARCH_TOKEN?.trim()),
+      search: (args) => searchNotionDirect(env, args),
+    },
+    drive: {
+      keyName: "DRIVE_SEARCH_SA_KEY",
+      maybeConfigured: Boolean(env.DRIVE_SEARCH_SA_KEY?.trim()),
+      isConfigured: async () => Boolean(env.DRIVE_SEARCH_SA_KEY?.trim()),
+      search: (args) => searchDriveDirect(env, args),
+      partialNote: "the PC did not answer, and the direct route covers only the agents' folder, where nothing matched",
+    },
+    github: {
+      keyName: "GITHUB_RULES_READ_TOKEN",
+      maybeConfigured: Boolean(env.GITHUB_RULES_READ_TOKEN?.trim() || env.SS_GITHUB_RULES_READ_TOKEN),
+      isConfigured: async () => Boolean(await resolveGithubSearchToken(env)),
+      search: (args) => searchGithubDirect(env, args),
+      partialNote: "the PC did not answer, and the direct GitHub route covers only repos readable by GITHUB_RULES_READ_TOKEN, where nothing matched",
+    },
   };
   /** PC first; the direct route only when the PC does not answer. Sources without a direct route keep the PC alone. */
   const pcFirst = (source: SearchSourceName, askPc: SearchAdapter): SearchAdapter => {
@@ -649,26 +692,27 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
     const viaPc: SearchAdapter = async (args) => visible(await askPc(args));
     const route = direct[source];
     if (!route) return Object.assign(viaPc, { timeoutMs: PC_BRIDGE_TIMEOUT_MS });
-    const configured = Boolean(route.key?.trim());
     return Object.assign(
       async (args: SearchAdapterArgs) => {
         try {
-          return await (configured ? withTimeout(viaPc(args), PC_DOOR_WAIT_MS) : viaPc(args));
+          return await (route.maybeConfigured ? withTimeout(viaPc(args), PC_DOOR_WAIT_MS) : viaPc(args));
         } catch (err) {
           if (!(err instanceof PcDoorDownError || err instanceof SearchTimeoutError)) throw err;
-          if (!configured) throw new SourceUnavailableError(`${err.message}; direct route not configured (${route.keyName})`);
+          if (!route.maybeConfigured || !(await route.isConfigured())) {
+            throw new SourceUnavailableError(`${err.message}; direct route not configured (${route.keyName})`);
+          }
           // The PC wait can be long, so ESTOP is read again before anything new is contacted.
           if (await isGatewayEstopOn(env)) throw new SourceUnavailableError("ESTOP is on");
           if (matchesClinicalPolicy(args.query)) throw new Error("query not sent: direct routes take no patient details");
           const rows = await visible(await route.search(args));
-          // The direct Drive route sees only the agents' own folder, so finding nothing there is not "not in Drive".
-          if (source === "drive" && !rows.length && !options.hubOwner) {
-            throw new SourceUnavailableError("the PC did not answer, and the direct route covers only the agents' folder, where nothing matched");
+          // Partial direct routes never report 0 matches as "nothing exists anywhere".
+          if (route.partialNote && !rows.length && !options.hubOwner) {
+            throw new SourceUnavailableError(route.partialNote);
           }
           return rows;
         }
       },
-      { timeoutMs: configured ? PC_THEN_DIRECT_TIMEOUT_MS : PC_BRIDGE_TIMEOUT_MS },
+      { timeoutMs: route.maybeConfigured ? PC_THEN_DIRECT_TIMEOUT_MS : PC_BRIDGE_TIMEOUT_MS },
     );
   };
 
@@ -770,9 +814,16 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
       // with full descriptions, which on its 4 GB server ran past 20 s (Grok, 14 Dec 2026). A server that rejects the
       // limit (older version) gets the plain query.
       let resp = await get(`${url}&limit=${Math.max(1, Math.min(50, limit))}`);
-      if (resp.status === 400) resp = await get(url);
-      if (!resp.ok) throw new Error(`paperclip HTTP ${resp.status}`);
-      return extractRecords(await resp.json())
+      if (resp.status === 400) {
+        await resp.body?.cancel().catch(() => {});
+        resp = await get(url);
+      }
+      if (!resp.ok) {
+        await resp.body?.cancel().catch(() => {});
+        throw new Error(`paperclip HTTP ${resp.status}`);
+      }
+      const raw = await readBoundedText(resp, MAX_SEARCH_RESPONSE_BYTES, "paperclip");
+      return extractRecords(JSON.parse(raw))
         .slice(0, limit)
         .map(genericRecord);
     }, { timeoutMs: PAPERCLIP_TIMEOUT_MS });

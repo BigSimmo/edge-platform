@@ -3,9 +3,39 @@ import { ensureOpsSchema } from "./opsDb";
 import { renderMarkdownText } from "./browser";
 import { dispatchTelegramAlert } from "./alertBudget";
 import { sendTelegramAlert } from "./monitor";
-import { redactSecrets } from "./security";
+import { assertSafePublicUrl, redactSecrets } from "./security";
 
 const WATCHER_TIMEOUT_MS = 10000;
+const MAX_WATCHER_BYTES = 2 * 1024 * 1024;
+
+async function readBoundedHtml(resp: Response, maxBytes: number): Promise<string> {
+  if (!resp.body) return "";
+  const cl = Number(resp.headers.get("content-length") || "");
+  if (Number.isFinite(cl) && cl > maxBytes) {
+    await resp.body.cancel().catch(() => {});
+    throw new Error("response too large");
+  }
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: false, ignoreBOM: false });
+  let total = 0;
+  let out = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error("response too large");
+      }
+      out += decoder.decode(value, { stream: true });
+    }
+    return out + decoder.decode();
+  } finally {
+    reader.releaseLock();
+  }
+}
 
 /**
  * Hash-format version. Bump when the normalisation below changes so stored hashes from the
@@ -88,10 +118,14 @@ async function sha256Hex(text: string): Promise<string> {
 
 async function fetchWatcherContent(
   env: Env,
-  url: string,
+  rawUrl: string,
 ): Promise<{ status: number; text: string; via: "fetch" | "browser" }> {
+  const url = assertSafePublicUrl(rawUrl).toString();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), WATCHER_TIMEOUT_MS);
+  let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => controller.abort(), WATCHER_TIMEOUT_MS);
+  let status = 0;
+  let normalized = "";
+  let blocked = false;
   try {
     const resp = await fetch(url, {
       method: "GET",
@@ -102,31 +136,39 @@ async function fetchWatcherContent(
         accept: "text/html,application/xhtml+xml,text/plain",
       },
     });
-    const html = await resp.text();
-    const normalized = normalizePageText(html);
-    const blocked = isBlockedPage(normalized);
-    if (resp.ok && normalized.length >= 200 && !blocked) {
-      return { status: resp.status, text: normalized, via: "fetch" };
-    }
-    if (env.BROWSER && typeof env.BROWSER.quickAction === "function") {
-      try {
-        const rendered = await renderMarkdownText(env, url);
-        const cleanRendered = rendered.replace(/\s+/g, " ").trim().slice(0, 200000);
-        if (cleanRendered.length >= 100 && !isBlockedPage(cleanRendered)) {
-          return { status: 200, text: cleanRendered, via: "browser" };
-        }
-      } catch {
-        // Fall back to direct fetch result if browser rendering fails.
+    status = resp.status;
+    if (!resp.ok) {
+      await resp.body?.cancel().catch(() => {});
+    } else {
+      const html = await readBoundedHtml(resp, MAX_WATCHER_BYTES);
+      normalized = normalizePageText(html);
+      blocked = isBlockedPage(normalized);
+      if (normalized.length >= 200 && !blocked) {
+        return { status, text: normalized, via: "fetch" };
       }
     }
-    if (!resp.ok) {
-      throw new Error(`HTTP ${resp.status}`);
-    }
-    if (blocked) throw new Error("The site showed a blocked or human-check page");
-    return { status: resp.status, text: normalized, via: "fetch" };
   } finally {
-    clearTimeout(timer);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
   }
+  if (env.BROWSER && typeof env.BROWSER.quickAction === "function") {
+    try {
+      const rendered = await renderMarkdownText(env, url);
+      const cleanRendered = rendered.replace(/\s+/g, " ").trim().slice(0, 200000);
+      if (cleanRendered.length >= 100 && !isBlockedPage(cleanRendered)) {
+        return { status: 200, text: cleanRendered, via: "browser" };
+      }
+    } catch {
+      // Fall back to direct fetch result if browser rendering fails.
+    }
+  }
+  if (status < 200 || status >= 300) {
+    throw new Error(`HTTP ${status}`);
+  }
+  if (blocked) throw new Error("The site showed a blocked or human-check page");
+  return { status, text: normalized, via: "fetch" };
 }
 
 export async function listWatchers(env: Env): Promise<WatcherSnapshotRow[]> {

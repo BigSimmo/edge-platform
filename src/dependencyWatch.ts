@@ -90,6 +90,35 @@ export function isMajorBump(from: string, to: string): boolean {
   return a !== null && b !== null && b > a;
 }
 
+async function readBoundedBody(res: Response, maxBytes: number): Promise<string> {
+  if (!res.body) return "";
+  const cl = Number(res.headers.get("content-length") || "");
+  if (Number.isFinite(cl) && cl > maxBytes) {
+    await res.body.cancel().catch(() => {});
+    throw new Error("response too large");
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: false, ignoreBOM: false });
+  let total = 0;
+  let out = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error("response too large");
+      }
+      out += decoder.decode(value, { stream: true });
+    }
+    return out + decoder.decode();
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 async function getJson(url: string, timeoutMs: number): Promise<unknown> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -99,8 +128,7 @@ async function getJson(url: string, timeoutMs: number): Promise<unknown> {
       await res.body?.cancel().catch(() => {});
       throw new Error(`HTTP ${res.status}`);
     }
-    const text = await res.text();
-    if (text.length > DEPENDENCY_MAX_BODY_BYTES) throw new Error("response too large");
+    const text = await readBoundedBody(res, DEPENDENCY_MAX_BODY_BYTES);
     return JSON.parse(text);
   } finally {
     clearTimeout(timer);

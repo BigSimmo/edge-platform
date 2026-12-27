@@ -38,10 +38,24 @@ Cloud profiles (`hermes-cloud`, `openclaw`, `grok`, `dot`, the four `*-search` l
 
 A missing or unknown header still authenticates with the bearer token and silently scopes the caller as `anonymous`. After wiring a client, confirm `tools/list` includes the tools that profile is meant to have (for Hermes Cloud and OpenClaw Cloud: `search_everywhere`, `mail_outlook_search`, and `edge_pc_readonly_cmd` when that command is enabled). The hub has no mail read or draft tool: cloud agents read and draft mail through the Josh Mail MCP (`https://mcp.joshsimpson.me/mail/mcp`).
 
-## Pre-flight Status (Hermes Cloud Read-Only Check)
+### Scoped per-agent bearers (preferred over the shared token)
 
-Checked on Hermes Cloud (`dispatch-cloud.ps1 -Session cloud-ops`, read-only):
-- `EDGE_HUB_TOKEN` is **not** currently present in the Hermes Cloud shell, gateway environment, or `/opt/data/.env`.
+- **Search-only (`EDGE_CLIENT_TOKENS`):** JSON map of `{"<search-profile>":"<bearer>"}` limited to `hermes-cloud-search`, `openclaw-search`, `dot-search`, and `grok-search`. Exposes `search_everywhere` only; headers cannot override the bound profile.
+- **Heartbeat-only (`HUB_CHECKIN_KEYS`):** JSON map of `{"<agent>":"<lowercase hex sha256>"}`. When the agent maps to a heartbeat-allowlisted profile (`hermes-cloud`, `openclaw`, `grok`, or local profiles), the bearer works on `/mcp` strictly for `edge_checkin` bound to that exact agent id.
+
+### `search_everywhere` cloud fallbacks and retired sources
+
+- `notes` and `crosswalk` are retired (use `supermemory` and `paperclip`) and are no longer forwarded to the PC door.
+- `onedrive_doh` is always excluded on the cloud door.
+- When the PC door is unreachable, timed out, or reports a source unavailable (never on an ESTOP or refusal), opt-in read-only direct fallbacks run when their existing secret is bound:
+  - `notion` via `NOTION_SEARCH_TOKEN` (shared pages only)
+  - `drive` via `DRIVE_SEARCH_SA_KEY` (`AI-Agent-Storage` folder, metadata-only names search)
+  - `github` via `GITHUB_RULES_READ_TOKEN` / `SS_GITHUB_RULES_READ_TOKEN` (issues/PRs only under `org:BigSimmo`, excluding `BigSimmo/PsychSift`)
+
+## Pre-flight Status (Historical Read-Only Snapshot)
+
+Last recorded on Hermes Cloud via Windows `dispatch-cloud.ps1 -Session cloud-ops` (read-only; re-verify live before changing host configs):
+- `EDGE_HUB_TOKEN` was not present in the Hermes Cloud shell, gateway environment, or `/opt/data/.env`.
 - `/opt/data/config.yaml` already uses `mcp_servers.<name>` entries with `url`, `headers`, `enabled`, `timeout`, `connect_timeout`, and `tools`.
 - OpenClaw Cloud runs on a separate host (not present on the Hermes Cloud host).
 

@@ -5,10 +5,12 @@ import { observedMonitorStatus } from "./monitorStatus";
 import { collectHealth } from "./health";
 import { buildEstateHealthSummary } from "./estateHealth";
 import {
+  PayloadTooLargeError,
   assertSafePublicUrl,
   checkObjectStoreSendPatientData,
   checkStoreSendPatientData,
   jsonResponse,
+  readBoundedBytes,
   redactSecrets,
   requireResolvedBearerAuth,
   validatePcMailCommand,
@@ -39,26 +41,31 @@ import {
 } from "./clientPolicy";
 import { resolveAccessAndBridgeAuth } from "./monitor";
 import { SEARCH_EVERYWHERE_TOOL, buildCloudSearchAdapters, runSearchEverywhere } from "./searchEverywhere";
+import { readBoundedText } from "./directSearch";
 
 export function getAiGatewayInfo(env: Env) {
-  const accountId = env.CF_ACCOUNT_ID;
-  const gatewayId = env.AI_GATEWAY_ID;
+  const accountId = (env.CF_ACCOUNT_ID || "").trim() || "unconfigured";
+  const gatewayId = (env.AI_GATEWAY_ID || "").trim() || "josh-ai-gateway";
   const baseUrl = `https://gateway.ai.cloudflare.com/v1/${accountId}/${gatewayId}`;
   return {
     accountId,
     gatewayId,
     baseUrl,
     compatEndpoint: `${baseUrl}/compat`,
+    chatCompletionsEndpoint: `${baseUrl}/compat/chat/completions`,
     providers: {
       openai: `${baseUrl}/openai`,
       anthropic: `${baseUrl}/anthropic`,
       googleAiStudio: `${baseUrl}/google-ai-studio`,
       workersAi: `${baseUrl}/workers-ai`,
     },
+    dynamicRoutes: ["dynamic/non-clinical-default", "dynamic/non-clinical-fallback-probe"],
+    scope: "non-clinical only",
     authenticationRequired: true,
     authHeader: "cf-aig-authorization: Bearer <CF_AIG_TOKEN>",
     cacheTtlSeconds: 300,
     rateLimit: "60 req / 60s (sliding)",
+    retries: { maxAttempts: 3, delayMs: 500, backoff: "exponential" },
   };
 }
 
@@ -115,7 +122,7 @@ const MCP_TOOLS = [
   {
     name: "edge_monitor_check",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-    description: "Run an immediate health check against Paperclip Hub, OpenClaw Cloud, Crosswalk Relay, Mail MCP, Clinical RAG, and Zotero MCP.",
+    description: "Run an immediate health check against active monitored targets (Paperclip Hub, OpenClaw Cloud, Mail MCP, Clinical RAG, Zotero MCP, and configured app endpoints).",
     inputSchema: {
       type: "object",
       properties: {},
@@ -199,7 +206,8 @@ const MCP_TOOLS = [
         maxAttempts: {
           type: "integer",
           minimum: 1,
-          description: "Optional max attempts for inbox-deliver or pc-cmd-deliver",
+          maximum: 5,
+          description: "Optional max attempts for inbox-deliver or pc-cmd-deliver (1-5)",
         },
         notify: { type: "boolean", description: "Send Telegram notifications" },
       },
@@ -650,6 +658,11 @@ async function executeTool(
     }
 
     case "mail_outlook_search": {
+      const query = typeof args.query === "string" ? args.query.trim() : "";
+      if (!query) throw new Error("query is required");
+      if (query.length > 300) throw new Error("query is over 300 characters");
+      const rawLimit = Number.parseInt(String(args.limit ?? 25), 10);
+      const limit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(25, rawLimit) : 25;
       const auth = await resolveAccessAndBridgeAuth(env);
       if (!auth.mailMcpToken) {
         throw new Error("MAIL_MCP_TOKEN not configured");
@@ -665,13 +678,16 @@ async function executeTool(
       const resp = await fetch(`${baseUrl}/api/mail/search`, {
         method: "POST",
         redirect: "manual",
+        signal: AbortSignal.timeout(20_000),
         headers,
-        body: JSON.stringify(args),
+        body: JSON.stringify({ query, limit }),
       });
       if (!resp.ok) {
+        await resp.body?.cancel().catch(() => {});
         throw new Error(`mail-mcp HTTP ${resp.status}`);
       }
-      return await resp.json();
+      const raw = await readBoundedText(resp, 512 * 1024, "mail-mcp");
+      return JSON.parse(raw);
     }
 
     case "search_everywhere": {
@@ -709,8 +725,14 @@ export async function handleMcp(request: Request, env: Env): Promise<Response> {
 
   let body: JsonRpcRequest;
   try {
-    body = (await request.json()) as JsonRpcRequest;
-  } catch {
+    // 7.5 MiB matches POST /api/share/create (5 MiB binary encoded as base64 JSON).
+    const rawBytes = await readBoundedBytes(request, 7_500_000);
+    const rawText = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(rawBytes);
+    body = JSON.parse(rawText) as JsonRpcRequest;
+  } catch (err) {
+    if (err instanceof PayloadTooLargeError) {
+      return jsonResponse({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request body too large" } }, 413);
+    }
     return jsonResponse({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400);
   }
 

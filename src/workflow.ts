@@ -2,8 +2,10 @@ import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloud
 import type { Env, JobPayload, ProbeResult } from "./types";
 import {
   assertSafePublicUrl,
+  checkStoreSendPatientData,
   redactSecrets,
 } from "./security";
+import { readStopGate } from "./estop";
 import { getHubState } from "./state";
 import { renderMarkdownText } from "./browser";
 import {
@@ -30,6 +32,8 @@ export class EdgeJobWorkflow extends WorkflowEntrypoint<Env, JobPayload> {
         return this.runInboxDeliver(payload, step);
       case "pc-cmd-deliver":
         return this.runPcCmdDeliver(payload, step);
+      default:
+        throw new Error(`Unknown workflow kind: ${String((payload as { kind?: unknown })?.kind ?? "")}`);
     }
   }
 
@@ -105,12 +109,20 @@ export class EdgeJobWorkflow extends WorkflowEntrypoint<Env, JobPayload> {
       const content = await step.do(
         `fetch-url-${idx}`,
         { retries: { limit: 2, delay: "5 seconds" } },
-        async () => (await renderMarkdownText(this.env, safeUrl)).slice(0, 1200),
+        async () => {
+          const text = (await renderMarkdownText(this.env, safeUrl)).slice(0, 1200);
+          return checkStoreSendPatientData(text).blocked
+            ? "[withheld: matched patient filter]"
+            : text;
+        },
       );
       pages.push({ url: safeUrl, content });
     }
 
-    const title = redactSecrets((payload.title || `URL Research (${urls.length})`).trim()).slice(0, 200);
+    const rawTitle = (payload.title || `URL Research (${urls.length})`).trim();
+    const title = checkStoreSendPatientData(rawTitle).blocked
+      ? `URL Research (${urls.length})`
+      : redactSecrets(rawTitle).slice(0, 200);
     const body = redactSecrets(
       pages.map((p, i) => `## ${i + 1}. ${p.url}\n${p.content}`).join("\n\n"),
     ).slice(0, 4000);
@@ -151,10 +163,19 @@ export class EdgeJobWorkflow extends WorkflowEntrypoint<Env, JobPayload> {
         : 3;
     const maxAttempts = Math.max(1, Math.min(5, rawAttempts));
 
-    let lastOutcome = { healthy: false, checked: 0, delivered: 0, failed: 0 };
+    let lastOutcome: { healthy: boolean; checked: number; delivered: number; failed: number; stopped?: boolean } = {
+      healthy: false,
+      checked: 0,
+      delivered: 0,
+      failed: 0,
+    };
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       lastOutcome = await step.do(`deliver-attempt-${attempt}`, async () => {
+        const estop = await readStopGate(this.env);
+        if (estop.stopped || estop.corrupt) {
+          return { healthy: false, checked: 0, delivered: 0, failed: 0, stopped: true };
+        }
         const paperclipTarget = (await buildMonitorTargetsAsync(this.env)).find(
           (t) => t.name === "paperclip-hub",
         );
@@ -168,6 +189,10 @@ export class EdgeJobWorkflow extends WorkflowEntrypoint<Env, JobPayload> {
         const flush = await flushPaperclipInbox(this.env);
         return { healthy: true, ...flush };
       });
+
+      if (lastOutcome.stopped) {
+        return { kind: "inbox-deliver" as const, attempts: attempt, ...lastOutcome };
+      }
 
       if (lastOutcome.healthy && (lastOutcome.checked === 0 || lastOutcome.failed === 0)) {
         return { kind: "inbox-deliver" as const, attempts: attempt, ...lastOutcome };
@@ -191,10 +216,19 @@ export class EdgeJobWorkflow extends WorkflowEntrypoint<Env, JobPayload> {
         : 3;
     const maxAttempts = Math.max(1, Math.min(5, rawAttempts));
 
-    let lastOutcome = { healthy: false, checked: 0, delivered: 0, failed: 0 };
+    let lastOutcome: { healthy: boolean; checked: number; delivered: number; failed: number; stopped?: boolean } = {
+      healthy: false,
+      checked: 0,
+      delivered: 0,
+      failed: 0,
+    };
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       lastOutcome = await step.do(`pc-cmd-attempt-${attempt}`, async () => {
+        const estop = await readStopGate(this.env);
+        if (estop.stopped || estop.corrupt) {
+          return { healthy: false, checked: 0, delivered: 0, failed: 0, stopped: true };
+        }
         const mailTarget = (await buildMonitorTargetsAsync(this.env)).find((t) => t.name === "mail-mcp");
         if (!mailTarget) {
           return { healthy: false, checked: 0, delivered: 0, failed: 1 };
@@ -206,6 +240,10 @@ export class EdgeJobWorkflow extends WorkflowEntrypoint<Env, JobPayload> {
         const flush = await flushPcMailCommandQueue(this.env);
         return { healthy: true, ...flush };
       });
+
+      if (lastOutcome.stopped) {
+        return { kind: "pc-cmd-deliver" as const, attempts: attempt, ...lastOutcome };
+      }
 
       if (lastOutcome.healthy && (lastOutcome.checked === 0 || lastOutcome.failed === 0)) {
         return { kind: "pc-cmd-deliver" as const, attempts: attempt, ...lastOutcome };

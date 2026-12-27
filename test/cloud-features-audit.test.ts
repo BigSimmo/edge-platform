@@ -1,0 +1,547 @@
+// Audit tests for cloud features: direct search, search exclusions, MCP, browser, workflow, watchers, voice, email, dependency watch.
+// All fixtures are synthetic; no real mail, tokens, clinical or patient data.
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { runBrowserAction, renderMarkdownText } from "../src/browser.ts";
+import { DEPENDENCY_MAX_BODY_BYTES, DEPENDENCY_PROVIDERS, runDependencyWatchIfDue } from "../src/dependencyWatch.ts";
+import {
+  MAX_SEARCH_RESPONSE_BYTES,
+  searchDriveDirect,
+  searchGithubDirect,
+  searchNotionDirect,
+} from "../src/directSearch.ts";
+import { extractPlainTextFromRawEmail, handleIncomingEmail } from "../src/email.ts";
+import { setGlobalEstop } from "../src/estop.ts";
+import { handleHubSearch } from "../src/hubSearch.ts";
+import { getAiGatewayInfo, handleMcp } from "../src/mcp.ts";
+import {
+  PC_DOOR_SOURCES,
+  buildCloudSearchAdapters,
+  isAllowedGithubResult,
+  runSearchEverywhere,
+} from "../src/searchEverywhere.ts";
+import { SEARCH_EXCLUSIONS } from "../src/searchExclusions.ts";
+import { transcribeAndStructureVoice } from "../src/voice.ts";
+import { checkWatchers } from "../src/watchers.ts";
+import { EdgeJobWorkflow } from "../src/workflow.ts";
+import type { Env } from "../src/types.ts";
+
+function memKV() {
+  const m = new Map<string, string>();
+  return {
+    get: async (k: string) => m.get(k) ?? null,
+    put: async (k: string, v: string) => void m.set(k, String(v)),
+    delete: async (k: string) => void m.delete(k),
+    list: async () => ({ keys: [...m.keys()].map((name) => ({ name })), list_complete: true, cursor: "" }),
+    m,
+  };
+}
+
+function memD1(): D1Database {
+  const db = new DatabaseSync(":memory:");
+  const stmt = (sql: string, args: unknown[] = []): unknown => ({
+    bind: (...a: unknown[]) => stmt(sql, a),
+    run: async () => {
+      if (!args.length && /;\s*\S/.test(sql)) {
+        db.exec(sql);
+        return { success: true, meta: { changes: 0 } };
+      }
+      const r = db.prepare(sql).run(...(args as []));
+      return { success: true, meta: { changes: Number(r.changes) } };
+    },
+    first: async () => db.prepare(sql).get(...(args as [])) ?? null,
+    all: async () => ({ success: true, results: db.prepare(sql).all(...(args as [])), meta: {} }),
+  });
+  return {
+    prepare: (sql: string) => stmt(sql),
+    batch: async (list: Array<{ run: () => Promise<unknown> }>) => Promise.all(list.map((s) => s.run())),
+    exec: async (sql: string) => { db.exec(sql); },
+  } as unknown as D1Database;
+}
+
+function streamResponse(chunkBytes: number, chunks: number, opts: { status?: number; onCancel?: () => void; contentType?: string } = {}): Response {
+  let sent = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (sent >= chunks) {
+        controller.close();
+        return;
+      }
+      sent += 1;
+      controller.enqueue(new Uint8Array(chunkBytes).fill(65));
+    },
+    cancel() {
+      opts.onCancel?.();
+    },
+  });
+  return new Response(body, {
+    status: opts.status ?? 200,
+    headers: { "content-type": opts.contentType ?? "application/json" },
+  });
+}
+
+describe("directSearch & searchEverywhere hardening", () => {
+  it("cancels oversized Notion responses and clamps page_size", async () => {
+    const realFetch = globalThis.fetch;
+    let cancelled = false;
+    let sentBody = "";
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      sentBody = String(init?.body ?? "");
+      if (sentBody.includes("big")) {
+        return streamResponse(512 * 1024, 10, { onCancel: () => { cancelled = true; } });
+      }
+      return Response.json({
+        results: [
+          {
+            id: "n1",
+            url: "javascript:alert(1)",
+            last_edited_time: "2026-12-20T00:00:00Z",
+            title: [{ plain_text: "Safe title" }],
+          },
+        ],
+      });
+    }) as typeof fetch;
+    try {
+      const env = { NOTION_SEARCH_TOKEN: "fixture-notion" } as unknown as Env;
+      await assert.rejects(() => searchNotionDirect(env, { query: "big", limit: 500 }), /oversized/);
+      assert.equal(cancelled, true);
+      const rows = await searchNotionDirect(env, { query: "ok", limit: 500 });
+      assert.equal(JSON.parse(sentBody).page_size, 100);
+      assert.equal(rows[0].link, undefined, "non-https Notion link dropped");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("validates Drive ISO dates and non-string parents", async () => {
+    const { generateKeyPairSync } = await import("node:crypto");
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const env = {
+      DRIVE_SEARCH_SA_KEY: JSON.stringify({
+        client_email: "sa@example.test",
+        private_key: privateKey.export({ type: "pkcs8", format: "pem" }),
+      }),
+    } as unknown as Env;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const u = String(input);
+      if (u === "https://oauth2.googleapis.com/token") return Response.json({ access_token: "tok" });
+      if (u.includes("mimeType+%3D")) return Response.json({ files: [] });
+      return Response.json({ files: [{ id: "f1", name: "Bad parent", parents: [12345] }] });
+    }) as typeof fetch;
+    try {
+      await assert.rejects(
+        () => searchDriveDirect(env, { query: "x", limit: 5, since: "2026-01-01' or name contains 'y" }),
+        /invalid since date/,
+      );
+      const rows = await searchDriveDirect(env, { query: "x", limit: 5, since: null });
+      assert.deepEqual(rows, []);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("supports opt-in read-only GitHub issues/PRs fallback with strict exclusions and scope stripping", async () => {
+    const realFetch = globalThis.fetch;
+    const seenUrls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      seenUrls.push(url);
+      if (url.startsWith("https://pc.example.test/")) return new Response("down", { status: 530 });
+      if (url.startsWith("https://api.github.com/search/issues?")) {
+        return Response.json({
+          items: [
+            {
+              id: 1,
+              number: 42,
+              title: "Fix cache",
+              body: "routine",
+              url: "https://api.github.com/repos/BigSimmo/edge-platform/issues/42",
+              repository_url: "https://api.github.com/repos/BigSimmo/edge-platform",
+              html_url: "https://github.com/BigSimmo/edge-platform/pull/42",
+              updated_at: "2026-12-20T00:00:00Z",
+            },
+            {
+              id: 2,
+              number: 9,
+              title: "Excluded repo",
+              body: "x",
+              url: "https://api.github.com/repos/BigSimmo/PsychSift/issues/9",
+              repository_url: "https://api.github.com/repos/BigSimmo/PsychSift",
+              html_url: "https://github.com/BigSimmo/PsychSift/issues/9",
+            },
+            {
+              id: 3,
+              number: 10,
+              title: "Other org",
+              body: "x",
+              url: "https://api.github.com/repos/OtherOrg/demo/issues/10",
+              repository_url: "https://api.github.com/repos/OtherOrg/demo",
+              html_url: "https://github.com/OtherOrg/demo/issues/10",
+            },
+            {
+              id: 4,
+              number: 11,
+              title: "Patient leak",
+              body: "UMRN A1234567 Patient: Jane Citizen",
+              url: "https://api.github.com/repos/BigSimmo/edge-platform/issues/11",
+              repository_url: "https://api.github.com/repos/BigSimmo/edge-platform",
+              html_url: "https://github.com/BigSimmo/edge-platform/issues/11",
+            },
+            {
+              id: 5,
+              number: 12,
+              title: "Spoofed html_url",
+              body: "x",
+              url: "https://api.github.com/repos/BigSimmo/edge-platform/issues/12",
+              repository_url: "https://api.github.com/repos/BigSimmo/PsychSift",
+              html_url: "https://github.com/BigSimmo/edge-platform/issues/12",
+            },
+            {
+              id: 6,
+              number: 13,
+              title: "Late patient leak",
+              body: `${"x".repeat(4200)} UMRN A7654321 Patient: John Sample`,
+              url: "https://api.github.com/repos/BigSimmo/edge-platform/issues/13",
+              repository_url: "https://api.github.com/repos/BigSimmo/edge-platform",
+              html_url: "https://github.com/BigSimmo/edge-platform/issues/13",
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected ${url}`);
+    }) as typeof fetch;
+    try {
+      const env = {
+        OAUTH_KV: memKV(),
+        MAIL_MCP_URL: "https://pc.example.test",
+        MAIL_MCP_TOKEN: "pc-tok",
+        SS_GITHUB_RULES_READ_TOKEN: { get: async () => "gh-fixture-token" },
+      } as unknown as Env;
+      const out = await runSearchEverywhere(
+        env,
+        { query: "cache (repo:BigSimmo/PsychSift) org:OtherOrg", sources: ["github"] },
+        { client: "dot-search", audit: () => {}, ...buildCloudSearchAdapters(env) },
+      );
+      assert.equal(out.sources.github.status, "ok");
+      assert.equal(out.sources.github.count, 1);
+      assert.equal(out.dropped.patient, 2);
+      assert.equal(out.results[0].title, "BigSimmo/edge-platform#42 Fix cache");
+      assert.ok(!JSON.stringify(out.results).includes("A7654321"));
+      assert.ok(!JSON.stringify(out.results).includes("John Sample"));
+      const q = new URL(seenUrls.find((u) => u.includes("api.github.com"))!).searchParams.get("q") ?? "";
+      assert.ok(q.includes("org:BigSimmo"));
+      assert.ok(q.includes("-repo:BigSimmo/PsychSift"));
+      assert.ok(!q.includes("org:OtherOrg"));
+      assert.ok(!q.includes("(repo:"));
+
+      // Unconfigured token makes zero GitHub calls.
+      seenUrls.length = 0;
+      const unconf = { OAUTH_KV: memKV(), MAIL_MCP_URL: "https://pc.example.test", MAIL_MCP_TOKEN: "pc-tok" } as unknown as Env;
+      const outUnconf = await runSearchEverywhere(
+        unconf,
+        { query: "cache", sources: ["github"] },
+        { client: "dot-search", audit: () => {}, ...buildCloudSearchAdapters(unconf) },
+      );
+      assert.equal(outUnconf.sources.github.status, "unavailable");
+      assert.match(outUnconf.sources.github.reason ?? "", /GITHUB_RULES_READ_TOKEN/);
+      assert.ok(seenUrls.every((u) => !u.includes("api.github.com")));
+
+      // 0 matches on direct route reports unavailable (not ok:0) for non-owner.
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        if (String(input).startsWith("https://pc.example.test/")) return new Response("down", { status: 530 });
+        return Response.json({ items: [] });
+      }) as typeof fetch;
+      const empty = await runSearchEverywhere(
+        env,
+        { query: "nothing", sources: ["github"] },
+        { client: "dot-search", audit: () => {}, ...buildCloudSearchAdapters(env) },
+      );
+      assert.equal(empty.sources.github.status, "unavailable");
+
+      // ESTOP stops direct GitHub route before calling GitHub.
+      const stoppedEnv = { ...env, OAUTH_KV: memKV() } as unknown as Env;
+      await setGlobalEstop(stoppedEnv, { setBy: "test", source: "cli" });
+      let ghCalled = false;
+      globalThis.fetch = (async () => { ghCalled = true; return Response.json({ items: [] }); }) as typeof fetch;
+      const stopped = await runSearchEverywhere(
+        stoppedEnv,
+        { query: "cache", sources: ["github"] },
+        { client: "dot-search", audit: () => {}, ...buildCloudSearchAdapters(stoppedEnv) },
+      );
+      assert.equal(stopped.estop, true);
+      assert.equal(ghCalled, false);
+
+      // Direct call with unset token throws.
+      await assert.rejects(() => searchGithubDirect({} as Env, { query: "x", limit: 5, since: null }), /not configured/);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("retires notes/crosswalk cleanly and closes isAllowedGithubResult bypasses", async () => {
+    assert.match(SEARCH_EXCLUSIONS.sources.notes, /^Retired/);
+    assert.match(SEARCH_EXCLUSIONS.sources.crosswalk, /^Retired/);
+    assert.equal((PC_DOOR_SOURCES as readonly string[]).includes("notes"), false);
+    assert.equal((PC_DOOR_SOURCES as readonly string[]).includes("crosswalk"), false);
+    assert.equal(isAllowedGithubResult({ url: "https://github.com/BigSimmo/PsychSift.git/issues/1" }), false);
+    assert.equal(isAllowedGithubResult({ url: "https://github.com/BigSimmo/Psych%53ift/issues/1" }), false);
+    assert.equal(
+      isAllowedGithubResult({ url: "https://github.com/BigSimmo/demo/issues/1", link: "https://github.com/BigSimmo/PsychSift/issues/1" }),
+      false,
+    );
+
+    const env = { OAUTH_KV: memKV(), MAIL_MCP_URL: "https://pc.example.test", MAIL_MCP_TOKEN: "t" } as unknown as Env;
+    const { adapters, unavailable } = buildCloudSearchAdapters(env);
+    assert.equal(adapters.notes, undefined);
+    assert.equal(adapters.crosswalk, undefined);
+    assert.match(unavailable.notes ?? "", /supermemory/i);
+    assert.match(unavailable.crosswalk ?? "", /paperclip/i);
+    assert.ok(MAX_SEARCH_RESPONSE_BYTES >= 1024 * 1024);
+  });
+
+  it("accepts mixed-case Application/JSON content-type in handleHubSearch", async () => {
+    const req = new Request("https://hub.example.test/hub-api/search", {
+      method: "POST",
+      headers: { "content-type": "Application/JSON; charset=utf-8" },
+      body: JSON.stringify({ query: "test" }),
+    });
+    const res = await handleHubSearch(req, {} as Env);
+    assert.equal(res.status, 401);
+  });
+});
+
+describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch hardening", () => {
+  it("hardens getAiGatewayInfo, tool descriptions/schema, mail_outlook_search, and MCP request size limit", async () => {
+    const info = getAiGatewayInfo({ CF_ACCOUNT_ID: "  ", AI_GATEWAY_ID: "" } as Env);
+    assert.equal(info.accountId, "unconfigured");
+    assert.equal(info.gatewayId, "josh-ai-gateway");
+    assert.equal(info.chatCompletionsEndpoint, "https://gateway.ai.cloudflare.com/v1/unconfigured/josh-ai-gateway/compat/chat/completions");
+    assert.deepEqual(info.dynamicRoutes, ["dynamic/non-clinical-default", "dynamic/non-clinical-fallback-probe"]);
+    assert.equal(info.scope, "non-clinical only");
+
+    const env = {
+      EDGE_HUB_TOKEN: "mcp-tok",
+      MAIL_MCP_URL: "https://mail.example.test",
+      MAIL_MCP_TOKEN: "mail-tok",
+    } as unknown as Env;
+    const listResp = await handleMcp(
+      new Request("https://edge.example.test/mcp", {
+        method: "POST",
+        headers: { authorization: "Bearer mcp-tok", "x-edge-client-id": "openclaw", "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      }),
+      env,
+    );
+    const listJson = (await listResp.json()) as { result: { tools: Array<{ name: string; description: string; inputSchema: { properties: Record<string, { maximum?: number }> } }> } };
+    const mon = listJson.result.tools.find((t) => t.name === "edge_monitor_check")!;
+    assert.doesNotMatch(mon.description, /crosswalk/i);
+    const wf = listJson.result.tools.find((t) => t.name === "edge_workflow_start")!;
+    assert.equal(wf.inputSchema.properties.maxAttempts.maximum, 5);
+
+    // Oversized MCP request returns HTTP 413.
+    const bigReq = new Request("https://edge.example.test/mcp", {
+      method: "POST",
+      headers: { authorization: "Bearer mcp-tok", "content-type": "application/json" },
+      body: "a".repeat(7_500_010),
+    });
+    const bigResp = await handleMcp(bigReq, env);
+    assert.equal(bigResp.status, 413);
+
+    // mail_outlook_search sanitizes body and clamps limit.
+    const realFetch = globalThis.fetch;
+    let mailBody = "";
+    globalThis.fetch = (async (_u: RequestInfo | URL, init?: RequestInit) => {
+      mailBody = String(init?.body ?? "");
+      return Response.json({ results: [] });
+    }) as typeof fetch;
+    try {
+      const ok = await handleMcp(
+        new Request("https://edge.example.test/mcp", {
+          method: "POST",
+          headers: { authorization: "Bearer mcp-tok", "x-edge-client-id": "openclaw", "content-type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: { name: "mail_outlook_search", arguments: { query: "  roster  ", limit: 999, extra: "drop-me" } },
+          }),
+        }),
+        env,
+      );
+      assert.equal(ok.status, 200);
+      assert.deepEqual(JSON.parse(mailBody), { query: "roster", limit: 25 });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("redacts browser errors and rejects oversized browser responses", async () => {
+    let cancelled = false;
+    const fakeSecret = ["sk", "proj", "browserSecret1234567890"].join("-");
+    const envErr = {
+      BROWSER: {
+        quickAction: async () => new Response(`fail ${fakeSecret}`, { status: 500 }),
+      },
+    } as unknown as Env;
+    const errResp = await runBrowserAction(envErr, "markdown", "https://example.com");
+    const errText = await errResp.text();
+    assert.equal(errResp.status, 500);
+    assert.ok(!errText.includes(fakeSecret));
+
+    const envBig = {
+      BROWSER: {
+        quickAction: async () => streamResponse(512 * 1024, 10, { onCancel: () => { cancelled = true; }, contentType: "text/plain" }),
+      },
+    } as unknown as Env;
+    const bigResp = await runBrowserAction(envBig, "content", "https://example.com");
+    assert.equal(bigResp.status, 502);
+    assert.equal(cancelled, true);
+
+    await assert.rejects(() => renderMarkdownText(envErr, "https://example.com"), (err: Error) => !err.message.includes(fakeSecret));
+  });
+
+  it("workflow rejects unknown kinds, withholds patient-looking scraped pages, and stops on ESTOP", async () => {
+    const step = { do: async (_name: string, _optsOrFn: unknown, maybeFn?: () => Promise<unknown>) => (maybeFn ? maybeFn() : (_optsOrFn as () => Promise<unknown>)()), sleep: async () => {} };
+    const enqueued: Array<{ title: string; body: string }> = [];
+    const env = {
+      OAUTH_KV: memKV(),
+      HUB_STATE: {
+        idFromName: () => "p",
+        get: () => ({
+          recentStop: async () => null,
+          enqueueItem: async (item: { title: string; body: string }) => { enqueued.push(item); return item; },
+        }),
+      },
+      BROWSER: { quickAction: async () => Response.json({ result: "UMRN A1234567 Patient: Jane Citizen" }) },
+    } as unknown as Env;
+    const wf = new (EdgeJobWorkflow as unknown as new (ctx: unknown, env: Env) => { run: (e: unknown, s: unknown) => Promise<unknown> })({}, env);
+    await assert.rejects(() => wf.run({ instanceId: "i0", payload: { kind: "unknown" } }, step), /Unknown workflow kind/);
+
+    await wf.run({ instanceId: "i1", payload: { kind: "url-research", urls: ["https://example.com/a"], title: "Patient: Jane Citizen UMRN A1234567" } }, step);
+    assert.equal(enqueued.length, 1);
+    assert.equal(enqueued[0].title, "URL Research (1)");
+    assert.match(enqueued[0].body, /withheld: matched patient filter/);
+    assert.ok(!enqueued[0].body.includes("A1234567"));
+
+    await setGlobalEstop(env, { setBy: "test", source: "cli" });
+    const out = await wf.run({ instanceId: "i2", payload: { kind: "inbox-deliver", maxAttempts: 3 } }, step) as { stopped?: boolean; attempts: number };
+    assert.equal(out.stopped, true);
+    assert.equal(out.attempts, 1);
+
+    // Replay semantics: step.do returns cached serialized result without invoking callback -> no sleep/retry.
+    let sleeps = 0;
+    const replayStep = {
+      do: async () => ({ healthy: false, checked: 0, delivered: 0, failed: 0, stopped: true }),
+      sleep: async () => { sleeps += 1; },
+    };
+    const replayInbox = await wf.run({ instanceId: "i3", payload: { kind: "inbox-deliver", maxAttempts: 3 } }, replayStep) as { stopped?: boolean; attempts: number };
+    const replayCmd = await wf.run({ instanceId: "i4", payload: { kind: "pc-cmd-deliver", maxAttempts: 3 } }, replayStep) as { stopped?: boolean; attempts: number };
+    assert.deepEqual([replayInbox.stopped, replayInbox.attempts], [true, 1]);
+    assert.deepEqual([replayCmd.stopped, replayCmd.attempts], [true, 1]);
+    assert.equal(sleeps, 0);
+  });
+
+  it("watchers cancel non-ok bodies, reject oversized HTML, and reject unsafe URLs", async () => {
+    const db = memD1();
+    await db.exec("CREATE TABLE IF NOT EXISTS watcher_snapshots (id TEXT PRIMARY KEY, name TEXT, url TEXT, last_checked_at TEXT, last_changed_at TEXT, content_sha256 TEXT, last_status INTEGER, last_error TEXT, snippet TEXT)");
+    await db.prepare("INSERT INTO watcher_snapshots (id, name, url) VALUES (?, ?, ?)").bind("w1", "Test", "https://example.com/big").run();
+    await db.prepare("INSERT INTO watcher_snapshots (id, name, url) VALUES (?, ?, ?)").bind("w2", "Bad", "http://127.0.0.1/secret").run();
+    await db.prepare("INSERT INTO watcher_snapshots (id, name, url) VALUES (?, ?, ?)").bind("w3", "Err", "https://example.com/err").run();
+    const cancelled: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const u = String(input);
+      if (u.endsWith("/big")) return streamResponse(512 * 1024, 10, { onCancel: () => cancelled.push("big"), contentType: "text/html" });
+      if (u.endsWith("/err")) return streamResponse(1024, 1, { status: 503, onCancel: () => cancelled.push("err"), contentType: "text/html" });
+      throw new Error(`unexpected ${u}`);
+    }) as typeof fetch;
+    try {
+      const env = { OPS_DB: db } as unknown as Env;
+      const res = await checkWatchers(env, { ids: ["w1", "w2", "w3"], notify: false });
+      assert.equal(res.results.find((r) => r.id === "w1")?.error, "response too large");
+      assert.match(res.results.find((r) => r.id === "w2")?.error ?? "", /Blocked/);
+      assert.equal(res.results.find((r) => r.id === "w3")?.error, "HTTP 503");
+      assert.deepEqual(cancelled.sort(), ["big", "err"]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("voice replaces patient-looking Whisper error details", async () => {
+    const env = {
+      AI: {
+        run: async () => {
+          throw new Error("Upstream error mentioning Patient: Jane Citizen UMRN A1234567");
+        },
+      },
+    } as unknown as Env;
+    const res = await transcribeAndStructureVoice(env, "AAAA");
+    assert.equal(res.ok, false);
+    if (!res.ok) {
+      assert.equal(res.status, 502);
+      assert.equal(res.detail, "Transcription service error");
+    }
+  });
+
+  it("email decodes 3-level nested multipart and cancels raw streams past 64 KiB", async () => {
+    const nested = [
+      'Content-Type: multipart/mixed; boundary="outer"',
+      "",
+      "--outer",
+      'Content-Type: multipart/related; boundary="mid"',
+      "",
+      "--mid",
+      'Content-Type: multipart/alternative; boundary="inner"',
+      "",
+      "--inner",
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      "Service outage detected on node-2",
+      "--inner--",
+      "--mid--",
+      "--outer--",
+    ].join("\r\n");
+    assert.match(extractPlainTextFromRawEmail(nested), /Service outage detected on node-2/);
+
+    let cancelled = false;
+    const raw = streamResponse(32 * 1024, 10, { onCancel: () => { cancelled = true; }, contentType: "message/rfc822" }).body!;
+    const msg = {
+      from: "alerts@example.com",
+      to: "edge@example.com",
+      headers: new Headers({ subject: "Weekly status" }),
+      raw,
+      setReject() {},
+    } as unknown as ForwardableEmailMessage;
+    const env = {
+      OAUTH_KV: memKV(),
+      HUB_STATE: { idFromName: () => "p", get: () => ({ recordEmailEvent: async () => {} }) },
+    } as unknown as Env;
+    await handleIncomingEmail(msg, env);
+    assert.equal(cancelled, true);
+  });
+
+  it("dependencyWatch cancels oversized responses during streaming", async () => {
+    let cancelled = false;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input).includes(DEPENDENCY_PROVIDERS[0].host)) {
+        return streamResponse(128 * 1024, 10, { onCancel: () => { cancelled = true; } });
+      }
+      if (String(input).includes("status.json")) return Response.json({ status: { indicator: "none" } });
+      return Response.json({ version: "1.0.0" });
+    }) as typeof fetch;
+    try {
+      const store = memKV();
+      const env = { OAUTH_KV: store } as unknown as Env;
+      await runDependencyWatchIfDue(env, Date.parse("2026-12-27T00:00:00Z"));
+      assert.equal(cancelled, true);
+      assert.ok(DEPENDENCY_MAX_BODY_BYTES === 256 * 1024);
+      const saved = JSON.parse(store.m.get("dependency-watch:v1")!);
+      assert.equal(saved.providers[0].error, "response too large");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
