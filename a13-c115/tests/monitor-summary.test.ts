@@ -4,6 +4,14 @@ import { buildServer } from "../workers/mcp-control/src/index.ts";
 import { observationOf, summarizeMonitorRows, normalizeReceiptTime, projectKnownUrl } from "../workers/mcp-control/src/monitor-summary.ts";
 import type { GuardEnv } from "../workers/shared/guard.ts";
 
+// Exercise the URL userinfo rejection without embedding credential-shaped URLs.
+function withTestUserInfo(value: string) {
+  const url = new URL(value);
+  url.username = "USER_MARK";
+  url.password = "PASS_MARK";
+  return url.href;
+}
+
 const now = Date.parse("2026-12-27T08:00:00Z");
 const base = {
   target: "paperclip-hub", url: "https://paperclip-mcp.joshsimpson.me/api/health", last_ok: 1, last_code: 200, last_latency_ms: 35, alerted_down: 0,
@@ -103,7 +111,7 @@ test("C115 only returns an exact known public URL for that configured target", (
   assert.equal(projectKnownUrl(base.target,valid),valid);
   assert.equal(projectKnownUrl("openclaw-cloud","https://joshsimpson.me/"),"https://joshsimpson.me");
   for (const unexpected of [
-    "https://USER_MARK:SECRET_MARK@paperclip-mcp.joshsimpson.me/api/health",
+    withTestUserInfo("https://paperclip-mcp.joshsimpson.me/api/health"),
     valid+"?s=QUERY_MARK", valid+"#FRAGMENT_MARK", valid+"?", valid+"#",
     valid+"/PATH_MARK", "https://paperclip-mcp.joshsimpson.me/PATH_MARK/../api/health",
     "http://paperclip-mcp.joshsimpson.me/api/health", "file:///tmp/PATH_MARK",
@@ -121,7 +129,7 @@ test("C115 mocked tool withholds invalid time and route markers and never labels
     {...base,last_checked_at:"2027-02-29T08:00:00Z"},
     {...base,last_checked_at:"TIME_PAYLOAD_MARK"},
     {...base,last_checked_at:"2027-03-01T08:00:00.001Z"},
-    {...base,last_checked_at:valid,url:"https://USER_MARK:PASS_MARK@paperclip-mcp.joshsimpson.me/api/health"},
+    {...base,last_checked_at:valid,url:withTestUserInfo("https://paperclip-mcp.joshsimpson.me/api/health")},
     {...base,last_checked_at:valid,url:base.url+"?QUERY_PAYLOAD_MARK"},
     {...base,last_checked_at:valid,url:base.url+"#FRAGMENT_PAYLOAD_MARK"},
     {...base,last_checked_at:valid,url:base.url+"/PATH_PAYLOAD_MARK"},
