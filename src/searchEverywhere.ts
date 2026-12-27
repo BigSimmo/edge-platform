@@ -605,6 +605,10 @@ async function askGatewaySearch(work: Promise<unknown> | undefined, personalMail
   });
   if (!isRecord(reply) || reply.state !== "ok" || !Array.isArray(reply.items)) throw new SourceUnavailableError("the gateway could not search this source");
   if (personalMail && reply.workMailExcluded !== true) throw new SourceUnavailableError("Personal mail screening unavailable");
+  if (!personalMail && !reply.items.every((row) => isRecord(row) &&
+      (row.bucket === "BUCKET_1" || row.bucket === "BUCKET_2") && row.phi_flags === 0)) {
+    throw new SourceUnavailableError("Library eligibility unavailable");
+  }
   return { rows: reply.items.filter(isRecord), hidden: reply.hidden === true, partial: reply.partial === true };
 }
 

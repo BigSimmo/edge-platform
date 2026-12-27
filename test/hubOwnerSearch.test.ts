@@ -17,7 +17,7 @@ const assertion = (aud: string, email?: string) => {
   return signed + "." + sign("sha256", Buffer.from(signed), privateKey).toString("base64url");
 };
 const ok = (items: unknown[], over: Any = {}) => ({ state: "ok", note: "gateway note", items, ...over });
-const GUIDE = { title: "Lithium guide", key: "library/lithium.md", link: "https://drive.google.com/drive/search?q=x" };
+const GUIDE = { bucket: "BUCKET_1", phi_flags: 0, title: "Lithium guide", key: "library/lithium.md", link: "https://drive.google.com/drive/search?q=x" };
 
 function setup(w: { library?: () => unknown; mail?: () => unknown; pc?: () => Response | Promise<Response>; hides?: string | null; env?: Any } = {}) {
   const store = new Map<string, string>();
@@ -57,6 +57,16 @@ describe("owner's hub search with the PC off", () => {
     assert.deepEqual(s.calls.sort(), ["library:lithium", "mail:lithium"]);
   });
 
+  it("withholds the entire private result if any row lacks clean B1/B2 provenance", async () => {
+    for (const bad of [{ bucket: undefined }, { bucket: "BUCKET_3" }, { phi_flags: 1 }, { phi_flags: "0" }, { phi_flags: undefined }]) {
+      const s = setup({ library: () => ok([GUIDE, { ...GUIDE, ...bad }]) });
+      const result = (await s.search()).sources.clinical_rag;
+      assert.deepEqual(result.items, []);
+      assert.notEqual(result.status, "ok");
+      assert.ok(!s.calls.includes("public"));
+    }
+  });
+
   it("uses the PC's own mail when it answers, or refuses, and never the gateway's", async () => {
     const on = setup({ pc: () => Response.json({ workMailExcluded: true, results: [{ subject: "From the PC", date: "2026-12-19" }], sources: {} }) });
     const { sources } = await on.search();
@@ -94,7 +104,7 @@ describe("owner's hub search with the PC off", () => {
   });
 
   it("hidden documents stay hidden here too, and nothing is shown when the lists can't be read", async () => {
-    const hidden = { title: "Made-up guide", key: "library/abad1dea.md", link: "" };
+    const hidden = { bucket: "BUCKET_2", phi_flags: 0, title: "Made-up guide", key: "library/abad1dea.md", link: "" };
     const byOrigin = { ...GUIDE, title: "Another guide", key: "library/another.md", names: ["another", "G:/Library/another_abad1dea.pdf"] };
     assert.deepEqual((await setup({ library: () => ok([hidden, byOrigin, GUIDE]) }).search()).sources.clinical_rag.items.map((i: Any) => i.title), ["Lithium guide"]);
     for (const library of [() => ok([hidden]), () => ok([], { hidden: true })]) {

@@ -44,3 +44,31 @@ it("does not present missing, partial or truncated personal feeds as zero", () =
   assert.match(lines("todoist", { ...list, truncated: true })[0], /Incomplete/);
   assert.match(lines("cal", { events: [], sources: { personal: { state: "ok", read_at, partial: true } } })[1], /Incomplete/);
 });
+
+it("keeps a single in-flight read and its result through heartbeat redraws", async () => {
+  const code = HUB_JS.slice(HUB_JS.indexOf("const personalControls="), HUB_JS.indexOf("const ncCard="));
+  const h = (tag: string, props: object, ...children: unknown[]) => ({
+    tag, ...props, children,
+    addEventListener(event: string, fn: Function) { Object.assign(this, { [event]: fn }); },
+    replaceChildren(...next: unknown[]) { this.children = next; },
+  });
+  let calls = 0;
+  const pending = Promise.withResolvers<string[]>();
+  const make = new Function("h", "getJ", "personalLines", code + "return personalCard;")(
+    h, () => { calls++; return pending.promise; }, (_id: string, lines: string[]) => lines);
+  const draw = () => {
+    const card = make("todoist", "Tasks", []);
+    return { button: card.children[0].children[1], status: card.children[1] };
+  };
+  const first = draw();
+  const request = first.button.click();
+  const next = draw();
+  assert.equal(next.button, first.button);
+  assert.equal(next.button.disabled, true);
+  assert.equal(calls, 1);
+  pending.resolve(["Today 3"]);
+  await request;
+  assert.equal(next.button.disabled, false);
+  assert.equal(next.status.children[0].t, "Today 3");
+  assert.equal(draw().status.children[0].t, "Today 3");
+});

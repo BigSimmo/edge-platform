@@ -603,7 +603,9 @@ const personalLines=(id,d)=>{
     'Next 7 days after today '+count(t=>t.due>today&&t.due<=end)+' · Recurring '+count(t=>t.recurring),
     (d.items.some(t=>!t.project)?'Inbox unknown':'Inbox '+count(t=>t.project==='Inbox'))+' · '+at];
 };
-const personalCard=(id,title,sources)=>{
+// Reuse each summary's controls so heartbeat redraws keep pending reads and display lines.
+const personalControls=new Map();
+const makePersonalControls=id=>{
   const status=h('div',{c:'sm',role:'status','aria-live':'polite',t:'Private summary · select Refresh to check.'});
   const button=h('button',{type:'button',c:'alt',t:'Refresh'});
   button.addEventListener('click',async()=>{
@@ -615,6 +617,11 @@ const personalCard=(id,title,sources)=>{
     }catch{status.textContent='Unavailable · check your Hub sign-in or open the source app.'}
     finally{button.disabled=false}
   });
+  return {button,status};
+};
+const personalCard=(id,title,sources)=>{
+  if(!personalControls.has(id))personalControls.set(id,makePersonalControls(id));
+  const {button,status}=personalControls.get(id);
   return h('section',{c:'card'},h('div',{c:'hd'},h('h2',{t:title}),button),status,h('div',{c:'list'},sources.map(([label,url])=>h('a',{c:'row',href:url,target:'_blank',rel:'noopener noreferrer'},h('b',{t:label}),ico('ext')))));
 };
 const ncCard=(id,title)=>{const o=R[id],sources=personalSources[id];
