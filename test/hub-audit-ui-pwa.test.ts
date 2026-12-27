@@ -134,7 +134,7 @@ describe("hub audit UI, PWA, alerts, docs, and PowerShell fixes", () => {
     assert.match(edgeBackupPs1, /if \(\$fileCount -lt 4\)/);
 
     const wirePs1 = readFileSync("wire-local-mcp.ps1", "utf8");
-    assert.match(wirePs1, /\$block -replace '\\\$', '\$\$'/);
+    assert.match(wirePs1, /\$block\.Replace\('\$', '\$\$'\)/);
     assert.match(wirePs1, /default_tools_approval_mode = "approve"/);
   });
 });

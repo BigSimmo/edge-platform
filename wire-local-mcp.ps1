@@ -73,7 +73,7 @@ if (Test-Path -LiteralPath $CodexConfigPath) {
     ) -join $nl
 
     if ($rawToml -match '(?m)^\[memories\]\s*$') {
-      $escapedBlock = $block -replace '\$', '$$'
+      $escapedBlock = $block.Replace('$', '$$')
       $updatedToml = [regex]::Replace($rawToml, '(?m)^(\[memories\]\s*)$', ($escapedBlock + $nl + '$1'), 1)
     } else {
       $updatedToml = $rawToml.TrimEnd() + $nl + $nl + $block
