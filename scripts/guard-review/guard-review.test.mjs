@@ -704,6 +704,22 @@ test('owner override: the quoted words must name this PR and be newer than the l
   const later = [verdict('CHANGES', OLD, 1), words('override review on PR 7', 2), verdict('APPROVE', THIRD, 3), self];
   assert.equal(go2({ comments: later }).state, 'failure', 'posted before the last verdict');
 });
+test('owner override: Josh typed explicit permission naming this PR counts, quoted or unnamed wording does not', () => {
+  const self = { ...SELF, ...at(5) };
+  const two = [verdict('CHANGES', OLD, 1), verdict('CHANGES', THIRD, 2)];
+  for (const text of ['I give explicit permission to merge PR 7', 'you have my explicit permission to merge PR 7',
+    'override the blocker and merge PR 7', 'I approve merge of PR 7']) {
+    assert.equal(go2({ comments: [...two, self, said(text, 3)] }).state, 'success', text);
+  }
+  for (const text of ['you have my explicit permission', 'I give explicit permission to merge PR 9', 'Josh said: approve PR 7',
+    'Josh said: I give explicit permission to merge PR 7', 'I give explicit permission to merge PR 7 if tests pass',
+    'yes, merge PR 7', 'I give explicit permission to force-push PR 7', 'I give explicit permission to admin merge PR 7',
+    'I give explicit permission to push PR 7 to main']) {
+    assert.equal(go2({ comments: [...two, self, said(text, 3)] }).state, 'failure', text);
+  }
+  const ownerWordsPr = { files: ['src/notaryRules.ts'], comments: [...two, self, said('I give explicit permission to merge PR 7', 3)] };
+  assert.equal(go2(ownerWordsPr).state, 'failure', 'hard-safety still needs a human OWNER JOSH-WORDS, not OWNER-OVERRIDE');
+});
 test('a PR of documents only: an approval survives an edit, and an edit is no proof that reviewed code changed', async () => {
   const doc = (line) => [{ filename: 'docs/estop.md', status: 'modified', patch: `@@ -5 +5 @@\n-x\n+${line}` }];
   const files = { [HEAD]: doc('new'), [OLD]: doc('old'), [THIRD]: [...doc('old'), { filename: 'a.mjs', status: 'added', patch: '@@ -0,0 +1 @@\n+x' }] };
