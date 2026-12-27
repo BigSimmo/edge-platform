@@ -37,7 +37,7 @@ export type EdgeHubClientResult<T = Record<string, unknown>> =
   | EdgeHubClientFailure;
 
 const SECRET_KEY_RE =
-  /(?:^|_)(?:token|secret|password|apikey|api_key|authorization|cookie|jwt|private_key|client_secret|bearer)$/i;
+  /(?:^|[_-])(?:token|secret|password|apikey|api[_-]key|authorization|cookie|jwt|private[_-]key|client[_-]secret|bearer)$/i;
 
 const SECRET_PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/pcp_[A-Za-z0-9_-]{10,}/g, "pcp_[REDACTED]"],
@@ -47,6 +47,13 @@ const SECRET_PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/AIza[0-9A-Za-z_-]{30,}/g, "AIza[REDACTED]"],
   [/xox[baprs]-[A-Za-z0-9-]{10,}/g, "xox-[REDACTED]"],
   [/ops?_[A-Za-z0-9_-]{20,}/g, "op_[REDACTED]"],
+  [/sb_secret_[A-Za-z0-9_-]{16,}/g, "sb_secret_[REDACTED]"],
+  [/glpat-[A-Za-z0-9_-]{20,}/g, "glpat-[REDACTED]"],
+  [/hf_[A-Za-z0-9]{20,}/g, "hf_[REDACTED]"],
+  [/npm_[A-Za-z0-9]{20,}/g, "npm_[REDACTED]"],
+  [/pypi-[A-Za-z0-9_-]{20,}/g, "pypi-[REDACTED]"],
+  [/ntn_[A-Za-z0-9]{20,}/g, "ntn_[REDACTED]"],
+  [/\bAKIA[0-9A-Z]{16}\b/g, "AKIA[REDACTED]"],
   [/eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+/g, "[JWT_REDACTED]"],
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, "[PRIVATE_KEY_REDACTED]"],
   [/(Bearer\s+)[A-Za-z0-9._-]{16,}/gi, "$1[REDACTED]"],
@@ -143,8 +150,11 @@ function scrubStringValue(input: string): string {
 }
 
 function scrubNode(node: unknown, depth = 0, keyLabel?: string): unknown {
-  if (depth > 20 || node === null || node === undefined) {
+  if (node === null || node === undefined) {
     return node;
+  }
+  if (depth > 20) {
+    return "[REDACTED_DEPTH]";
   }
   if (typeof node === "string") {
     if (keyLabel && SECRET_KEY_RE.test(keyLabel.trim())) {
@@ -176,6 +186,7 @@ function containsSplitOrCooccurringPhi(value: unknown): boolean {
   const leaves: string[] = [];
   const siblingGroups: string[][] = [];
   const visited = new Set<unknown>();
+  let depthExceeded = false;
 
   const project = (val: string, keyLabel?: string): string => {
     if (keyLabel) {
@@ -186,7 +197,11 @@ function containsSplitOrCooccurringPhi(value: unknown): boolean {
   };
 
   const walk = (node: unknown, depth: number, keyLabel?: string) => {
-    if (depth > 20 || node === null || node === undefined) return;
+    if (node === null || node === undefined) return;
+    if (depth > 20) {
+      if (node !== "[REDACTED_DEPTH]") depthExceeded = true;
+      return;
+    }
     if (typeof node === "string") {
       if (node.length > 0) leaves.push(project(node, keyLabel));
       return;
@@ -223,6 +238,8 @@ function containsSplitOrCooccurringPhi(value: unknown): boolean {
   };
 
   walk(value, 0);
+
+  if (depthExceeded) return true;
 
   for (const leaf of leaves) {
     if (textHasPhi(leaf)) return true;

@@ -1,0 +1,289 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { deflateRawSync } from "node:zlib";
+import { DatabaseSync } from "node:sqlite";
+import { isWithheldChart } from "../src/withheldCharts.ts";
+import { cleanChunks, isWithheldRow, PASSAGE_NOTICE, plain, type PassageRule } from "../src/withheldPassages.ts";
+import { wrongReadings, wrongReadingsIn } from "../src/withheldReadings.ts";
+import { buildCloudSearchAdapters } from "../src/searchEverywhere.ts";
+import { SHARE_WARNING_PICTURES, SHARE_WARNING_SECRET, sharedDocumentWarning } from "../src/shareCheck.ts";
+import { createShareLink, ShareBlockedError } from "../src/shares.ts";
+import { handleTelegramWebhook } from "../src/webhooks.ts";
+import { withLibraryHides } from "./libraryHidesFixture.ts";
+import type { Env } from "../src/types.ts";
+
+function makeMemoryD1(): D1Database {
+  const db = new DatabaseSync(":memory:");
+  const stmt = (sql: string, args: unknown[] = []) => ({
+    bind: (...next: unknown[]) => stmt(sql, next),
+    run: async () => {
+      db.prepare(sql).run(...(args as []));
+      return { success: true };
+    },
+    first: async () => db.prepare(sql).get(...(args as [])) ?? null,
+    all: async () => ({ results: db.prepare(sql).all(...(args as [])) }),
+  });
+  return {
+    prepare: (sql: string) => stmt(sql),
+    batch: async (list: Array<{ run(): Promise<unknown> }>) => Promise.all(list.map((s) => s.run())),
+    exec: async (sql: string) => db.exec(sql),
+  } as unknown as D1Database;
+}
+
+function makeZip(parts: Record<string, string>): Uint8Array {
+  const files: Buffer[] = [];
+  const directory: Buffer[] = [];
+  let offset = 0;
+  for (const [name, xml] of Object.entries(parts)) {
+    const data = deflateRawSync(Buffer.from(xml));
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(8, 8);
+    local.writeUInt16LE(name.length, 26);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(8, 10);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(Buffer.byteLength(xml), 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE(offset, 42);
+    files.push(local, Buffer.from(name), data);
+    directory.push(central, Buffer.from(name));
+    offset += 30 + name.length + data.length;
+  }
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(Object.keys(parts).length, 10);
+  end.writeUInt32LE(offset, 16);
+  return new Uint8Array(Buffer.concat([...files, ...directory, end]));
+}
+
+describe("PR2 clinical safety hides, passages, readings, and RAG fail-closed", () => {
+  it("withholds all MIXED_BOOKS, Stahl's Prescriber's Guide, and Cambridge prescribing book", () => {
+    for (const id of [
+      "393cd7bd3ef6", "3825450d", "maudsley.pdf",
+      "0a221e121473", "e8d5a816", "medication fact book",
+      "606b07a89bf3", "8408913d", "dsm-5.pdf",
+      "dd07c8e3a1bb", "a7285955", "uworld handbook",
+      "a5d290e3cadc", "814ebb0e", "medicine",
+      "1fe5a6b30b9e", "837db8be", "objectives by subject",
+      "32c8414c65e2", "8dba4e55", "bo . ards & bex2nq ~",
+      "55fcaa4ddc94", "3ba09b9c", "objectives by system",
+      "e8ecb04429d0", "ae7d4c81", "over 250 , 000 in print",
+      "4edda54ee5b8", "2b95ce70", "psychiatry",
+      "9000ff6555f3", "f43f2b67", "psychiatry handbook",
+      "35baea72fded", "b21a8b10", "dsm-5 guidebook from epub 91fffc7e",
+      "3459672f92d7", "8220b5cc", "dsm-5 differentials",
+      "6a1223b7a79d", "37509fb4", "medical approaches",
+      "1a4acec9fc53", "f87d72d7201e", "59573548", "4169cf3fa2e1", "82e689bf",
+      "Stahls_Prescribers.md", "Prescriber ’ s.md", "Cambridge.md",
+    ]) {
+      assert.equal(isWithheldChart([id]), true, `Expected withheld: ${id}`);
+    }
+    // Unrelated doc with its own file code is not falsely blocked by a plain title like "Psychiatry".
+    assert.equal(isWithheldChart(["Psychiatry", "notes_abcdef12.md"]), false);
+    assert.equal(isWithheldChart(["Ordinary_Guideline_abcdef12.md"]), false);
+  });
+
+  it("expands numeric page ranges in isWithheldRow and caps extreme spans", () => {
+    const rule: PassageRule = {
+      about: "synthetic range test",
+      document: /range doc/,
+      wrong: [],
+      pages: [12],
+      hide: "page",
+    };
+    assert.equal(isWithheldRow({ page_numbers: "11-13" }, "range_doc", [rule]), true);
+    assert.equal(isWithheldRow({ page_numbers: "11\u201313" }, "range_doc", [rule]), true);
+    assert.equal(isWithheldRow({ page_numbers: "1-5" }, "range_doc", [rule]), false);
+    // Extreme span > 200 checks endpoints without OOM allocation.
+    assert.equal(isWithheldRow({ page_numbers: "1-500" }, "range_doc", [rule]), false);
+    assert.equal(isWithheldRow({ page_numbers: "12-500" }, "range_doc", [rule]), true);
+  });
+
+  it("preserves non-HTML inequalities like <y and x> while still stripping real HTML tags", () => {
+    assert.match(plain("check <y and x> values"), /<y and x>/);
+    assert.doesNotMatch(plain("check <span class=\"a\">word</span>"), /<span/);
+    assert.doesNotMatch(plain("check <b>word</b>"), /<b>/);
+    assert.match(plain("check <b>word</b>"), /word/);
+  });
+
+  it("matches uppercase file codes in wrongReadingsIn", () => {
+    const list = wrongReadings([
+      {
+        code: "deadbeef",
+        title: "synthetic guide",
+        pages: [1],
+        prints: Buffer.from(new Uint32Array([12345]).buffer).toString("base64"),
+      },
+    ]);
+    assert.equal(wrongReadingsIn("other.md", "See DEADBEEF for table", list).length, 1);
+    assert.equal(wrongReadingsIn("other.md", "See 00000000 for table", list).length, 0);
+  });
+
+  it("runs splitWording across 50 chunks quickly (< 25 ms) with exact split detection", () => {
+    const rule: PassageRule = {
+      about: "synthetic split rule",
+      document: /handbook/,
+      wrong: [/give 900 mg of eucalyptus/],
+      hide: "line",
+    };
+    const safeChunks = Array.from({ length: 50 }, (_, i) => ({
+      id: `c-${i}`,
+      filename: "handbook_alpha.md",
+      text: `Section ${i}: Safe clinical reference paragraph number ${i} discussing routine monitoring intervals and follow-up documentation.`,
+    }));
+    cleanChunks(safeChunks, [rule]); // warm up JIT
+    const t0 = performance.now();
+    const res = cleanChunks(safeChunks, [rule]);
+    const elapsedMs = performance.now() - t0;
+    assert.equal(res.changed, false);
+    assert.ok(elapsedMs < 25, `50-chunk splitWording took ${elapsedMs.toFixed(2)} ms (expected < 25 ms)`);
+
+    const split = cleanChunks(
+      [
+        { id: "s1", filename: "handbook_alpha.md", text: "Always give 900 mg of" },
+        { id: "s2", filename: "handbook_alpha.md", text: "eucalyptus daily." },
+        { id: "s3", filename: "handbook_alpha.md", text: "Routine safe guidance." },
+      ],
+      [rule],
+    );
+    assert.equal(split.changed, true);
+    assert.equal(split.chunks[0].text, PASSAGE_NOTICE);
+    assert.equal(split.chunks[1].text, PASSAGE_NOTICE);
+    assert.equal(split.chunks[2].text, "Routine safe guidance.");
+  });
+
+  it("applies library hides and fail-closed readLibraryHides on FILE_SOURCES in searchEverywhere", async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      Response.json({
+        sources: { drive: { status: "ok" } },
+        results: [
+          { source: "drive", title: "Maudsley", id: "393cd7bd3ef6" },
+          { source: "drive", title: "Stahl", id: "Prescriber ’ s.md" },
+          { source: "drive", title: "PrivateHidden", id: "library__0f0f0f0f0f0f__Quokka_s.md" },
+          { source: "drive", title: "Clean Guide", id: "clean_guide_12345678.md" },
+        ],
+      })) as typeof fetch;
+    try {
+      const okEnv = {
+        OAUTH_KV: withLibraryHides(undefined),
+        MAIL_MCP_URL: "https://mail.example.test",
+        MAIL_MCP_TOKEN: "tok",
+      } as unknown as Env;
+      const rows = await buildCloudSearchAdapters(okEnv).adapters.drive!({ query: "guide", limit: 10, since: null });
+      assert.deepEqual(rows.map((r) => r.title), ["Clean Guide"]);
+
+      const missingHidesEnv = {
+        OAUTH_KV: { get: async () => null },
+        MAIL_MCP_URL: "https://mail.example.test",
+        MAIL_MCP_TOKEN: "tok",
+      } as unknown as Env;
+      await assert.rejects(
+        () => buildCloudSearchAdapters(missingHidesEnv).adapters.drive!({ query: "guide", limit: 10, since: null }),
+        /library paused/,
+      );
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("defaults RAG_WRITTEN_ANSWERS to passages-only (fail-closed) and skips duplicate search calls", async () => {
+    let chatCalls = 0;
+    let searchCalls = 0;
+    const origFetch = globalThis.fetch;
+    const sent: string[] = [];
+    globalThis.fetch = (async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { text?: string };
+      if (body.text) sent.push(body.text);
+      return Response.json({ ok: true, result: { message_id: 1 } });
+    }) as typeof fetch;
+    try {
+      const env = {
+        TELEGRAM_WEBHOOK_SECRET: "tg-secret",
+        SS_TELEGRAM_APPROVAL_BOT_TOKEN: { get: async () => "123:BOT" },
+        TELEGRAM_APPROVAL_CHAT_ID: "7094862245",
+        OAUTH_KV: withLibraryHides(undefined),
+        HUB_STATE: { idFromName: () => "p", get: () => ({ recentStop: async () => null, recordWebhook: async () => {} }) },
+        PUBLIC_RAG_SEARCH: {
+          async chatCompletions() {
+            chatCalls += 1;
+            return { choices: [{ message: { content: "WRITTEN" } }], chunks: [] };
+          },
+          async search() {
+            searchCalls += 1;
+            return { chunks: [{ text: "Safe passage.", item: { key: "Safe.md" } }] };
+          },
+        },
+      } as unknown as Env;
+      await handleTelegramWebhook(
+        new Request("https://edge.joshsimpson.me/webhooks/telegram", {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": "tg-secret" },
+          body: JSON.stringify({
+            message: { message_id: 1, chat: { id: 7094862245 }, from: { id: 7094862245 }, text: "/rag lithium" },
+          }),
+        }),
+        env,
+      );
+      assert.equal(chatCalls, 0);
+      assert.equal(searchCalls, 1);
+      assert.match(sent.join("\n"), /Written answers are off/);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});
+
+describe("PR2 share scanning hardening (H1, Word parts, PDF hex names, binary spoofs)", () => {
+  it("refuses secrets in extracted PDF/DOCX text and checks extra Word parts and PDF #XX hex-escaped names", async () => {
+    const fakeSecret = ["ghp", "1234567890abcdefghij123456"].join("_");
+    const pdfEnv = (text: string) => ({
+      AI: { toMarkdown: async () => ({ format: "markdown", data: `# document.pdf\n## Contents\n### Page 1\n${text}\n` }) },
+    }) as unknown as Env;
+
+    const secretPdf = new TextEncoder().encode("%PDF-1.4 clean");
+    assert.equal(await sharedDocumentWarning(pdfEnv(`Token: ${fakeSecret}`), secretPdf, "a.pdf", "application/pdf"), SHARE_WARNING_SECRET);
+
+    // Hex-escaped PDF name tokens: /Subtype /I#6dage, /#45#46
+    for (const raw of ["%PDF-1.4 <</Subtype /I#6dage>>", "%PDF-1.4 <</Type /Filespec /#45#46 5 0 R>>"]) {
+      assert.equal(await sharedDocumentWarning(pdfEnv("Agenda"), new TextEncoder().encode(raw), "a.pdf", "application/pdf"), SHARE_WARNING_PICTURES, raw);
+    }
+
+    // Extra Word XML parts: people, commentsIds, commentsExtended, numbering
+    const cleanDoc = "<w:p><w:r><w:t>Agenda</w:t></w:r></w:p>";
+    const secretXml = `<w:p><w:r><w:t>${fakeSecret}</w:t></w:r></w:p>`;
+    for (const part of ["word/people.xml", "word/commentsIds.xml", "word/commentsExtended.xml", "word/numbering.xml"]) {
+      assert.equal(
+        await sharedDocumentWarning({} as Env, makeZip({ "word/document.xml": cleanDoc, [part]: secretXml }), "a.docx", ""),
+        SHARE_WARNING_SECRET,
+        part,
+      );
+    }
+  });
+
+  it("blocks plaintext secrets and PHI smuggled inside binary-header spoof files (e.g. PNG header .bin)", async () => {
+    const stored: string[] = [];
+    const env = {
+      EDGE_HUB_TOKEN: "tok",
+      BACKUPS_R2: { put: async (k: string) => { stored.push(k); } },
+      OPS_DB: makeMemoryD1(),
+    } as unknown as Env;
+    const pngHeader = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
+    const fakeSecret = ["sk", "proj", "spoofedBinarySecret1234567890"].join("-");
+
+    const phiSpoof = Buffer.concat([Buffer.from(pngHeader), Buffer.from("Patient: Jane Citizen UMRN A1234567")]);
+    await assert.rejects(
+      () => createShareLink(env, { filename: "image.bin", content_base64: phiSpoof.toString("base64") }),
+      (err: unknown) => err instanceof ShareBlockedError && err.status === 422,
+    );
+
+    const secretSpoof = Buffer.concat([Buffer.from(pngHeader), Buffer.from(`key=${fakeSecret}`)]);
+    await assert.rejects(
+      () => createShareLink(env, { filename: "image.bin", content_base64: secretSpoof.toString("base64") }),
+      (err: unknown) => err instanceof ShareBlockedError && err.status === 422 && err.message === SHARE_WARNING_SECRET,
+    );
+    assert.equal(stored.length, 0);
+  });
+});

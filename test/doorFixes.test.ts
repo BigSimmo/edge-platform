@@ -212,11 +212,13 @@ describe("shared files (A1-SEC-03)", () => {
     for (const input of [
       { filename: "report.pdf", content_base64: b64(`%PDF-1.7\n${KEY}\n`), content_type: "application/pdf" },
       { filename: "letter.docx", content_base64: b64(`PK\x03\x04${nul}${KEY}`), content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
-    ]) await assert.rejects(() => createShareLink(env, input), ShareBlockedError);
-    for (const input of [
-      { filename: "plan.md", content: "The risk-assessment-framework-2026 page: ask for a password reset. See https://example.test/a?key=summary" },
       { filename: "sheet.xlsx", content_base64: b64(`PK\x03\x04${nul}${KEY}`), content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
       { filename: "photo.png", content_base64: b64(Buffer.from(`\x89PNG${nul}${KEY}`, "latin1")), content_type: "image/png" },
+    ]) await assert.rejects(() => createShareLink(env, input), ShareBlockedError, input.filename);
+    for (const input of [
+      { filename: "plan.md", content: "The risk-assessment-framework-2026 page: ask for a password reset. See https://example.test/a?key=summary" },
+      { filename: "sheet.xlsx", content_base64: b64(`PK\x03\x04${nul}clean-binary-data`), content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
+      { filename: "photo.png", content_base64: b64(Buffer.from(`\x89PNG${nul}clean-pixel-data`, "latin1")), content_type: "image/png" },
       { filename: "photo.jpg", content_base64: b64(Uint8Array.from({ length: 4096 }, (_, i) => (i * 167 + (i >> 3) * 59 + 255) % 256)), content_type: "image/jpeg" },
       { filename: "caf\u00e9.txt", content_base64: b64(Buffer.from("\u201cCaf\u00e9\u201d opens at nine", "utf16le")) },
     ]) assert.equal((await createShareLink(env, input)).ok, true, input.filename);

@@ -2,6 +2,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
+import { withLibraryHides } from "./libraryHidesFixture.ts";
 import { setGlobalEstop } from "../src/estop.ts";
 import { buildCloudSearchAdapters, runSearchEverywhere } from "../src/searchEverywhere.ts";
 import type { Env } from "../src/types.ts";
@@ -17,13 +18,15 @@ const KEYS = { NOTION_SEARCH_TOKEN: "notion-test", DRIVE_SEARCH_SA_KEY: SA_KEY }
 
 function makeEnv(overrides: Record<string, unknown> = {}): Env {
   const store = new Map<string, string>();
+  const kv = withLibraryHides({
+    get: async (k: string) => store.get(k) ?? null,
+    put: async (k: string, v: string) => void store.set(k, v),
+    delete: async (k: string) => void store.delete(k),
+    list: async () => ({ keys: [], list_complete: true, cursor: "" }),
+  });
   return {
-    OAUTH_KV: {
-      get: async (k: string) => store.get(k) ?? null,
-      put: async (k: string, v: string) => void store.set(k, v),
-      delete: async (k: string) => void store.delete(k),
-      list: async () => ({ keys: [], list_complete: true, cursor: "" }),
-    },
+    OAUTH_KV: kv,
+    HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null }) },
     MAIL_MCP_URL: "https://pc.example.test",
     MAIL_MCP_TOKEN: "pc-test",
     ...KEYS,

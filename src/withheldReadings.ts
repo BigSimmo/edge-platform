@@ -29,10 +29,10 @@ export interface WrongReadings {
 export function wrongReadings(documents: readonly ReadingDocument[]): WrongReadings {
   return {
     documents,
-    codes: new RegExp(`(?<![0-9a-z])(?:${documents.map((d) => d.code).join("|")})(?![0-9a-z])`, "g"),
+    codes: new RegExp(`(?<![0-9a-z])(?:${documents.map((d) => d.code).join("|")})(?![0-9a-z])`, "gi"),
     pageRules: documents.map(({ code, pages }) => ({
       about: `AI readings of whole pages, compared with the original: ${code}`,
-      document: new RegExp(`(?<![0-9a-z])${code}(?![0-9a-z])`),
+      document: new RegExp(`(?<![0-9a-z])${code}(?![0-9a-z])`, "i"),
       mustBeNamed: true,
       wrong: [],
       pages,
@@ -86,9 +86,9 @@ export interface WrongReading {
 
 /** The checked documents that `names` or the text itself names, by file code, or by title on a route that gives no code. */
 export function wrongReadingsIn(names: string, whole: string, list: WrongReadings): WrongReading[] {
-  const own = names.match(list.codes) ?? [];
+  const own = (names.match(list.codes) ?? []).map((c) => c.toLowerCase());
   const named = own.length > 0 || NAMES_A_FILE.test(names) ? "" : names.trim();
-  const codes = new Set([...own, ...(whole.match(list.codes) ?? [])]);
+  const codes = new Set([...own, ...(whole.match(list.codes) ?? []).map((c) => c.toLowerCase())]);
   return list.documents.filter((d) => codes.has(d.code) || hasTitle(named, d.title)).map((d) => ({ prints: printsOf(d, list), byTitle: !codes.has(d.code) }));
 }
 

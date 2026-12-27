@@ -128,6 +128,13 @@ const BASE_ENV: GuardEnv = {
   EDGE_HUB_URL: "https://edge.joshsimpson.me",
   ACCESS_TEAM_DOMAIN: "young-star-3948.cloudflareaccess.com",
   READ_ONLY_MODE: "true",
+  SERVICE_TOKEN_CLIENT_MAP: JSON.stringify({
+    "dot.access": "dot",
+    "hermes-cloud.access": "hermes-cloud",
+    "openclaw.access": "openclaw",
+    "grok.access": "grok",
+    "pc-operator.access": "pc-operator",
+  }),
   EDGE_HUB: DEFAULT_MOCK_EDGE_HUB.binding,
 };
 
@@ -280,7 +287,7 @@ describe("1. Fail-closed Cf-Access-Jwt-Assertion enforcement (401/403)", () => {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          "Cf-Access-Jwt-Assertion": makeAccessJwt({ common_name: "pc-operator" }),
+          "Cf-Access-Jwt-Assertion": makeAccessJwt({ common_name: "pc-operator.access" }),
         },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
       });
@@ -352,14 +359,14 @@ describe("2. Per-client allow-list enforcement (dot, hermes-cloud, openclaw, gro
   it("enforces per-client allow-lists inside live Worker fetch() and fails closed on unmapped .access or null identity", async () => {
     // dot can call control_health (200) but not control_deadman_status (403)
     const dotAllowed = await controlWorker.fetch(
-      makeMcpCallRequest("control_health", { token: makeAccessJwt({ common_name: "dot" }) }),
+      makeMcpCallRequest("control_health", { token: makeAccessJwt({ common_name: "dot.access" }) }),
       BASE_ENV,
       {} as ExecutionContext,
     );
     assert.equal(dotAllowed.status, 200);
 
     const dotDenied = await controlWorker.fetch(
-      makeMcpCallRequest("control_deadman_status", { token: makeAccessJwt({ common_name: "dot" }) }),
+      makeMcpCallRequest("control_deadman_status", { token: makeAccessJwt({ common_name: "dot.access" }) }),
       BASE_ENV,
       {} as ExecutionContext,
     );
@@ -367,14 +374,14 @@ describe("2. Per-client allow-list enforcement (dot, hermes-cloud, openclaw, gro
 
     // grok can call comms_watcher_snapshots (200) and broker_q75_manifest_summary (200), but not comms_health (403)
     const grokCommsAllowed = await commsWorker.fetch(
-      makeMcpCallRequest("comms_watcher_snapshots", { token: makeAccessJwt({ common_name: "grok" }) }),
+      makeMcpCallRequest("comms_watcher_snapshots", { token: makeAccessJwt({ common_name: "grok.access" }) }),
       BASE_ENV,
       {} as ExecutionContext,
     );
     assert.equal(grokCommsAllowed.status, 200);
 
     const grokBrokerAllowed = await brokerWorker.fetch(
-      makeMcpCallRequest("broker_q75_manifest_summary", { token: makeAccessJwt({ common_name: "grok" }) }),
+      makeMcpCallRequest("broker_q75_manifest_summary", { token: makeAccessJwt({ common_name: "grok.access" }) }),
       BASE_ENV,
       {} as ExecutionContext,
     );
@@ -382,7 +389,7 @@ describe("2. Per-client allow-list enforcement (dot, hermes-cloud, openclaw, gro
 
     const grokDenied = await commsWorker.fetch(
       makeMcpCallRequest("comms_health", {
-        token: makeAccessJwt({ common_name: "grok" }),
+        token: makeAccessJwt({ common_name: "grok.access" }),
       }),
       BASE_ENV,
       {} as ExecutionContext,
@@ -392,7 +399,7 @@ describe("2. Per-client allow-list enforcement (dot, hermes-cloud, openclaw, gro
     // hermes-cloud and openclaw enforcement
     const hermesAllowed = await brokerWorker.fetch(
       makeMcpCallRequest("broker_workflow_effect_status", {
-        token: makeAccessJwt({ common_name: "hermes-cloud" }),
+        token: makeAccessJwt({ common_name: "hermes-cloud.access" }),
       }),
       BASE_ENV,
       {} as ExecutionContext,
@@ -401,7 +408,7 @@ describe("2. Per-client allow-list enforcement (dot, hermes-cloud, openclaw, gro
 
     const openclawDenied = await brokerWorker.fetch(
       makeMcpCallRequest("broker_workflow_effect_status", {
-        token: makeAccessJwt({ common_name: "openclaw" }),
+        token: makeAccessJwt({ common_name: "openclaw.access" }),
       }),
       BASE_ENV,
       {} as ExecutionContext,
@@ -411,7 +418,7 @@ describe("2. Per-client allow-list enforcement (dot, hermes-cloud, openclaw, gro
     // pc-operator can call registered read-only tools across workers
     const pcAllowed = await commsWorker.fetch(
       makeMcpCallRequest("comms_draft_policy_status", {
-        token: makeAccessJwt({ common_name: "pc-operator" }),
+        token: makeAccessJwt({ common_name: "pc-operator.access" }),
       }),
       BASE_ENV,
       {} as ExecutionContext,
@@ -420,7 +427,7 @@ describe("2. Per-client allow-list enforcement (dot, hermes-cloud, openclaw, gro
 
     // unknown client fails closed
     const unknownDenied = await controlWorker.fetch(
-      makeMcpCallRequest("control_health", { token: makeAccessJwt({ common_name: "rogue-client" }) }),
+      makeMcpCallRequest("control_health", { token: makeAccessJwt({ common_name: "rogue-client.access" }) }),
       BASE_ENV,
       {} as ExecutionContext,
     );
@@ -520,7 +527,7 @@ describe("3. Explicit denial of edge_pc_cmd_enqueue and patient_lookup across al
         for (const profile of [...KNOWN_CLIENT_PROFILES, null]) {
           const res = await entry.worker.fetch(
             makeMcpCallRequest(tool, {
-              token: profile ? makeAccessJwt({ common_name: profile }) : makeAccessJwt({ sub: "svc-only-no-cn" }),
+              token: profile ? makeAccessJwt({ common_name: `${profile}.access` }) : makeAccessJwt({ sub: "svc-only-no-cn" }),
             }),
             BASE_ENV,
             {} as ExecutionContext,
@@ -542,7 +549,7 @@ describe("3. Explicit denial of edge_pc_cmd_enqueue and patient_lookup across al
           method: "POST",
           headers: {
             "content-type": "application/json",
-            "Cf-Access-Jwt-Assertion": makeAccessJwt({ common_name: "pc-operator" }),
+            "Cf-Access-Jwt-Assertion": makeAccessJwt({ common_name: "pc-operator.access" }),
           },
           body: JSON.stringify([
             { jsonrpc: "2.0", id: 1, method: "tools/list" },
@@ -1092,13 +1099,14 @@ describe("8. L2-23 Real read-only Edge Hub bindings, scrubbing, and fail-closed 
         EDGE_HUB_URL: "https://edge.joshsimpson.me",
         ACCESS_TEAM_DOMAIN: "young-star-3948.cloudflareaccess.com",
         READ_ONLY_MODE: "true",
+        SERVICE_TOKEN_CLIENT_MAP: BASE_ENV.SERVICE_TOKEN_CLIENT_MAP,
         EDGE_HUB_CF_CLIENT_ID: "edge-client-id.access",
         EDGE_HUB_CF_CLIENT_SECRET: "edge-client-secret-value",
       };
 
       const estopRes = await controlWorker.fetch(
         makeMcpCallRequest("control_estop_status", {
-          token: makeAccessJwt({ common_name: "pc-operator" }),
+          token: makeAccessJwt({ common_name: "pc-operator.access" }),
         }),
         httpsEnv,
         {} as ExecutionContext,
@@ -1116,7 +1124,7 @@ describe("8. L2-23 Real read-only Edge Hub bindings, scrubbing, and fail-closed 
 
       const webhooksRes = await commsWorker.fetch(
         makeMcpCallRequest("comms_recent_webhooks", {
-          token: makeAccessJwt({ common_name: "pc-operator" }),
+          token: makeAccessJwt({ common_name: "pc-operator.access" }),
         }),
         httpsEnv,
         {} as ExecutionContext,
@@ -1130,7 +1138,7 @@ describe("8. L2-23 Real read-only Edge Hub bindings, scrubbing, and fail-closed 
 
       const inboxRes = await brokerWorker.fetch(
         makeMcpCallRequest("broker_queue_backlog_summary", {
-          token: makeAccessJwt({ common_name: "pc-operator" }),
+          token: makeAccessJwt({ common_name: "pc-operator.access" }),
         }),
         httpsEnv,
         {} as ExecutionContext,
@@ -1151,7 +1159,7 @@ describe("8. L2-23 Real read-only Edge Hub bindings, scrubbing, and fail-closed 
       // Exercise remaining Edge Hub GET tools via Service Binding
       const deadmanRes = await controlWorker.fetch(
         makeMcpCallRequest("control_deadman_status", {
-          token: makeAccessJwt({ common_name: "pc-operator" }),
+          token: makeAccessJwt({ common_name: "pc-operator.access" }),
         }),
         BASE_ENV,
         {} as ExecutionContext,
@@ -1164,7 +1172,7 @@ describe("8. L2-23 Real read-only Edge Hub bindings, scrubbing, and fail-closed 
 
       const watchersRes = await commsWorker.fetch(
         makeMcpCallRequest("comms_watcher_snapshots", {
-          token: makeAccessJwt({ common_name: "grok" }),
+          token: makeAccessJwt({ common_name: "grok.access" }),
         }),
         BASE_ENV,
         {} as ExecutionContext,
@@ -1177,7 +1185,7 @@ describe("8. L2-23 Real read-only Edge Hub bindings, scrubbing, and fail-closed 
 
       const crosswalkRes = await commsWorker.fetch(
         makeMcpCallRequest("comms_crosswalk_status", {
-          token: makeAccessJwt({ common_name: "openclaw" }),
+          token: makeAccessJwt({ common_name: "openclaw.access" }),
         }),
         BASE_ENV,
         {} as ExecutionContext,
@@ -1196,7 +1204,7 @@ describe("8. L2-23 Real read-only Edge Hub bindings, scrubbing, and fail-closed 
           method: "POST",
           headers: {
             "content-type": "application/json",
-            "Cf-Access-Jwt-Assertion": makeAccessJwt({ common_name: "hermes-cloud" }),
+            "Cf-Access-Jwt-Assertion": makeAccessJwt({ common_name: "hermes-cloud.access" }),
           },
           body: JSON.stringify({
             jsonrpc: "2.0",
@@ -1242,7 +1250,7 @@ describe("8. L2-23 Real read-only Edge Hub bindings, scrubbing, and fail-closed 
 
     const err500Res = await controlWorker.fetch(
       makeMcpCallRequest("control_estop_status", {
-        token: makeAccessJwt({ common_name: "pc-operator" }),
+        token: makeAccessJwt({ common_name: "pc-operator.access" }),
       }),
       failEnv,
       {} as ExecutionContext,
@@ -1263,7 +1271,7 @@ describe("8. L2-23 Real read-only Edge Hub bindings, scrubbing, and fail-closed 
 
     const phiRes = await controlWorker.fetch(
       makeMcpCallRequest("control_monitor_summary", {
-        token: makeAccessJwt({ common_name: "pc-operator" }),
+        token: makeAccessJwt({ common_name: "pc-operator.access" }),
       }),
       failEnv,
       {} as ExecutionContext,
@@ -1371,7 +1379,7 @@ it("redacts string arrays under secret keys and exposes agent_stops, retired Cro
   }
 
   const controlRes = await controlWorker.fetch(
-    makeMcpCallRequest("control_estop_status", { token: makeAccessJwt({ common_name: "pc-operator" }) }),
+    makeMcpCallRequest("control_estop_status", { token: makeAccessJwt({ common_name: "pc-operator.access" }) }),
     env,
     {} as ExecutionContext,
   );
@@ -1381,7 +1389,7 @@ it("redacts string arrays under secret keys and exposes agent_stops, retired Cro
   assert.equal(controlPayload.agent_stops.agents[0].agent, "grok-bot");
 
   const commsRes = await commsWorker.fetch(
-    makeMcpCallRequest("comms_crosswalk_status", { token: makeAccessJwt({ common_name: "openclaw" }) }),
+    makeMcpCallRequest("comms_crosswalk_status", { token: makeAccessJwt({ common_name: "openclaw.access" }) }),
     env,
     {} as ExecutionContext,
   );
@@ -1392,7 +1400,7 @@ it("redacts string arrays under secret keys and exposes agent_stops, retired Cro
   assert.match(commsPayload.retiredNote, /retired/i);
 
   const brokerRes = await brokerWorker.fetch(
-    makeMcpCallRequest("broker_queue_backlog_summary", { token: makeAccessJwt({ common_name: "hermes-cloud" }) }),
+    makeMcpCallRequest("broker_queue_backlog_summary", { token: makeAccessJwt({ common_name: "hermes-cloud.access" }) }),
     env,
     {} as ExecutionContext,
   );
@@ -1401,4 +1409,132 @@ it("redacts string arrays under secret keys and exposes agent_stops, retired Cro
   ) as { stuck_count: number; stuck_breakdown: Record<string, number> };
   assert.equal(brokerPayload.stuck_count, 3);
   assert.deepEqual(brokerPayload.stuck_breakdown, { paperclip: 2, inbox: 1 });
+});
+
+describe("9. PR2 guard and edge-client hardening regressions", () => {
+  it("fails closed on empty ACCESS_TEAM_DOMAIN, bare common_name, and mismatched ACCESS_AUD", async () => {
+    const emptyDomain = validateCfAccessJwtAssertion(makeAccessJwt(), "");
+    assert.equal(emptyDomain.ok, false);
+    if (!emptyDomain.ok) assert.equal(emptyDomain.error, "untrusted_access_issuer");
+
+    const badAud = validateCfAccessJwtAssertion(
+      makeAccessJwt({ aud: ["other-aud"] }),
+      BASE_ENV.ACCESS_TEAM_DOMAIN,
+      Math.floor(Date.now() / 1000),
+      "expected-aud",
+    );
+    assert.equal(badAud.ok, false);
+    if (!badAud.ok) assert.equal(badAud.error, "untrusted_access_audience");
+
+    const goodAud = validateCfAccessJwtAssertion(
+      makeAccessJwt({ aud: ["expected-aud"] }),
+      BASE_ENV.ACCESS_TEAM_DOMAIN,
+      Math.floor(Date.now() / 1000),
+      "expected-aud",
+    );
+    assert.equal(goodAud.ok, true);
+
+    // Bare non-.access common_name must never map to pc-operator or any profile.
+    for (const bare of ["pc-operator", "dot", "mcp-portal-pc-operator"]) {
+      const res = await controlWorker.fetch(
+        makeMcpCallRequest("control_health", { token: makeAccessJwt({ common_name: bare }) }),
+        BASE_ENV,
+        {} as ExecutionContext,
+      );
+      assert.equal(res.status, 403, `Expected 403 for bare common_name=${bare}`);
+      const body = (await res.json()) as { error: string };
+      assert.equal(body.error, "unknown_client_profile");
+    }
+  });
+
+  it("verifies RS256 Access JWT signatures against configured CF_ACCESS_JWKS and rejects forged signatures", async () => {
+    const keyPair = (await crypto.subtle.generateKey(
+      { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+      true,
+      ["sign", "verify"],
+    )) as CryptoKeyPair;
+    const pubJwk = (await crypto.subtle.exportKey("jwk", keyPair.publicKey)) as JsonWebKey & { kid?: string };
+    pubJwk.kid = "kid-pr2";
+    const now = Math.floor(Date.now() / 1000);
+    const header = toBase64Url({ alg: "RS256", typ: "JWT", kid: "kid-pr2" });
+    const payload = toBase64Url({
+      iss: `https://${BASE_ENV.ACCESS_TEAM_DOMAIN}`,
+      sub: "svc-1",
+      common_name: "dot.access",
+      aud: ["aud-pr2"],
+      exp: now + 600,
+    });
+    const sigBuf = await crypto.subtle.sign(
+      { name: "RSASSA-PKCS1-v1_5" },
+      keyPair.privateKey,
+      new TextEncoder().encode(`${header}.${payload}`),
+    );
+    const sig = Buffer.from(sigBuf).toString("base64url");
+    const signedJwt = `${header}.${payload}.${sig}`;
+    const jwksEnv: GuardEnv = {
+      ...BASE_ENV,
+      ACCESS_AUD: "aud-pr2",
+      CF_ACCESS_JWKS: JSON.stringify({ keys: [pubJwk] }),
+    };
+
+    const okRes = await controlWorker.fetch(
+      makeMcpCallRequest("control_health", { token: signedJwt }),
+      jwksEnv,
+      {} as ExecutionContext,
+    );
+    assert.equal(okRes.status, 200);
+
+    const forgedJwt = `${header}.${toBase64Url({
+      iss: `https://${BASE_ENV.ACCESS_TEAM_DOMAIN}`,
+      sub: "svc-1",
+      common_name: "pc-operator.access",
+      aud: ["aud-pr2"],
+      exp: now + 600,
+    })}.${sig}`;
+    const forgedRes = await controlWorker.fetch(
+      makeMcpCallRequest("control_health", { token: forgedJwt }),
+      jwksEnv,
+      {} as ExecutionContext,
+    );
+    assert.equal(forgedRes.status, 401);
+  });
+
+  it("redacts depth > 20 subtrees, hyphenated secret keys, and additional token prefixes in edge-client", async () => {
+    const tokens = [
+      ["sb", "secret", "1234567890abcdefghij"].join("_"),
+      ["glpat", "1234567890abcdefghij"].join("-"),
+      ["hf", "1234567890abcdefghij12345"].join("_"),
+      ["npm", "1234567890abcdefghij12345"].join("_"),
+      ["pypi", "1234567890abcdefghij12345"].join("-"),
+      ["ntn", "1234567890abcdefghij12345"].join("_"),
+      ["AKIA", "IOSFODNN7EXAMPLE"].join(""),
+    ];
+    let deep: Record<string, unknown> = { leak: "Patient: Jane Citizen UMRN A1234567", key: tokens[0] };
+    for (let i = 0; i < 23; i++) deep = { n: deep };
+
+    const hub = makeMockEdgeHub({
+      "/api/status": {
+        body: {
+          ok: true,
+          "x-api-key": "top-secret-hyphen-val",
+          "client-secret": "another-secret-val",
+          notes: tokens.join(" "),
+          deep,
+        },
+      },
+    });
+    const res = await fetchEdgeHubGet<Record<string, unknown>>({ ...BASE_ENV, EDGE_HUB: hub.binding }, "/api/status");
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      const text = JSON.stringify(res.data);
+      assert.equal(res.data["x-api-key"], "[REDACTED]");
+      assert.equal(res.data["client-secret"], "[REDACTED]");
+      assert.ok(text.includes("[REDACTED_DEPTH]"));
+      assert.ok(!text.includes("A1234567"));
+      assert.ok(!text.includes("top-secret-hyphen-val"));
+      for (const tok of tokens) {
+        assert.ok(!text.includes(tok), `Token prefix not redacted: ${tok.slice(0, 6)}`);
+      }
+    }
+  });
 });

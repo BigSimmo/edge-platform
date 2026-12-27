@@ -14,9 +14,9 @@
  *   dropped. Never the query text or any result.
  */
 import type { Env } from "./types";
-import { libraryIsCorrected, readLibraryHides, searchLibrary } from "./libraryHides";
+import { readLibraryHides, searchLibrary } from "./libraryHides";
 import { checkStoreSendPatientData, matchesClinicalPolicy, redactSecrets as redactGatewaySecrets, resolveSecret } from "./security";
-import { readEstopState } from "./estop";
+import { readStopGate } from "./estop";
 import { fetchTarget, resolveAccessAndBridgeAuth } from "./monitor";
 import { PAPERCLIP_CACHE_MAX_AGE_MS, readPaperclipIssueCache, searchCachedIssues } from "./paperclipIssueCache";
 import {
@@ -293,7 +293,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 async function isGatewayEstopOn(env: Env): Promise<boolean> {
-  const estop = await readEstopState(env);
+  const estop = await readStopGate(env);
   return Boolean(estop.stopped || estop.corrupt);
 }
 
@@ -680,14 +680,17 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
     // copy that the library made from its text before that still has the wrong steps, and stays out.
     const visible = async (rows: RawSearchItem[]) => {
       if (!FILE_SOURCES.has(source)) return rows;
-      const isHidden = (r: RawSearchItem) => isWithheldChart([r.title, r.path, r.id, r.link]);
+      const hides = await readLibraryHides(env);
+      const isHidden = (r: RawSearchItem) => isWithheldChart([r.title, r.path, r.id, r.link], undefined, hides?.documents);
       if (!rows.some(isHidden)) return rows;
-      const corrected = await libraryIsCorrected(env);
-      return rows.flatMap((r) => {
-        if (!isHidden(r)) return [r];
-        const isCopy = [r.title, r.path, r.id, r.link].some((name) => OLD_TEXT_COPY.test(name ?? ""));
-        return corrected && !isCopy ? [{ ...r, snippet: "" }] : [];
-      });
+      if (hides === null) {
+        return rows.flatMap((r) => {
+          if (!isHidden(r)) return [r];
+          const isCopy = [r.title, r.path, r.id, r.link].some((name) => OLD_TEXT_COPY.test(name ?? ""));
+          return !isCopy ? [{ ...r, snippet: "" }] : [];
+        });
+      }
+      return rows.filter((r) => !isHidden(r));
     };
     const viaPc: SearchAdapter = async (args) => visible(await askPc(args));
     const route = direct[source];

@@ -457,6 +457,10 @@ const ESTOP_GATED_MCP_TOOLS = new Set([
   "edge_pc_cmd_enqueue",
   "edge_pc_readonly_cmd",
   "edge_share_create",
+  "edge_share_revoke",
+  "edge_watcher_check",
+  "edge_browser_markdown",
+  "mail_outlook_search",
 ]);
 
 function buildWorkflowParams(args: Record<string, unknown>): JobPayload {
@@ -525,11 +529,27 @@ async function executeTool(
         typeof args.target === "string" ? (args.target as "inbox" | "paperclip" | "pc-mail-cmd") : "inbox";
       const priority = typeof args.priority === "string" ? args.priority : "normal";
       const source = typeof args.source === "string" && args.source.trim() ? args.source.trim() : "mcp";
+      let normalizedTitle = title;
+      let normalizedBody = body;
+      if (target === "pc-mail-cmd") {
+        if (checkStoreSendPatientData(`${title}\n${body}`).blocked) {
+          throw new Error("Blocked by WA Health / clinical privacy policy");
+        }
+        let parsedCmd: unknown;
+        try {
+          parsedCmd = JSON.parse(body);
+        } catch {
+          throw new Error("invalid_pc_cmd: body must be a valid JSON object");
+        }
+        const validated = validatePcMailCommand(parsedCmd);
+        normalizedBody = JSON.stringify(validated);
+        normalizedTitle = `pc-cmd: ${validated.cmd}${validated.ref ? ` ${validated.ref}` : ""}`;
+      }
       return await getHubState(env).enqueueItem({
         id: crypto.randomUUID(),
         source,
-        title,
-        body,
+        title: normalizedTitle,
+        body: normalizedBody,
         target,
         priority,
       });

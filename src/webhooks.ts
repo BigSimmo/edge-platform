@@ -394,9 +394,7 @@ export async function handleTelegramWebhook(request: Request, env: Env): Promise
 async function resolveCloudflareWebhookSecret(env: Env): Promise<string> {
   const dedicated = await resolveSecret(env.CF_WEBHOOK_AUTH_SECRET, env.SS_CF_WEBHOOK_AUTH_SECRET);
   if (dedicated) return dedicated;
-  const edgeAlias = (env.EDGE_WEBHOOK_SECRET || "").trim();
-  if (edgeAlias) return edgeAlias;
-  return await resolveSecret(env.WEBHOOK_SECRET, env.SS_WEBHOOK_SECRET);
+  return (env.EDGE_WEBHOOK_SECRET || "").trim();
 }
 
 /** Cloudflare's own fields (data.tunnel_id, data.new_status), never its wording. Null for anything else, which stays instant. */
@@ -410,12 +408,19 @@ function tunnelNotice(alertType: string, data: unknown): { id: string; status: "
 
 /**
  * Handles Cloudflare Alerting v3 webhook notifications (`POST /webhooks/cloudflare`).
- * Authenticates `cf-webhook-auth` header (timing-safe) against CF_WEBHOOK_AUTH_SECRET (fallback WEBHOOK_SECRET/SS_WEBHOOK_SECRET).
+ * Authenticates `cf-webhook-auth` header (timing-safe) against CF_WEBHOOK_AUTH_SECRET (or EDGE_WEBHOOK_SECRET).
+ * Fails closed (500) when neither dedicated secret is configured; never falls back to shared WEBHOOK_SECRET.
  */
 export async function handleCloudflareWebhook(request: Request, env: Env): Promise<Response> {
   const expectedSecret = await resolveCloudflareWebhookSecret(env);
+  if (!expectedSecret) {
+    return jsonResponse(
+      { error: "server_misconfigured", detail: "CF_WEBHOOK_AUTH_SECRET or EDGE_WEBHOOK_SECRET not set" },
+      500,
+    );
+  }
   const supplied = (request.headers.get("cf-webhook-auth") || "").trim();
-  if (!expectedSecret || !supplied || !timingSafeEqualStr(supplied, expectedSecret)) {
+  if (!supplied || !timingSafeEqualStr(supplied, expectedSecret)) {
     return jsonResponse({ error: "unauthorized" }, 401);
   }
 

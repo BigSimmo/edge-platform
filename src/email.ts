@@ -1,5 +1,5 @@
 import type { EmailEventRow, EmailIngestInput, EmailIngestResult, Env, IntakeMessage } from "./types";
-import { matchesClinicalPolicy, redactSecrets } from "./security";
+import { matchesClinicalPolicy, noticeBlocked, redactSecrets } from "./security";
 import { getHubState } from "./state";
 import { sendTelegramAlert } from "./monitor";
 import { applyPriorityFloor, classifyWebhookAlertCategory } from "./alertBudget";
@@ -66,11 +66,38 @@ function normalizeHeaders(headers?: Record<string, string>): Record<string, stri
   return out;
 }
 
+const NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+};
+
+function decodeHtmlEntities(input: string): string {
+  return input.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]+));/gi, (match, dec?: string, hex?: string, named?: string) => {
+    if (dec !== undefined) {
+      const code = Number.parseInt(dec, 10);
+      return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
+    }
+    if (hex !== undefined) {
+      const code = Number.parseInt(hex, 16);
+      return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
+    }
+    if (named !== undefined) {
+      return NAMED_HTML_ENTITIES[named.toLowerCase()] ?? match;
+    }
+    return match;
+  });
+}
+
 function stripHtml(html: string): string {
-  return html
+  const stripped = html
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
+    .replace(/<[^>]+>/g, " ");
+  return decodeHtmlEntities(decodeHtmlEntities(stripped))
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -230,11 +257,14 @@ export async function ingestStructuredEmail(env: Env, input: EmailIngestInput): 
     title: safeSubject,
     text: safeBody,
   });
+  const safeTriageSummary = noticeBlocked(triage.summary)
+    ? "[REDACTED_CLINICAL_POLICY]"
+    : triage.summary;
   const assessed = triage.urgency || determinePriority(subject, rawBody);
   // The AI may not rank a plain fault low enough to go unseen.
   const priority = reportsFault(subject) ? raiseToFloor(assessed, "high") : assessed;
   const reason = dryRun ? "dry_run" : "queued";
-  const summaryText = `[${priority}] from=${safeFrom} | ${safeSubject} | ${triage.summary}`.slice(0, 300);
+  const summaryText = `[${priority}] from=${safeFrom} | ${safeSubject} | ${safeTriageSummary}`.slice(0, 300);
 
   const event: EmailEventRow = {
     id,
@@ -265,7 +295,7 @@ export async function ingestStructuredEmail(env: Env, input: EmailIngestInput): 
     id,
     source: "email",
     title: `[email] ${safeSubject}`.slice(0, 200),
-    body: `From: ${safeFrom}\nTo: ${safeTo}\nSubject: ${safeSubject}\nAI Triage (${priority}, ${triage.model}): ${triage.summary}\n\n${safeBody}`.slice(
+    body: `From: ${safeFrom}\nTo: ${safeTo}\nSubject: ${safeSubject}\nAI Triage (${priority}, ${triage.model}): ${safeTriageSummary}\n\n${safeBody}`.slice(
       0,
       4000,
     ),
@@ -277,19 +307,19 @@ export async function ingestStructuredEmail(env: Env, input: EmailIngestInput): 
   if (priority === "high" || priority === "critical") {
     // Only `high` may be ROUTINE; critical, or content that reads as an outage / leak /
     // failed backup or restore, is INSTANT. Unclear content stays routine only at `high`.
-    const contentCategory = classifyWebhookAlertCategory("email", "email", `${safeSubject} ${triage.summary}`);
+    const contentCategory = classifyWebhookAlertCategory("email", "email", `${safeSubject} ${safeTriageSummary}`);
     const category = applyPriorityFloor(
       contentCategory === "unknown" ? "email_notice" : contentCategory,
       priority === "high" ? "high" : null,
     );
     alertSent = await sendTelegramAlert(
       env,
-      `[EMAIL:${priority.toUpperCase()}] ${safeSubject}\nFrom: ${safeFrom}\n${triage.summary}`,
+      `[EMAIL:${priority.toUpperCase()}] ${safeSubject}\nFrom: ${safeFrom}\n${safeTriageSummary}`,
       {
         category,
         digestText: `${priority === "critical" ? "Critical" : "High-priority"} inbound email queued in inbox`,
         // The subject above is cut at 200 characters; protected wording anywhere in it still counts.
-        fullText: `${subject ?? ""} ${triage.summary}`,
+        fullText: `${subject ?? ""} ${safeTriageSummary}`,
         retryRefused: true,
       },
     );
@@ -345,7 +375,7 @@ function decodePartContent(partHeaders: string, partBody: string, depth: number)
   const ctMatch = /^content-type:\s*([^\r\n;]+)/im.exec(partHeaders);
   const ct = ctMatch ? ctMatch[1].trim().toLowerCase() : "text/plain";
   if (ct.startsWith("multipart/")) {
-    return depth < 3 ? extractPlainTextFromRawEmail(`${partHeaders}\r\n\r\n${partBody}`, depth + 1) : "";
+    return depth < 5 ? extractPlainTextFromRawEmail(`${partHeaders}\r\n\r\n${partBody}`, depth + 1) : "";
   }
   if (ct && !ct.startsWith("text/")) {
     return "";
@@ -365,7 +395,7 @@ export function extractPlainTextFromRawEmail(rawEmail: string, depth = 0): strin
   const body = splitIdx >= 0 ? rawEmail.slice(splitIdx).replace(/^\r?\n\r?\n/, "") : rawEmail;
 
   const boundaryMatch = /boundary\s*=\s*"?([^"\r\n;]+)"?/i.exec(topHeaders);
-  if (boundaryMatch && depth < 3) {
+  if (boundaryMatch && depth < 5) {
     const boundary = boundaryMatch[1].trim();
     const rawParts = body.split(`--${boundary}`);
     const decodedChunks: string[] = [];

@@ -41,9 +41,10 @@ function createMemoryKV() {
 }
 
 function createEnv(overrides: Record<string, unknown> = {}) {
-  const kv = createMemoryKV();
+  const kv = withLibraryHides(createMemoryKV());
   const env = {
     OAUTH_KV: kv,
+    HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null }) },
     EDGE_HUB_TOKEN: "search-test-token",
     WEBHOOK_SECRET: "x",
     TELEGRAM_BOT_TOKEN: "123456:TEST_BOT_TOKEN",
