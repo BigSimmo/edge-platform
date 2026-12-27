@@ -58,10 +58,12 @@ const GRANT_EXCLUSION_RE = /\b(?:skip|close|leave|ignore|instead|except|only|apa
 const PR_LIST = String.raw`(?:(?:prs?|pull requests?)\s*)?#?\d+(?:\s*(?:,|and|&)\s*(?:(?:prs?|pull requests?)\s*)?#?\d+)*`;
 // The whole sentence must be the grant. A later clause such as "PR 7 is broken" or "fixes #7" is not permission for that PR.
 const WHOLE_GRANT_RE = new RegExp(
-  String.raw`^(?:(?:yes|yep|yeah|ok|okay|sure)[,.!:]?\s+)?(?:please\s+)?(?:` +
+  String.raw`^(?:(?:yes|yep|yeah|ok|okay|sure|go ahead)[,.!:]?\s+(?:and\s+|to\s+)?)?(?:please\s+)?(?:` +
   String.raw`i (?:hereby )?give(?: you)?(?: my)?(?: explicit| full)? permission(?: to)?(?: merge| override)?|` +
   String.raw`you have my(?: explicit| full)? permission(?: to)?(?: merge| override)?|` +
   String.raw`i grant(?: you)?(?: my)?(?: explicit| full)? permission(?: to)?(?: merge| override)?|` +
+  String.raw`permission granted(?: to)?(?: merge| override)?|` +
+  String.raw`explicit permission(?: to)?(?: merge| override)?|` +
   String.raw`(?:i )?approve[ds]?(?: merging| merge(?: of)?)?|` +
   String.raw`override(?: the| this| that)?(?: blockers?| review)?(?: and merge)?|` +
   String.raw`merge)` +

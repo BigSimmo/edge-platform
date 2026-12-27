@@ -711,7 +711,9 @@ test('owner override: Josh typed explicit permission naming this PR counts, quot
     'override the blocker and merge PR 7', 'I approve merge of PR 7',
     'I give explicit permission to override the review on PR 7', 'I give explicit permission to merge #7',
     'I give explicit permission to merge PRs 6 and 7', 'approve PR 7', 'I approve PR 7', 'yes, merge PR 7',
-    'please merge PR 7', 'merge PR 7', 'I approve merging PR 7']) {
+    'please merge PR 7', 'merge PR 7', 'I approve merging PR 7',
+    'permission granted for PR 7', 'permission granted to merge PR 7', 'explicit permission for PR 7',
+    'go ahead and merge PR 7']) {
     assert.equal(go2({ comments: [...two, self, said(text, 3)] }).state, 'success', text);
   }
   for (const text of ['you have my explicit permission', 'I approve', 'I give explicit permission to merge PR 9', 'Josh said: approve PR 7',
@@ -723,7 +725,11 @@ test('owner override: Josh typed explicit permission naming this PR counts, quot
     'I give explicit permission to merge PR 9 instead of PR 7', 'I give explicit permission to merge PR 9, leave PR 7 open',
     'I give explicit permission to merge PR 9, except PR 7', '> I give explicit permission to merge PR 7',
     'PR 7 has a merge conflict', 'checking merge status of PR 7', 'merging PR 7 broke CI',
-    'Approve PR 9; PR 7 is broken', 'Approve PR 9, fixes #7', 'merge PR 7 is broken', 'merge PR 7 later maybe']) {
+    'Approve PR 9; PR 7 is broken', 'Approve PR 9, fixes #7', 'merge PR 7 is broken', 'merge PR 7 later maybe',
+    'permission granted', 'explicit permission', 'permission granted for PR 9', 'go ahead and merge PR 9',
+    'permission granted to review PR 7', 'explicit permission to test PR 7', 'go ahead and review PR 7',
+    'permission granted for PR 9; PR 7 is broken', 'explicit permission for PR 9, fixes #7',
+    'go ahead and merge PR 7 is broken', 'go ahead and merge PR 7 later maybe']) {
     assert.equal(go2({ comments: [...two, self, said(text, 3)] }).state, 'failure', text);
   }
   const ownerWordsPr = { files: ['src/notaryRules.ts'], comments: [...two, self, said('I give explicit permission to merge PR 7', 3)] };
