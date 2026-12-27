@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { answerOf, readAgentAnswers, saveAgentAnswers, withAnswer } from "../src/agentAnswers.ts";
+import { agentWorkView, answerOf, readAgentAnswers, saveAgentAnswers, withAnswer } from "../src/agentAnswers.ts";
 import type { AgentHealth, HealthReport } from "../src/health.ts";
 import type { Env } from "../src/types.ts";
 
@@ -46,5 +46,28 @@ describe("agent lights use the agent's own work as proof", () => {
     assert.equal(await readAgentAnswers(env, 61 * 60_000), null);
     m.set("agent-answers:v1", "broken");
     assert.equal(await readAgentAnswers(env, 1), null);
+  });
+});
+
+describe("the page's agent list when agents send no check-in", () => {
+  it("gives each agent its answer, plain state and newest run", async () => {
+    const { env } = setup(), now = Date.parse("2026-12-25T10:00:00Z"), at = "2026-12-25T09:00:00.000Z";
+    await saveAgentAnswers(env, report([agent({ name: "codex", lastHeartbeatAt: at }), agent({ name: "grokbot", parked: true }), agent({ name: "dot", status: "paused", confirmedHealthy: false }),
+      agent({ name: "hermes-local", asleep: true, confirmedHealthy: false }), agent({ name: "openclaw-cloud", silent: true, workWaitingSince: at, confirmedHealthy: false }), agent({ name: "hermes-cloud", error: true })]), now);
+    const v = agentWorkView(await readAgentAnswers(env, now + 60_000));
+    assert.equal(v.known, true);
+    assert.deepEqual(v.items.map((i) => [i.name, i.answer, i.state]), [["codex", "answering", null], ["grokbot", "unproven", "parked"], ["dot", "unproven", "paused"],
+      ["hermes-local", "unproven", "asleep"], ["openclaw-cloud", "failing", "waiting"], ["hermes-cloud", "failing", "error"]]);
+    assert.equal(v.items[0].last_run_at, at);
+  });
+  it("is unknown, never empty, when the copy is missing, too old or from before rows were kept", async () => {
+    const { env, m } = setup(), now = Date.parse("2026-12-25T10:00:00Z");
+    assert.equal(agentWorkView(await readAgentAnswers(env, now)).known, false);
+    m.set("agent-answers:v1", JSON.stringify({ at: now, agents: { codex: "answering" } }));
+    assert.equal(agentWorkView(await readAgentAnswers(env, now)).known, false);
+    // The old copy is replaced at the next check, not half an hour later.
+    await saveAgentAnswers(env, report([agent({ name: "codex" })]), now + 60_000);
+    assert.equal(agentWorkView(await readAgentAnswers(env, now + 60_000)).known, true);
+    assert.equal(agentWorkView(await readAgentAnswers(env, now + 2 * 3_600_000)).known, false);
   });
 });

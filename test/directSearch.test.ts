@@ -237,13 +237,13 @@ describe("search_everywhere direct routes: PC on", () => {
   });
 });
 
-describe("search_everywhere direct routes: mail stays PC only", () => {
+describe("search_everywhere direct routes: mail stays PC only without the gateway", () => {
   it("has no direct route for personal mail, so a PC that is off is still an error", async () => {
     for (const hubOwner of [false, true]) {
       for (const pc of [() => new Response("down", { status: 530 }), () => Promise.reject(new TypeError("fetch failed"))]) {
         const { out, calls } = await search(makeEnv(), { pc }, { sources: ["mail_personal"] }, hubOwner);
         assert.equal(out.sources.mail_personal.status, "error");
-        assert.match(out.sources.mail_personal.reason ?? "", /pc bridge HTTP 530|fetch failed/);
+        assert.match(out.sources.mail_personal.reason ?? "", /pc bridge HTTP 530|pc bridge unreachable|fetch failed/);
         assert.deepEqual(direct(calls), []);
       }
     }

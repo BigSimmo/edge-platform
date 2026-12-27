@@ -27,7 +27,7 @@ export function reasonFor(i: NeedItem): string {
     case "waiting_you": return i.id === "waiting-unknown" ? "No current Paperclip copy; the hub cannot tell what waits on you" : `Paperclip task assigned to you and not closed${since ? `, waiting since ${since}` : ""}`;
     case "prompt": return i.id === "prompts-unknown" ? "No current Paperclip approvals; the hub cannot tell what waits on you" : `Paperclip approval pending${since ? ` since ${since}` : ""}`;
     case "rules": return "Rules check: an agent's rule files differ from the canonical set";
-    case "backup": return "Backup rule: newest backup is missing or older than 36 h";
+    case "backup": return "Backup rule: newest backup is missing or past its scheduled age limit";
     default: return `source: ${clean(i.kind || i.id, 40) || "unknown"}`;
   }
 }

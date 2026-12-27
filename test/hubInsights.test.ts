@@ -11,7 +11,7 @@ describe("F206 reasons", () => {
   it("names the rule and date, never task text", () => {
     assert.match(reasonFor(need({ kind: "waiting_you", id: "task-josa-1", since: "2026-12-18T02:00:00Z" })), /Paperclip task assigned to you.*18 Dec 2026/);
     assert.match(reasonFor(need({ kind: "fault", id: "agent-hermes" })), /hermes reported a failure/);
-    assert.match(reasonFor(need({ kind: "backup" })), /36 h/);
+    assert.match(reasonFor(need({ kind: "backup" })), /past its scheduled age limit/);
   });
   it("falls back to source: <origin>", () => {
     assert.equal(reasonFor(need({ kind: "mystery" })), "source: mystery");

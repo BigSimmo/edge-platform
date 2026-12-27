@@ -9,7 +9,9 @@ import type { Env } from "./types";
  *  - "unproven": quiet with nothing to do, asleep with the PC, out of credits, or parked. The check-in keeps the last word.
  */
 export type AgentAnswer = "answering" | "failing" | "unproven";
-export interface AgentAnswers { at: number; agents: Record<string, AgentAnswer> }
+/** What the hub page shows for an agent that sends no check-in of its own. `last_run_at` is its newest Paperclip run. */
+export interface AgentWork { name: string; answer: AgentAnswer; state: "parked" | "paused" | "asleep" | "quiet" | "error" | "waiting" | "running" | null; last_run_at: string | null }
+export interface AgentAnswers { at: number; agents: Record<string, AgentAnswer>; rows?: AgentWork[] }
 
 const KEY = "agent-answers:v1";
 /** Rewritten on change or at this age; ignored once older than twice this. */
@@ -26,13 +28,22 @@ export function answerOf(a: AgentHealth): AgentAnswer {
   return "unproven";
 }
 
+function workOf(a: AgentHealth): AgentWork {
+  const answer = answerOf(a);
+  const state = a.parked ? "parked" : a.status === "paused" ? "paused" : a.error ? "error" : answer === "failing" ? "waiting"
+    : a.asleep ? "asleep" : a.status === "running" ? "running"
+    // Silent or not known is not "quiet": the page shows it as unknown.
+    : answer === "unproven" && !a.silent && a.status !== "unknown" ? "quiet" : null;
+  return { name: a.name, answer, state, last_run_at: a.lastHeartbeatAt };
+}
+
 /** Called from the scheduled check. When Paperclip can't be read nothing is saved, so the old copy simply ages out. */
 export async function saveAgentAnswers(env: Env, report: HealthReport, nowMs = Date.now()): Promise<void> {
   if (!env.OAUTH_KV || !report.agents.ok) return;
   const agents = Object.fromEntries(report.agents.items.map((a) => [norm(a.name), answerOf(a)]));
   const prev = await read(env);
-  if (prev && nowMs - prev.at < REFRESH_MS && JSON.stringify(prev.agents) === JSON.stringify(agents)) return;
-  await env.OAUTH_KV.put(KEY, JSON.stringify({ at: nowMs, agents }));
+  if (prev?.rows && nowMs - prev.at < REFRESH_MS && JSON.stringify(prev.agents) === JSON.stringify(agents)) return;
+  await env.OAUTH_KV.put(KEY, JSON.stringify({ at: nowMs, agents, rows: report.agents.items.map(workOf) } satisfies AgentAnswers));
 }
 
 async function read(env: Env): Promise<AgentAnswers | null> {
@@ -48,6 +59,12 @@ async function read(env: Env): Promise<AgentAnswers | null> {
 export async function readAgentAnswers(env: Env, nowMs = Date.now()): Promise<AgentAnswers | null> {
   const v = await read(env);
   return v && nowMs - v.at <= 2 * REFRESH_MS ? v : null;
+}
+
+/** Pure: the page's agent list. Unknown (never empty) when the saved copy is missing, too old or from before rows were kept. */
+export function agentWorkView(answers: AgentAnswers | null): { known: boolean; as_of: string | null; items: AgentWork[] } {
+  if (!answers || !Array.isArray(answers.rows)) return { known: false, as_of: null, items: [] };
+  return { known: true, as_of: new Date(answers.at).toISOString(), items: answers.rows };
 }
 
 /** A green light turns red when the agent is known not to answer. Nothing is ever turned green here. */

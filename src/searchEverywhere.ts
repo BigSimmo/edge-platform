@@ -28,7 +28,7 @@ import {
   searchGithubDirect,
   searchNotionDirect,
 } from "./directSearch";
-import { isWithheldChart } from "./withheldCharts";
+import { isWithheldChart, isWithheldChunk } from "./withheldCharts";
 import {
   ALL_SEARCH_SOURCES,
   EXCLUDED_PATH_RES,
@@ -158,7 +158,7 @@ export function redactSearchSecrets(text: unknown): string {
 // Links and paths can arrive URL-encoded (%20, %5C, %2F, '+', even double-encoded), so each value is checked both as
 // given and decoded. Mirrors decodedForms in the local door (ai-rules mcp/search-everywhere/core.mjs).
 
-function decodedSearchForms(v: string): string[] {
+export function decodedSearchForms(v: string): string[] {
   const forms = [v];
   let dec = v.replace(/\+/g, " ");
   for (let i = 0; i < 3; i += 1) {
@@ -540,7 +540,7 @@ export function genericRecord(o: Record<string, unknown>): RawSearchItem {
   };
 }
 
-const WA_HEALTH_MAILBOX_RE = /wa[_\s-]?health|health\.wa\.gov\.au/i;
+export const WA_HEALTH_MAILBOX_RE = /wa[_\s-]?health|health\.wa\.gov\.au/i;
 
 function mailboxOf(o: Record<string, unknown>): string {
   const v = pick(o, ["mailbox", "store", "store_key", "account", "store_name", "mailbox_key"]);
@@ -549,6 +549,8 @@ function mailboxOf(o: Record<string, unknown>): string {
 
 /**
  * Builds the cloud adapters from upstreams the gateway already calls:
+ * - for the owner's own hub page only: the private library by title, and online mail when the PC does not answer, both
+ *   through the gateway's private binding (GATEWAY_READS).
  * - mail: mail-mcp `/api/mail/search` (same route and auth as `mail_outlook_search`), one call shared by
  *   `mail_personal` and `mail_wa_health`, split by each record's mailbox field (unmarked records count as personal).
  * - notion and drive: when the PC does not answer, a direct read-only cloud route (directSearch.ts).
@@ -592,10 +594,36 @@ export function isAllowedGithubResult(o: Record<string, unknown>): boolean {
   return true;
 }
 
+/** The gateway's own limit is 10 s. */
+const GATEWAY_SEARCH_MS = 12000;
+
+/** One of the gateway's private searches for the owner's page. Anything but a stated "ok" means it was not searched. */
+async function askGatewaySearch(work: Promise<unknown> | undefined, personalMail = false): Promise<{ rows: Array<Record<string, unknown>>; hidden: boolean; partial: boolean }> {
+  if (!work) throw new SourceUnavailableError("the gateway search is not connected");
+  const reply = await withTimeout(work, GATEWAY_SEARCH_MS).catch((err) => {
+    throw err instanceof SearchTimeoutError ? err : new SourceUnavailableError("the gateway search did not answer");
+  });
+  if (!isRecord(reply) || reply.state !== "ok" || !Array.isArray(reply.items)) throw new SourceUnavailableError("the gateway could not search this source");
+  if (personalMail && reply.workMailExcluded !== true) throw new SourceUnavailableError("Personal mail screening unavailable");
+  if (!personalMail && !reply.items.every((row) => isRecord(row) &&
+      (row.bucket === "BUCKET_1" || row.bucket === "BUCKET_2") && row.phi_flags === 0)) {
+    throw new SourceUnavailableError("Library eligibility unavailable");
+  }
+  return { rows: reply.items.filter(isRecord), hidden: reply.hidden === true, partial: reply.partial === true };
+}
+
+/**
+ * `hubOwner` is for the owner's signed-in page alone (hubSearch.ts, after verifyOwnerHubAuth). It searches the private
+ * library, so it must never be set for a call made with an agent's key.
+ *
+ * `notes` fills in as the searches run: what the page should say about a source's cover.
+ */
 export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean } = {}): {
   adapters: Partial<Record<SearchSourceName, SearchAdapter>>;
   unavailable: Partial<Record<SearchSourceName, string>>;
+  notes: Partial<Record<SearchSourceName, string>>;
 } {
+  const notes: Partial<Record<SearchSourceName, string>> = {};
   const adapters: Partial<Record<SearchSourceName, SearchAdapter>> = {};
   const unavailable: Partial<Record<SearchSourceName, string>> = {
     notion: "the cloud gateway has no Notion route",
@@ -708,6 +736,7 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
           if (await isGatewayEstopOn(env)) throw new SourceUnavailableError("ESTOP is on");
           if (matchesClinicalPolicy(args.query)) throw new Error("query not sent: direct routes take no patient details");
           const rows = await visible(await route.search(args));
+          if (source === "drive" && options.hubOwner) notes.drive = "Your PC didn't answer, so only the agents' own Drive folder was searched.";
           // Partial direct routes never report 0 matches as "nothing exists anywhere".
           if (route.partialNote && !rows.length && !options.hubOwner) {
             throw new SourceUnavailableError(route.partialNote);
@@ -735,15 +764,28 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
         if (!options.hubOwner) {
           return (await searchMail(args)).filter((o) => !WA_HEALTH_MAILBOX_RE.test(mailboxOf(o))).map(genericRecord);
         }
-        const reply = await bridgePost("/api/mail/search/hub", { query: args.query, limit: Math.min(args.limit, 25) });
-        if (!isRecord(reply) || !Array.isArray(reply.results)) throw new Error("Personal mail search unavailable");
-        return reply.results.flatMap((row): RawSearchItem[] => {
+        const headings = (rows: unknown[]) => rows.flatMap((row): RawSearchItem[] => {
           if (!isRecord(row) || Object.keys(row).length !== 2 || typeof row.subject !== "string" ||
               typeof row.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(row.date)) return [];
+          if (WA_HEALTH_MAILBOX_RE.test(row.subject) || /^(?:re:\s*)*fw(?:d)?:/i.test(row.subject.trim())) return [];
           return [{ title: row.subject, date: row.date }];
         });
+        try {
+          const reply = await withTimeout(bridgePost("/api/mail/search/hub", { query: args.query, limit: Math.min(args.limit, 25) }, true), PC_DOOR_WAIT_MS);
+          if (!isRecord(reply) || !Array.isArray(reply.results)) throw new Error("Personal mail search unavailable");
+          if (reply.workMailExcluded !== true) throw new SourceUnavailableError("Personal mail screening unavailable");
+          return headings(reply.results);
+        } catch (err) {
+          // The PC's refusal stands. Only a PC that did not answer is made up for online, and never for WA Health mail.
+          if (!(err instanceof PcDoorDownError || err instanceof SearchTimeoutError) || !env.GATEWAY_READS) throw err;
+          if (await isGatewayEstopOn(env)) throw new SourceUnavailableError("ESTOP is on");
+          const found = await askGatewaySearch(env.GATEWAY_READS.searchMail({ query: args.query }), true);
+          notes.mail_personal = "Your PC didn't answer, so this searched your online mailboxes. WA Health mail wasn't searched." +
+            (found.partial ? " Some matching mail may be missing." : "");
+          return headings(found.rows);
+        }
       },
-      { timeoutMs: PC_BRIDGE_TIMEOUT_MS },
+      { timeoutMs: options.hubOwner ? PC_THEN_DIRECT_TIMEOUT_MS : PC_BRIDGE_TIMEOUT_MS },
     );
     adapters.mail_wa_health = Object.assign(
       async (args: SearchAdapterArgs) =>
@@ -837,7 +879,23 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
   // Clinical RAG: the public library (B1) only. The private cloud library (B1+B2) waits for Josh's upload AND an
   // entitlement the hub can verify (a client label is caller-supplied, so it can't gate B2; PR 25 review).
   const rag = env.PUBLIC_RAG_SEARCH;
-  if (rag) {
+  if (options.hubOwner) {
+    // The owner's own page: the main library's online copy, by title, through the gateway's private route.
+    adapters.clinical_rag = Object.assign(async ({ query }: SearchAdapterArgs) => {
+      // Without both lists of hidden documents read, nothing from the library is shown.
+      const hides = await readLibraryHides(env);
+      if (!hides) throw new SourceUnavailableError("Library visibility rules unavailable");
+      const found = await askGatewaySearch(env.GATEWAY_READS?.searchLibrary({ query }));
+      const rows = found.rows.filter((row) => typeof row.title === "string" && typeof row.key === "string" && row.title && row.key);
+      // A document's code can be in any of the names it is stored under.
+      const shown = rows.filter((row) => ![row.key, ...(Array.isArray(row.names) ? row.names : [])]
+        .some((key) => isWithheldChunk({ item: { key, metadata: { title: row.title } } }, hides.documents)));
+      notes.clinical_rag = !shown.length && (rows.length || found.hidden)
+        ? "Every match is in a document that is hidden or restricted. Check the original guideline."
+        : "Titles from your main library's online copy.";
+      return shown.map((row) => ({ title: String(row.title), id: String(row.key), link: typeof row.link === "string" ? row.link : undefined }));
+    }, { timeoutMs: GATEWAY_SEARCH_MS + 2000 });
+  } else if (rag) {
     adapters.clinical_rag = async ({ query, limit, live }) => {
       // Public RAG is outside Josh's own systems: never send it a query that looks like patient details,
       // matching the /rag bot command's input check.
@@ -865,5 +923,5 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
     unavailable.clinical_rag = "public RAG binding not configured";
   }
 
-  return { adapters, unavailable };
+  return { adapters, unavailable, notes };
 }

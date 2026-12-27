@@ -2,12 +2,14 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import {
   recordSwitchboardHeartbeat, switchboardBackupKey, switchboardBackupVerified, switchboardBackupVerifiedKey,
 } from "./switchboardMonitor";
+import { storeSwitchboardAgents } from "./switchboardAgents";
 import { SWITCHBOARD_AGENTS } from "./switchboardStops";
 import type { Env } from "./types";
 
 const base = "https://switchboard.internal";
 const dayMs = 86_400_000;
 const maxBytes = 1024 * 1024;
+const maxReportBytes = 8 * 1024;
 const maxReceipts = 4096;
 const roles = new Set<string>(SWITCHBOARD_AGENTS);
 const statuses = new Set(["answered", "unresolved", "cancelled"]);
@@ -90,7 +92,7 @@ async function sha256Hex(text: string): Promise<string> {
 // Export the WorkerEntrypoint only through the hub's private service binding.
 export class SwitchboardObserver extends WorkerEntrypoint<Env> {
   async fetch(request: Request): Promise<Response> {
-    if (request.method !== "POST" || (request.url !== base + "/heartbeat" && request.url !== base + "/backup"))
+    if (request.method !== "POST" || (request.url !== base + "/heartbeat" && request.url !== base + "/backup" && request.url !== base + "/agents"))
       return new Response(null, { status: 404 });
 
     const nowMs = Date.now();
@@ -103,6 +105,19 @@ export class SwitchboardObserver extends WorkerEntrypoint<Env> {
         await recordSwitchboardHeartbeat(this.env, nowMs);
         // Only a backup that passed readback counts. An unverified object is requested again.
         return new Response(null, { status: await switchboardBackupVerified(bucket, nowMs) === null ? 202 : 204 });
+      } catch {
+        return new Response(null, { status: 503 });
+      }
+    }
+
+    if (request.url === base + "/agents") {
+      let report: string;
+      try { report = await readBounded(request.body, maxReportBytes); }
+      catch { return new Response(null, { status: 400 }); }
+      const bucket = this.env.BACKUPS_R2;
+      if (!bucket) return new Response(null, { status: 503 });
+      try {
+        return new Response(null, { status: await storeSwitchboardAgents(bucket, report, nowMs) ? 204 : 400 });
       } catch {
         return new Response(null, { status: 503 });
       }
