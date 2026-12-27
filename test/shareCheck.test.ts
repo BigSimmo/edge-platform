@@ -190,4 +190,96 @@ describe("shared PDF and Word files (item 35)", () => {
     assert.equal((db.prepare("SELECT COUNT(*) AS n FROM share_links").get() as { n: number }).n, 1);
     await assert.rejects(() => createShareLink(env, { filename: "a.txt", content: PATIENT }), /privacy policy/);
   });
+
+  it("fails closed on scanner exceptions, malformed inputs, and ZIP/PDF image evasions without partial writes or PHI/secret leaks", async () => {
+    const clean = { "word/document.xml": para("Garden club agenda") };
+    // Backslash and dot-prefixed ZIP media entries, custom altChunk namespace, and indirect PDF attachments.
+    assert.equal(await word({ ...clean, "word\\media\\image1.png": "x" }), SHARE_WARNING_PICTURES);
+    assert.equal(await word({ ...clean, "./word/media/image1.png": "x" }), SHARE_WARNING_PICTURES);
+    assert.equal(await word({ "word/document.xml": `${para("Agenda")}<x:altChunk r:id="r1"/>` }), SHARE_WARNING_PICTURES);
+    // Corrupt local file header magic fails closed to unread.
+    const corrupt = Buffer.from(docx(clean));
+    corrupt.writeUInt32LE(0xdeadbeef, 0);
+    assert.equal(await sharedDocumentWarning(none, new Uint8Array(corrupt), "a.docx", ""), SHARE_WARNING_UNREAD);
+    // Indirect /EF object ref, /EmbeddedFiles name tree, and /ImageMask true are detected.
+    for (const raw of [
+      "%PDF-1.4 <</Type /Filespec /EF 12 0 R>>",
+      "%PDF-1.4 <</Names <</EmbeddedFiles 10 0 R>>>>",
+      "%PDF-1.4 <</Type /XObject /ImageMask true>>",
+    ]) {
+      assert.equal(await sharedDocumentWarning(pdfEnv("Agenda"), new TextEncoder().encode(raw), "a.pdf", ""), SHARE_WARNING_PICTURES, raw);
+    }
+    // Non-markdown converter response or malformed input never throws and fails closed to unread.
+    assert.equal(await pdf({ AI: { toMarkdown: async () => ({ format: "unsupported", data: "### Page 1\nAgenda" }) } } as unknown as Env), SHARE_WARNING_UNREAD);
+    assert.equal(await pdf({ AI: { toMarkdown: async () => null } } as unknown as Env), SHARE_WARNING_UNREAD);
+    assert.equal(await sharedDocumentWarning(none, null as unknown as Uint8Array, "a.pdf", "application/pdf"), SHARE_WARNING_UNREAD);
+
+    const db = new DatabaseSync(":memory:");
+    const stmt = (sql: string, args: any[] = []) => ({
+      bind: (...next: any[]) => stmt(sql, next),
+      run: async () => { db.prepare(sql).run(...args); return { success: true }; },
+      first: async () => db.prepare(sql).get(...args) ?? null,
+      all: async () => ({ results: db.prepare(sql).all(...args) }),
+    });
+    const stored = new Set<string>();
+    const secret = ["sk", "proj", "syntheticSecretToken1234567890"].join("-");
+    const throwingEnv = {
+      AI: { toMarkdown: async () => { throw new Error(`converter failed on ${PATIENT} ${secret}`); } },
+      EDGE_HUB_TOKEN: "fixture-share-token",
+      OAUTH_KV: { get: async () => null, put: async () => {}, delete: async () => {} },
+      HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null }) },
+      BACKUPS_R2: {
+        put: async (key: string) => { stored.add(key); },
+        delete: async (key: string) => { stored.delete(key); },
+      },
+      OPS_DB: { prepare: (sql: string) => stmt(sql), batch: async (list: any[]) => Promise.all(list.map((s) => s.run())), exec: async (sql: string) => db.exec(sql) },
+    } as unknown as Env;
+    const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
+    const errRes = await worker.fetch(
+      new Request("https://edge.joshsimpson.me/api/share/create", {
+        method: "POST",
+        headers: { authorization: "Bearer fixture-share-token", "content-type": "application/json" },
+        body: JSON.stringify({ filename: "a.pdf", content_base64: Buffer.from(PDF).toString("base64"), content_type: "application/pdf" }),
+      }),
+      throwingEnv,
+      ctx,
+    );
+    assert.equal(errRes.status, 422);
+    const errBody = await errRes.json() as { error: string; detail: string };
+    assert.equal(errBody.error, "blocked_clinical_policy");
+    assert.equal(errBody.detail, SHARE_WARNING_UNREAD);
+    assert.equal(JSON.stringify(errBody).includes("Citizen"), false);
+    assert.equal(JSON.stringify(errBody).includes(secret), false);
+    assert.equal(stored.size, 0);
+
+    // If D1 insert throws with PHI in its error text, R2 object is cleaned up and /api/share/create hides the PHI.
+    const d1FailEnv = {
+      ...throwingEnv,
+      ...pdfEnv("Agenda"),
+      OPS_DB: {
+        prepare: (sql: string) => {
+          if (sql.includes("INSERT INTO share_links")) {
+            return { bind: () => ({ run: async () => { throw new Error(`D1 insert failed: ${PATIENT}`); } }) };
+          }
+          return stmt(sql);
+        },
+        batch: async (list: any[]) => Promise.all(list.map((s) => s.run())),
+        exec: async (sql: string) => db.exec(sql),
+      },
+    } as unknown as Env;
+    const d1FailRes = await worker.fetch(
+      new Request("https://edge.joshsimpson.me/api/share/create", {
+        method: "POST",
+        headers: { authorization: "Bearer fixture-share-token", "content-type": "application/json" },
+        body: JSON.stringify({ filename: "a.pdf", content_base64: Buffer.from(PDF).toString("base64"), content_type: "application/pdf" }),
+      }),
+      d1FailEnv,
+      ctx,
+    );
+    assert.equal(d1FailRes.status, 400);
+    const d1FailBody = await d1FailRes.json() as { error: string; detail: string };
+    assert.equal(d1FailBody.detail, "Share request rejected");
+    assert.equal(JSON.stringify(d1FailBody).includes("Citizen"), false);
+    assert.equal(stored.size, 0);
+  });
 });

@@ -1,7 +1,7 @@
 import type { Env, ShareLinkRow } from "./types";
 import { ensureOpsSchema } from "./opsDb";
-import { SHARE_WARNING_FOUND, sharedDocumentWarning } from "./shareCheck";
-import { checkCorePatientData, jsonResponse, matchesClinicalPolicy } from "./security";
+import { SHARE_WARNING_FOUND, SHARE_WARNING_UNREAD, sharedDocumentWarning } from "./shareCheck";
+import { checkCorePatientData, jsonResponse, noticeBlocked } from "./security";
 
 export const MAX_SHARE_BYTES = 5 * 1024 * 1024; // 5 MiB limit
 export const SHARE_SECRET_REFUSED = "Blocked: this file looks like it holds a password, key or token";
@@ -92,7 +92,13 @@ function isTextContentType(contentType: string, filename: string): boolean {
   return /\.(txt|md|json|csv|ya?ml|html?|xml|log|ts|js|py|ps1)$/i.test(filename);
 }
 
-const holdsSecret = (text: string): boolean => checkCorePatientData(text).reasons.includes("secret");
+const holdsSecret = (text: string): boolean => {
+  try {
+    return checkCorePatientData(text).reasons.includes("secret");
+  } catch {
+    return true;
+  }
+};
 
 export interface CreateShareInput {
   filename: string;
@@ -116,7 +122,7 @@ export async function createShareLink(env: Env, input: CreateShareInput) {
     throw new Error("filename is required");
   }
   const safeFilename = sanitizeFilename(rawFilename);
-  if (matchesClinicalPolicy(safeFilename)) {
+  if (noticeBlocked(safeFilename)) {
     throw new Error("Blocked by WA Health / clinical privacy policy");
   }
   if (holdsSecret(safeFilename)) throw new Error(SHARE_SECRET_REFUSED);
@@ -153,7 +159,7 @@ export async function createShareLink(env: Env, input: CreateShareInput) {
   // A NUL may split a word (UTF-16) or stand between two, so read it both ways.
   const readings = [...new Set(texts.flatMap((t) => [t.replaceAll("\0", ""), t.replaceAll("\0", " ")]))];
   if (isText || namedAsText) {
-    if (readings.some((t) => matchesClinicalPolicy(t))) {
+    if (readings.some((t) => noticeBlocked(t))) {
       throw new Error("Blocked by WA Health / clinical privacy policy");
     }
   }
@@ -167,7 +173,12 @@ export async function createShareLink(env: Env, input: CreateShareInput) {
     throw new Error("ttlHours must be between 1 and 72");
   }
 
-  const warning = await sharedDocumentWarning(env, bytes, safeFilename, contentType);
+  let warning: string | null;
+  try {
+    warning = await sharedDocumentWarning(env, bytes, safeFilename, contentType);
+  } catch {
+    warning = SHARE_WARNING_UNREAD;
+  }
   if (warning) {
     throw new ShareBlockedError(warning === SHARE_WARNING_FOUND ? SHARE_DOCUMENT_REFUSED : warning);
   }
@@ -181,21 +192,28 @@ export async function createShareLink(env: Env, input: CreateShareInput) {
     httpMetadata: { contentType },
   });
 
-  await db
-    .prepare(
-      `INSERT INTO share_links (token, r2_key, filename, content_type, size_bytes, created_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(
-      token,
-      r2Key,
-      safeFilename,
-      contentType,
-      bytes.byteLength,
-      createdAt.toISOString(),
-      expiresAt.toISOString(),
-    )
-    .run();
+  try {
+    await db
+      .prepare(
+        `INSERT INTO share_links (token, r2_key, filename, content_type, size_bytes, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        token,
+        r2Key,
+        safeFilename,
+        contentType,
+        bytes.byteLength,
+        createdAt.toISOString(),
+        expiresAt.toISOString(),
+      )
+      .run();
+  } catch (err) {
+    if (typeof env.BACKUPS_R2.delete === "function") {
+      await env.BACKUPS_R2.delete(r2Key).catch(() => {});
+    }
+    throw err;
+  }
 
   return {
     ok: true,

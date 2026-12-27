@@ -37,7 +37,7 @@ export function documentKind(bytes: Uint8Array, filename: string, contentType: s
   // Old and password-locked Word files share one container; its entry names are UTF-16.
   if (head.startsWith("\xd0\xcf\x11\xe0") && /W\0o\0r\0d\0D\0o\0c\0u\0m\0e\0n\0t|E\0n\0c\0r\0y\0p\0t\0e\0d\0P\0a\0c\0k\0a\0g\0e/.test(new TextDecoder("latin1").decode(bytes))) return "doc";
   // A Word file under another name: its parts are listed by name in the directory at the end.
-  if (isZip && new TextDecoder("latin1").decode(bytes.subarray(-65_536)).toLowerCase().includes("word/document")) return "docx";
+  if (isZip && /word[/\\]document/i.test(new TextDecoder("latin1").decode(bytes))) return "docx";
   return null;
 }
 
@@ -53,7 +53,7 @@ function zipEntries(bytes: Uint8Array): { name: string; locked: boolean; method:
     if (view.getUint32(at, true) !== 0x02014b50) throw new Error("bad_zip");
     const nameLength = view.getUint16(at + 28, true);
     entries.push({
-      name: new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength)),
+      name: new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength)).replace(/\\/g, "/").replace(/^(?:\.\/)+/, ""),
       locked: (view.getUint16(at + 8, true) & 1) === 1,
       method: view.getUint16(at + 10, true),
       size: view.getUint32(at + 20, true),
@@ -112,7 +112,10 @@ async function readWord(bytes: Uint8Array): Promise<ReadText> {
   const texts: string[] = [];
   let inserted = false; // another document inside this one, under any file name
   for (const { method, size, fullSize, offset } of parts) {
+    if (view.getUint32(offset, true) !== 0x04034b50) throw new Error("bad_zip");
+    if ((view.getUint16(offset + 6, true) & 1) === 1) throw new Error("unreadable");
     const start = offset + 30 + view.getUint16(offset + 26, true) + view.getUint16(offset + 28, true);
+    if (start + size > bytes.byteLength) throw new Error("bad_zip");
     const data = bytes.subarray(start, start + size);
     if (method !== 0 && method !== 8) throw new Error("unsupported_zip");
     const xml = method === 0 ? data : await inflate(data, left);
@@ -121,7 +124,7 @@ async function readWord(bytes: Uint8Array): Promise<ReadText> {
     if (left < 0) throw new Error("too_large");
     const decoded = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(xml);
     if (decoded.includes("\0")) throw new Error("unreadable"); // UTF-16
-    inserted ||= /<w:altChunk\b/.test(decoded);
+    inserted ||= /<(?:[A-Za-z0-9_-]+:)?altChunk\b/i.test(decoded);
     texts.push(wordXmlToText(decoded));
   }
   return {
@@ -138,14 +141,14 @@ async function readPdf(env: Env, bytes: Uint8Array): Promise<ReadText> {
     { name: "document.pdf", blob: new Blob([bytes as Uint8Array<ArrayBuffer>], { type: "application/pdf" }) },
     { conversionOptions: { pdf: { metadata: true, images: { convert: false } } } },
   );
-  if (result.format === "error" || typeof result.data !== "string") throw new Error("unreadable");
+  if (!result || result.format !== "markdown" || typeof result.data !== "string") throw new Error("unreadable");
   const [front, ...pages] = result.data.split(/^### Page \d+[ \t]*$/m); // front: title, author and so on
   return {
     text: [front, ...pages].join("\n"),
     // Typed-in form answers and portfolio files aren't in the converted text.
     complete: !/^- Is(?:AcroForm|XFA|Collection)Present=true/m.test(front) && pages.length > 0 && pages.every((page) => /[\p{L}\p{N}]/u.test(page)),
     // The labels of pictures and attached files are never compressed, so they can be found in the raw file.
-    pictures: /\/Subtype\s*\/Image\b|\/EmbeddedFile\b|\/EF\s*<</.test(new TextDecoder("latin1").decode(bytes)),
+    pictures: /\/Subtype\s*\/Image\b|\/ImageMask\s+true\b|\/EmbeddedFiles?\b|\/EF(?:\s*<<|\s+\d+\s+\d+\s+R\b)/.test(new TextDecoder("latin1").decode(bytes)),
   };
 }
 
@@ -157,10 +160,10 @@ const mayHoldPatientDetails = (text: string) =>
 export async function sharedDocumentWarning(
   env: Env, bytes: Uint8Array, filename: string, contentType: string, timeoutMs = READ_TIMEOUT_MS,
 ): Promise<string | null> {
-  const kind = documentKind(bytes, filename, contentType);
-  if (!kind) return null;
   let timer: number | null = null;
   try {
+    const kind = documentKind(bytes, filename, contentType);
+    if (!kind) return null;
     if (kind === "doc") return SHARE_WARNING_UNREAD;
     const { text, complete, pictures } = await Promise.race([
       kind === "pdf" ? readPdf(env, bytes) : readWord(bytes),
@@ -172,6 +175,6 @@ export async function sharedDocumentWarning(
   } catch {
     return SHARE_WARNING_UNREAD;
   } finally {
-    clearTimeout(timer);
+    if (timer !== null) clearTimeout(timer);
   }
 }

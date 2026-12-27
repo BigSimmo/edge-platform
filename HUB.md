@@ -227,7 +227,7 @@ the fixed upstream `api.telegram.org` unchanged. The notary reads the responses:
   is never used; only a hash of the ask text is stored, and the hub's SQL tool cannot read the notary tables.
 - Agents read records with `GET /api/approvals?target=&step=`. Add the notary's public key to `APPROVAL_PUBLIC_KEYS`
   and to each verifier's `OWNER_APPROVAL_PUBKEYS_PATH` file. Bots are listed in `NOTARY_BOTS` (`{bot id: agent}`);
-  unlisted bots are refused (403) and never reach Telegram. Text calls over 1 MiB are refused (413); photo, voice and document uploads stream through. Decline codes (no message text) go to `notary_events`.
+  unlisted bots are refused (403) and never reach Telegram. Watched text calls (`getUpdates`, `sendMessage`, `editMessageText`) over 1 MiB are refused (413); photo, voice and document uploads stream through up to a 52 MiB ceiling (Telegram's 50 MiB upload limit plus multipart framing). Decline codes (no message text) go to `notary_events`.
 - Limits: typed replies only (button taps are not signed yet); polling bots only (webhook mode bypasses it); a bot
   that talks to `api.telegram.org` directly is not seen, which only means no record.
 - **Switch-on precondition.** Anyone who can edit, deploy or tail this Worker can change what it signs or read bot

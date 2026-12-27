@@ -36,9 +36,20 @@ const TELEGRAM_API = "https://api.telegram.org";
 const ASK_TTL_MS = 24 * 3600_000;
 const PURGE_AFTER_MS = 30 * 24 * 3600_000;
 const MAX_PARSE_BYTES = 4 * 1024 * 1024;
-// Cap for the text calls the notary reads. Uploads (photos, voice, documents) stream through; Telegram limits those itself.
+// Cap for the text calls the notary reads. Uploads (photos, voice, documents) stream through up to MAX_UPLOAD_BYTES.
 const MAX_REQUEST_BYTES = 1024 * 1024;
-const BOT_PATH = /^\/(file\/)?bot(\d{3,20}):([A-Za-z0-9_-]{20,80})(\/[A-Za-z0-9_./-]*)?$/;
+// Streaming ceiling for non-text Bot API calls (Telegram's 50 MiB upload limit plus multipart framing headroom).
+const MAX_UPLOAD_BYTES = 52 * 1024 * 1024;
+// Canonical Telegram numeric IDs: 3-20 digits with no leading zero.
+const BOT_ID_RE = /^[1-9]\d{2,19}$/;
+// Bot API calls must target one exact method segment (no //, trailing /, dot segments, /test/, or % encoding).
+const BOT_API_PATH = /^\/bot([1-9]\d{2,19}):([A-Za-z0-9_-]{20,80})\/([A-Za-z][A-Za-z0-9_]{0,63})$/;
+// File downloads (/file/bot<id>:<token>/<path>) must be non-empty relative paths with no empty or dot segments.
+const BOT_FILE_PATH = /^\/file\/bot([1-9]\d{2,19}):([A-Za-z0-9_-]{20,80})\/([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*)$/;
+const HOP_BY_HOP_HEADERS = new Set([
+  "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+  "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade",
+]);
 // getUpdates (owner replies) and the bot's own text sends and edits (asks).
 const WATCHED = /^(getupdates|sendmessage|editmessagetext)$/;
 // Formatting that cannot hide text. Spoilers, (expandable) blockquotes, text links, custom emoji and pre blocks (which
@@ -86,13 +97,13 @@ function jsonParse(value: string | undefined): Record<string, unknown> {
 function botAgents(env: NotaryEnv): Map<string, string> {
   const out = new Map<string, string>();
   for (const [id, agent] of Object.entries(jsonParse(env.NOTARY_BOTS))) {
-    if (/^\d{3,20}$/.test(id) && typeof agent === "string" && AGENTS.has(agent)) out.set(id, agent);
+    if (BOT_ID_RE.test(id) && typeof agent === "string" && AGENTS.has(agent)) out.set(id, agent);
   }
   return out;
 }
 
 function ownerIds(env: NotaryEnv): Set<string> {
-  return new Set((env.NOTARY_OWNER_TELEGRAM_IDS || "").split(",").map((s) => s.trim()).filter((s) => /^\d{3,20}$/.test(s)));
+  return new Set((env.NOTARY_OWNER_TELEGRAM_IDS || "").split(",").map((s) => s.trim()).filter((s) => BOT_ID_RE.test(s)));
 }
 
 function seedBytes(env: NotaryEnv): Uint8Array | null {
@@ -560,6 +571,40 @@ export async function notarise(env: NotaryEnv, botId: string, method: string, bo
   if (m === "getupdates" && Math.random() < 0.01) await purgeOld(env.OPS_DB, nowMs).catch(() => undefined);
 }
 
+function notaryError(status: number, description: string): Response {
+  return new Response(JSON.stringify({ ok: false, error_code: status, description }), {
+    status, headers: { "content-type": "application/json" },
+  });
+}
+
+type BotRoute =
+  | { isFile: false; botId: string; token: string; method: string; canonicalPath: string }
+  | { isFile: true; botId: string; token: string; filePath: string; canonicalPath: string };
+
+function parseBotRoute(pathname: string): BotRoute | null {
+  const apiMatch = BOT_API_PATH.exec(pathname);
+  if (apiMatch) {
+    const [, botId, token, method] = apiMatch;
+    return { isFile: false, botId, token, method, canonicalPath: `/bot${botId}:${token}/${method}` };
+  }
+  const fileMatch = BOT_FILE_PATH.exec(pathname);
+  if (fileMatch) {
+    const [, botId, token, filePath] = fileMatch;
+    if (filePath.split("/").some((seg) => seg === "." || seg === "..")) return null;
+    return { isFile: true, botId, token, filePath, canonicalPath: `/file/bot${botId}:${token}/${filePath}` };
+  }
+  return null;
+}
+
+function parseContentLength(raw: string | null): number | "invalid" | "overflow" | null {
+  if (raw === null) return null;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return "invalid";
+  const value = Number(trimmed);
+  if (!Number.isSafeInteger(value)) return "overflow";
+  return value;
+}
+
 async function readBoundedBody(body: ReadableStream<Uint8Array>, maxBytes: number): Promise<Uint8Array | null> {
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
@@ -567,6 +612,7 @@ async function readBoundedBody(body: ReadableStream<Uint8Array>, maxBytes: numbe
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
+    if (!value) continue;
     total += value.byteLength;
     if (total > maxBytes) {
       await reader.cancel().catch(() => {});
@@ -589,59 +635,83 @@ export default {
     if (url.pathname === "/health") return new Response(JSON.stringify({ ok: true, service: "approval-notary" }), {
       headers: { "content-type": "application/json" },
     });
-    const match = BOT_PATH.exec(url.pathname);
-    if (!match) return new Response(JSON.stringify({ ok: false, error_code: 404, description: "Not Found" }), {
-      status: 404, headers: { "content-type": "application/json" },
-    });
-    const [, isFile, botId, token, rest = ""] = match;
-    if (!botAgents(env).has(botId)) {
-      return new Response(JSON.stringify({ ok: false, error_code: 403, description: "Forbidden" }), {
-        status: 403, headers: { "content-type": "application/json" },
-      });
+    const route = parseBotRoute(url.pathname);
+    if (!route) return notaryError(404, "Not Found");
+    if (!botAgents(env).has(route.botId)) return notaryError(403, "Forbidden");
+    const httpMethod = request.method.toUpperCase();
+    if (route.isFile && httpMethod !== "GET" && httpMethod !== "HEAD") {
+      return notaryError(405, "Method Not Allowed");
     }
-    const upstream = new URL(url.pathname + url.search, TELEGRAM_API);
+    const rawContentLength = request.headers.get("content-length");
+    if (request.headers.has("transfer-encoding") && rawContentLength !== null) {
+      return notaryError(400, "Bad Request");
+    }
+    const declaredLength = parseContentLength(rawContentLength);
+    if (declaredLength === "invalid") return notaryError(400, "Bad Request");
+    const hasBodyMethod = httpMethod !== "GET" && httpMethod !== "HEAD";
+    if (!hasBodyMethod && (request.headers.has("transfer-encoding") || declaredLength === "overflow" || (typeof declaredLength === "number" && declaredLength > 0))) {
+      return notaryError(400, "Bad Request");
+    }
+    const upstream = new URL(route.canonicalPath + url.search, TELEGRAM_API);
+    if (upstream.origin !== TELEGRAM_API) return notaryError(404, "Not Found");
     const headers = new Headers(request.headers);
-    for (const name of [...headers.keys()]) if (name === "host" || name.startsWith("cf-") || name.startsWith("x-forwarded")) headers.delete(name);
-    const init: RequestInit = { method: request.method, headers, redirect: "manual" };
-    const method = rest.replace(/^\//, "").split("/")[0];
-    const watched = !isFile && WATCHED.test(method.toLowerCase());
-    if (request.method !== "GET" && request.method !== "HEAD" && !watched) {
-      init.body = request.body;
-    } else if (request.method !== "GET" && request.method !== "HEAD") {
-      const contentLength = request.headers.get("content-length");
-      if (contentLength !== null) {
-        const declared = Number(contentLength);
-        if (Number.isFinite(declared) && declared > MAX_REQUEST_BYTES) {
-          return new Response(JSON.stringify({ ok: false, error_code: 413, description: "Payload Too Large" }), {
-            status: 413, headers: { "content-type": "application/json" },
-          });
-        }
-      }
-      if (request.body) {
-        const bodyBytes = await readBoundedBody(request.body, MAX_REQUEST_BYTES);
-        if (bodyBytes === null) {
-          return new Response(JSON.stringify({ ok: false, error_code: 413, description: "Payload Too Large" }), {
-            status: 413, headers: { "content-type": "application/json" },
-          });
-        }
-        headers.delete("content-length");
-        headers.delete("transfer-encoding");
-        init.body = bodyBytes;
+    for (const name of [...headers.keys()]) {
+      const lower = name.toLowerCase();
+      if (lower === "host" || lower.startsWith("cf-") || lower.startsWith("x-forwarded") || HOP_BY_HOP_HEADERS.has(lower)) {
+        headers.delete(name);
       }
     }
-    const response = await fetch(upstream.toString(), init);
-    const type = response.headers.get("content-type") || "";
-    if (!watched || !type.includes("application/json")) return response;
+    const init: RequestInit = { method: httpMethod, headers, redirect: "manual" };
+    const watched = !route.isFile && WATCHED.test(route.method.toLowerCase());
+    let streamOverflow = false;
+    if (!hasBodyMethod) {
+      headers.delete("content-length");
+    } else {
+      const maxBytes = watched ? MAX_REQUEST_BYTES : MAX_UPLOAD_BYTES;
+      if (declaredLength === "overflow" || (typeof declaredLength === "number" && declaredLength > maxBytes)) {
+        return notaryError(413, "Payload Too Large");
+      }
+      headers.delete("content-length");
+      if (watched) {
+        if (request.body) {
+          const bodyBytes = await readBoundedBody(request.body, MAX_REQUEST_BYTES);
+          if (bodyBytes === null) return notaryError(413, "Payload Too Large");
+          init.body = bodyBytes;
+        }
+      } else if (request.body) {
+        let total = 0;
+        init.body = request.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, controller) {
+            total += chunk.byteLength;
+            if (total > MAX_UPLOAD_BYTES) {
+              streamOverflow = true;
+              controller.error(new Error("Payload Too Large"));
+              return;
+            }
+            controller.enqueue(chunk);
+          },
+        }));
+      }
+    }
+    let response: Response;
+    try {
+      response = await fetch(upstream.toString(), init);
+    } catch (err) {
+      if (streamOverflow) return notaryError(413, "Payload Too Large");
+      throw err;
+    }
+    const type = (response.headers.get("content-type") || "").toLowerCase();
+    if (!watched || !type.includes("application/json") || response.status === 204 || response.status === 304) return response;
     const body = await response.text();
     // Sent straight to Telegram, not back through this Worker, so a notice is never read as an ask.
     const tell: TellOwner = async (chatId, replyTo, text) => {
-      const sent = await fetch(`${TELEGRAM_API}/bot${botId}:${token}/sendMessage`, {
+      const sent = await fetch(`${TELEGRAM_API}/bot${route.botId}:${route.token}/sendMessage`, {
         method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(10_000), redirect: "manual",
         body: JSON.stringify({ chat_id: chatId, text, reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } }),
       });
       if (!sent.ok) throw new Error("notice not sent");
     };
-    ctx.waitUntil(notarise(env, botId, method, body, Date.now(), tell));
+    ctx.waitUntil(notarise(env, route.botId, route.method, body, Date.now(), tell));
     // The body was decoded once; drop length and encoding headers so the client does not decode it again.
     const out = new Headers(response.headers);
     out.delete("content-length");
