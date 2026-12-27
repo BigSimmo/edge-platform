@@ -9,7 +9,7 @@ import { collectHealth } from "../src/health.ts";
 import { ACTION_HEADER, handleHubAction, NOT_CONFIRMED } from "../src/hubActions.ts";
 import { runReadOnlyOpsQuery, validateReadOnlySelectSql } from "../src/opsDb.ts";
 import { buildPaperclipIssueCache } from "../src/paperclipIssueCache.ts";
-import { createShareLink, servePublicShare, SHARE_SECRET_REFUSED } from "../src/shares.ts";
+import { createShareLink, servePublicShare, ShareBlockedError, SHARE_SECRET_REFUSED } from "../src/shares.ts";
 import type { Env } from "../src/types.ts";
 
 // Made-up values only. Secret-looking text is joined at run time so no scanner sees a whole one here.
@@ -206,13 +206,15 @@ describe("shared files (A1-SEC-03)", () => {
     ]) await assert.rejects(() => createShareLink(env, input), /clinical privacy policy/, input.filename);
   });
 
-  it("does not refuse ordinary text, PDF, Word or other binary files", async () => {
+  it("refuses unreadable PDF and Word fixtures but permits ordinary text and unrelated binaries", async () => {
     const { env } = setup();
     const nul = String.fromCharCode(0);
     for (const input of [
-      { filename: "plan.md", content: "The risk-assessment-framework-2026 page: ask for a password reset. See https://example.test/a?key=summary" },
       { filename: "report.pdf", content_base64: b64(`%PDF-1.7\n${KEY}\n`), content_type: "application/pdf" },
       { filename: "letter.docx", content_base64: b64(`PK\x03\x04${nul}${KEY}`), content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
+    ]) await assert.rejects(() => createShareLink(env, input), ShareBlockedError);
+    for (const input of [
+      { filename: "plan.md", content: "The risk-assessment-framework-2026 page: ask for a password reset. See https://example.test/a?key=summary" },
       { filename: "sheet.xlsx", content_base64: b64(`PK\x03\x04${nul}${KEY}`), content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
       { filename: "photo.png", content_base64: b64(Buffer.from(`\x89PNG${nul}${KEY}`, "latin1")), content_type: "image/png" },
       { filename: "photo.jpg", content_base64: b64(Uint8Array.from({ length: 4096 }, (_, i) => (i * 167 + (i >> 3) * 59 + 255) % 256)), content_type: "image/jpeg" },

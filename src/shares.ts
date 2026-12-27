@@ -168,8 +168,8 @@ export async function createShareLink(env: Env, input: CreateShareInput) {
   }
 
   const warning = await sharedDocumentWarning(env, bytes, safeFilename, contentType);
-  if (warning === SHARE_WARNING_FOUND) {
-    throw new ShareBlockedError(SHARE_DOCUMENT_REFUSED);
+  if (warning) {
+    throw new ShareBlockedError(warning === SHARE_WARNING_FOUND ? SHARE_DOCUMENT_REFUSED : warning);
   }
 
   const token = generateShareToken();
@@ -199,7 +199,6 @@ export async function createShareLink(env: Env, input: CreateShareInput) {
 
   return {
     ok: true,
-    ...(warning ? { warning } : {}),
     token,
     url: `https://edge.joshsimpson.me/s/${token}`,
     filename: safeFilename,

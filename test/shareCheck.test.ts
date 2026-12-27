@@ -174,6 +174,15 @@ describe("shared PDF and Word files (item 35)", () => {
     assert.equal(stored.length, 0);
     assert.equal((db.prepare("SELECT COUNT(*) AS n FROM share_links").get() as { n: number }).n, 0);
 
+    for (const [text, bytes] of [["", PDF], ["Agenda", new TextEncoder().encode("%PDF-1.4 <</Subtype /Image>>")]] as const) {
+      await assert.rejects(
+        () => createShareLink({ ...env, ...pdfEnv(text) }, { filename: "a.pdf", content_base64: Buffer.from(bytes).toString("base64") }),
+        (err: unknown) => err instanceof ShareBlockedError && err.status === 422,
+      );
+    }
+    assert.equal(stored.length, 0);
+    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM share_links").get() as { n: number }).n, 0);
+
     const clean = await createShareLink({ ...env, ...pdfEnv("Agenda") }, { filename: "a.pdf", content_base64: Buffer.from(PDF).toString("base64") });
     assert.equal(clean.ok, true);
     assert.equal("warning" in clean, false);

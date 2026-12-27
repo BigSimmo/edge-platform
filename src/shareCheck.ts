@@ -1,6 +1,6 @@
 /**
  * Patient-detail check for PDF and Word files shared by hub link. When patient details are found, shares.ts refuses to
- * make the link. A file that cannot be read in full, or that has pictures, still gets its link with a warning. The warning is fixed wording, never text from the file.
+ * make the link. A file that cannot be read in full, or that has pictures, is also refused. The warning is fixed wording, never text from the file.
  * Word files are unzipped here, headers, footers and comments included. PDFs are read by Cloudflare's own converter
  * (env.AI.toMarkdown, free for PDFs). Pictures are never read, so a file that has any says so. Two gaps stay silent:
  * tiny pictures drawn inside a PDF page's own code, and comments added to a PDF.
@@ -11,9 +11,9 @@ import { matchesClinicalPolicy } from "./security";
 export const SHARE_WARNING_FOUND =
   "This file may contain patient details, so no link was made. Check the file, take them out, then share it again.";
 export const SHARE_WARNING_UNREAD =
-  "Some or all of this file couldn't be read, so it wasn't fully checked for patient details. The link still works: check the file yourself.";
+  "Some or all of this file couldn't be read, so it wasn't fully checked for patient details. No link was made.";
 export const SHARE_WARNING_PICTURES =
-  "This file has pictures or embedded items, which aren't checked for patient details. No problem was found in its text. The link still works: look at the pictures yourself.";
+  "This file has pictures or embedded items, which aren't checked for patient details. No problem was found in its text. No link was made.";
 
 const READ_TIMEOUT_MS = 15_000;
 /** Text beyond this is not checked, and the file counts as partly unread. */
@@ -153,7 +153,7 @@ async function readPdf(env: Env, bytes: Uint8Array): Promise<ReadText> {
 const mayHoldPatientDetails = (text: string) =>
   matchesClinicalPolicy(text) || matchesClinicalPolicy(text.replace(/[*_#|`\\>]+/g, " ").replace(/[ \t]+/g, " "));
 
-/** The warning to return with a share link, or null. Never throws. */
+/** The reason to refuse a share link, or null. Never throws. */
 export async function sharedDocumentWarning(
   env: Env, bytes: Uint8Array, filename: string, contentType: string, timeoutMs = READ_TIMEOUT_MS,
 ): Promise<string | null> {

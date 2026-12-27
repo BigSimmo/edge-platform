@@ -336,7 +336,7 @@ const MCP_TOOLS = [
   {
     name: "edge_share_create",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-    description: "Create an expiring non-clinical R2 share link (1-72h TTL, max 5 MiB) returning https://edge.joshsimpson.me/s/<token>. For a PDF or Word file, read `warning` if present: the file may hold patient details or could not be fully checked.",
+    description: "Create an expiring non-clinical R2 share link (1-72h TTL, max 5 MiB) returning https://edge.joshsimpson.me/s/<token>. A PDF or Word file is refused if it triggers a patient warning, cannot be fully read or has detected images or embedded items.",
     inputSchema: {
       type: "object",
       properties: {
