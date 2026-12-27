@@ -320,6 +320,7 @@ const HERMES_SIDECAR_RE = /(?:\.sha256|\/manifest\.json)$/i;
 export type HermesBackupProblem =
   | "binding_missing"
   | "no_backups"
+  | "no_daily_backups"
   | "daily_stale"
   | "daily_too_small"
   | "no_weekly_backups"
@@ -375,6 +376,8 @@ function describeHermesProblem(r: HermesBackupCheckResult): string {
       return "RED: Hermes backup check cannot run: the edge hub has no binding to the paperclip-backups bucket.";
     case "no_backups":
       return "RED: No Hermes backups found in paperclip-backups (hermes/).";
+    case "no_daily_backups":
+      return "RED: No Hermes daily backup found in paperclip-backups (hermes/).";
     case "daily_stale":
       return `RED: Hermes daily backup missed. Newest is ${r.dailyAgeHours}h old (${r.dailyNewestKey}, uploaded ${r.dailyNewestUploadedAt}).`;
     case "daily_too_small":
@@ -437,11 +440,13 @@ export async function checkHermesBackupFreshness(
       result.problem = "no_backups";
     } else {
       objects.sort((a, b) => b.uploadedMs - a.uploadedMs);
-      const daily = objects[0];
-      result.dailyNewestKey = daily.key;
-      result.dailyNewestUploadedAt = new Date(daily.uploadedMs).toISOString();
-      result.dailyAgeHours = Math.round(((nowMs - daily.uploadedMs) / 3_600_000) * 10) / 10;
-      result.dailySizeBytes = daily.size;
+      const daily = objects.find((o) => !WEEKLY_KEY_RE.test(o.key)) ?? null;
+      if (daily) {
+        result.dailyNewestKey = daily.key;
+        result.dailyNewestUploadedAt = new Date(daily.uploadedMs).toISOString();
+        result.dailyAgeHours = Math.round(((nowMs - daily.uploadedMs) / 3_600_000) * 10) / 10;
+        result.dailySizeBytes = daily.size;
+      }
 
       const weekly = objects.find((o) => WEEKLY_KEY_RE.test(o.key)) ?? null;
       if (weekly) {
@@ -451,7 +456,9 @@ export async function checkHermesBackupFreshness(
         result.weeklySizeBytes = weekly.size;
       }
 
-      if (nowMs - daily.uploadedMs > dailyMaxAgeHours * 3_600_000) {
+      if (!daily) {
+        result.problem = "no_daily_backups";
+      } else if (nowMs - daily.uploadedMs > dailyMaxAgeHours * 3_600_000) {
         result.problem = "daily_stale";
       } else if (daily.size < HERMES_BACKUP_MIN_BYTES) {
         result.problem = "daily_too_small";

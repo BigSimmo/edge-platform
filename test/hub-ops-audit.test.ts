@@ -68,6 +68,42 @@ describe("hub-ops disjoint audit regressions", () => {
     assert.equal(stored.size, 0);
   });
 
+  it("backups.putEncryptedBackup rejects when failed D1 write reads back stale metadata for a reused id", async () => {
+    const stored = new Set<string>();
+    const env = {
+      BACKUPS_R2: {
+        async put(k: string) { stored.add(k); },
+        async delete(k: string) { stored.delete(k); },
+      },
+      HUB_STATE: {
+        idFromName: () => "primary",
+        get: () => ({
+          recordBackupSnapshot: async () => { throw new Error("d1 update failed"); },
+          getBackupSnapshot: async () => ({
+            id: "bkp_reused_test",
+            label: "weekly-test",
+            created_at: "2026-12-20T00:00:00.000Z",
+            size_bytes: 10,
+            sha256: "b".repeat(64),
+            key_version: "v1",
+          }),
+        }),
+      },
+    } as unknown as Env;
+    await assert.rejects(
+      () => putEncryptedBackup(env, {
+        id: "bkp_reused_test",
+        label: "weekly-test",
+        ciphertextB64: btoa("new-secret-cipher"),
+        ivB64: btoa("123456789012"),
+        sha256: "a".repeat(64),
+      }),
+      /d1 update failed/,
+    );
+    // Existing R2 key is preserved (not deleted) because D1 still has a row for that id, while the failed write throws.
+    assert.equal(stored.size, 1);
+  });
+
   it("backups.putEncryptedBackup preserves R2 object on ambiguous D1 lookup failure", async () => {
     const stored = new Set<string>();
     const env = {

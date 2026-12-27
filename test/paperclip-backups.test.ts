@@ -472,4 +472,21 @@ describe("Edge Hub R2 head() verification and Hermes daily+weekly checks", () =>
       assert.equal(sent.length, 0);
     });
   });
+
+  it("reports no_daily_backups when only a fresh weekly Hermes archive exists", async () => {
+    const { kv } = memoryKV();
+    const weeklyOnly = bucket([
+      { key: "hermes/weekly-20261227.tar.gz.age", hoursAgo: 2, size: 500_000 },
+    ]);
+    await withTelegram(async (sent) => {
+      const r = await checkHermesBackupFreshness(env(weeklyOnly.r2, kv), { nowMs: NOW });
+      assert.equal(r.ok, false);
+      assert.equal(r.problem, "no_daily_backups");
+      assert.equal(r.dailyNewestKey, null);
+      assert.equal(r.weeklyNewestKey, "hermes/weekly-20261227.tar.gz.age");
+      assert.equal(r.alertSent, true);
+      assert.equal(sent.length, 1);
+      assert.match(sent[0], /No Hermes daily backup/);
+    });
+  });
 });

@@ -123,7 +123,17 @@ export async function putEncryptedBackup(env: Env, input: BackupUploadRequest): 
     } catch {
       existing = undefined;
     }
-    if (existing) return existing;
+    if (
+      existing &&
+      existing.id === meta.id &&
+      existing.label === meta.label &&
+      existing.created_at === meta.created_at &&
+      existing.size_bytes === meta.size_bytes &&
+      existing.sha256 === meta.sha256 &&
+      existing.key_version === meta.key_version
+    ) {
+      return existing;
+    }
     if (existing === null) await env.BACKUPS_R2.delete(key).catch(() => {});
     throw err;
   }
