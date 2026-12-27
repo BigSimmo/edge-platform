@@ -617,3 +617,168 @@ test("button labels are checked", () => {
   assert.equal(cleanButtons([""]), null);
   assert.equal(cleanButtons("Yes"), null);
 });
+
+test("per-agent stop blocks only the paused bot across send, button tap, retry, reply, waiting, and status", async () => {
+  let agentStop: () => Response = () => Response.json({
+    ok: true,
+    stopped: false,
+    corrupt: false,
+    agent_stops: { ok: true, corrupt: false, agents: [{ agent: "grok-bot", reason: "manual pause", set_by: "josh", created_at: "2026-12-27T00:00:00Z" }] },
+  });
+  let agentAuthSeen: string | undefined;
+  let agentUrlSeen: string | undefined;
+  const baseFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init: any) => {
+    const u = String(input);
+    if (u.includes("/api/estop") && !u.includes("/estop/state")) {
+      agentUrlSeen = u;
+      agentAuthSeen = init?.headers?.authorization;
+      return agentStop();
+    }
+    return baseFetch(input, init);
+  }) as any;
+
+  env.AGENT_STOP_URL = "https://hub.example.test/api/estop";
+  env.EDGE_HUB_TOKEN = "hub-test-bearer";
+
+  // grok paused (via grok-bot alias), dot & claude unaffected
+  await send("grok", "hello grok");
+  assert.equal(agentUrlSeen, "https://hub.example.test/api/estop");
+  assert.equal(agentAuthSeen, "Bearer hub-test-bearer");
+  assert.equal(to("hooks.grok.com").length, 0);
+  assert.match(says().at(-1)!, /Grok Bot is paused/);
+
+  await send("grok", "/status");
+  assert.match(says().at(-1)!, /Grok Bot is paused/);
+
+  await send("claude", "hello claude");
+  assert.equal(to("api.anthropic.com").length, 1);
+
+  // dot subscribe + paused via openai-dot alias blocks waiting/reply too
+  const { tok } = await connect();
+  const sub = { name: "telegram.message", arguments: {}, delivery: { mode: "webhook", url: "https://hooks.openai.com/e/1", secret: SUB_SECRET }, ttlMs: null };
+  handlers["hooks.openai.com"] = (c) => Response.json(c.body.type === "verification" ? { challenge: c.body.challenge } : {});
+  assert.match((await rpc(tok.access_token, "events/subscribe", sub)).result.id, /^sub_/);
+  await send("dot", "hi dot");
+  const dotMsgId = to("hooks.openai.com").at(-1)!.body.data.message_id;
+
+  // Pause grok after a message with quick-reply buttons -> buttons preserved
+  agentStop = () => Response.json({
+    ok: true,
+    stopped: false,
+    corrupt: false,
+    agent_stops: { ok: true, corrupt: false, agents: [] },
+  });
+  await send("grok", "pick");
+  const grokToken = to("hooks.grok.com")[0].body.reply_token;
+  await reply(grokToken, { text: "Choose", buttons: ["One"] });
+  const btn = to("sendMessage").at(-1)!.body.reply_markup.inline_keyboard[0][0].callback_data;
+
+  // Pause grokbot alias and verify reply + button tap blocked and buttons restored
+  agentStop = () => Response.json({
+    ok: true,
+    stopped: false,
+    corrupt: false,
+    agent_stops: { ok: true, corrupt: false, agents: [{ agent: "grokbot", reason: "pause", set_by: "josh", created_at: "2026-12-27T00:00:00Z" }] },
+  });
+  assert.equal((await reply(grokToken, { text: "Extra" })).status, 409);
+  await tap("grok", btn);
+  assert.equal(to("hooks.grok.com").length, 1);
+  assert.match(to("answerCallbackQuery").at(-1)!.body.text, /Grok Bot is paused/);
+
+  // Clear grok pause -> restored button works
+  agentStop = () => Response.json({
+    ok: true,
+    stopped: false,
+    corrupt: false,
+    agent_stops: { ok: true, corrupt: false, agents: [] },
+  });
+  await tap("grok", btn);
+  assert.equal(to("hooks.grok.com").length, 2);
+
+  // Pause dot via openai-dot alias -> waiting and reply fail closed
+  agentStop = () => Response.json({
+    ok: true,
+    stopped: false,
+    corrupt: false,
+    agent_stops: { ok: true, corrupt: false, agents: [{ agent: "openai-dot", reason: "pause", set_by: "josh", created_at: "2026-12-27T00:00:00Z" }] },
+  });
+  const waitingRes = await rpc(tok.access_token, "tools/call", { name: "telegram_waiting", arguments: {} });
+  assert.equal(waitingRes.result.isError, true);
+  assert.match(waitingRes.result.content[0].text, /Dot is paused/);
+  const replyRes = await rpc(tok.access_token, "tools/call", { name: "telegram_reply", arguments: { message_id: dotMsgId, text: "Hi" } });
+  assert.equal(replyRes.result.isError, true);
+
+  // Pause claude via claude-cli alias
+  agentStop = () => Response.json({
+    ok: true,
+    stopped: false,
+    corrupt: false,
+    agent_stops: { ok: true, corrupt: false, agents: [{ agent: "claude-cli", reason: "pause", set_by: "josh", created_at: "2026-12-27T00:00:00Z" }] },
+  });
+  await send("claude", "blocked now");
+  assert.equal(to("api.anthropic.com").length, 1);
+  assert.match(says().at(-1)!, /Claude is paused/);
+});
+
+test("per-agent stop fails closed on partial config, cross-origin URL, corrupt state, or global DO gate override", async () => {
+  let agentHits = 0;
+  let agentStop: () => Response = () => Response.json({
+    ok: true,
+    stopped: false,
+    corrupt: false,
+    agent_stops: { ok: true, corrupt: false, agents: [] },
+  });
+  const baseFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: any, init: any) => {
+    const u = String(input);
+    if (u.includes("/api/estop") && !u.includes("/estop/state")) {
+      agentHits++;
+      return agentStop();
+    }
+    return baseFetch(input, init);
+  }) as any;
+
+  // Partial config (token without URL, URL without token) -> fail closed
+  env.EDGE_HUB_TOKEN = "hub-test-bearer";
+  await send("grok", "half1");
+  assert.equal(to("hooks.grok.com").length, 0);
+  assert.equal(agentHits, 0);
+
+  delete env.EDGE_HUB_TOKEN;
+  env.AGENT_STOP_URL = "https://hub.example.test/api/estop";
+  await send("grok", "half2");
+  assert.equal(to("hooks.grok.com").length, 0);
+
+  // Cross-origin or http AGENT_STOP_URL refuses to send bearer token and fails closed
+  env.EDGE_HUB_TOKEN = "hub-test-bearer";
+  for (const badUrl of ["https://evil.example.test/api/estop", "http://hub.example.test/api/estop"]) {
+    env.AGENT_STOP_URL = badUrl;
+    await send("grok", "bad-url");
+  }
+  assert.equal(to("hooks.grok.com").length, 0);
+  assert.equal(agentHits, 0);
+
+  // Corrupt / malformed / error / corrupt_entry responses fail closed
+  env.AGENT_STOP_URL = "https://hub.example.test/api/estop";
+  for (const bad of [
+    () => new Response("err", { status: 500 }),
+    () => Response.json({ ok: true, stopped: true, corrupt: false, agent_stops: { ok: true, corrupt: false, agents: [] } }),
+    () => Response.json({ ok: true, stopped: false, corrupt: false, agent_stops: { ok: false, corrupt: true, agents: [] } }),
+    () => Response.json({ ok: true, stopped: false, corrupt: false }),
+    () => Response.json({ ok: true, stopped: false, corrupt: false, agent_stops: { ok: true, corrupt: false, agents: [{}] } }),
+    () => Response.json({ ok: true, stopped: false, corrupt: false, agent_stops: { ok: true, corrupt: false, agents: [{ agent: "other", reason: "corrupt_entry", set_by: "system", created_at: "1970-01-01T00:00:00.000Z" }] } }),
+  ]) {
+    agentStop = bad;
+    await send("grok", "bad-state");
+  }
+  assert.equal(to("hooks.grok.com").length, 0);
+
+  // Global DO gate (/api/estop/state) wins even when /api/estop is clear
+  agentStop = () => Response.json({ ok: true, stopped: false, corrupt: false, agent_stops: { ok: true, corrupt: false, agents: [] } });
+  stop = () => Response.json({ stopped: true, corrupt: false });
+  const hitsBefore = agentHits;
+  await send("grok", "global-wins");
+  assert.equal(to("hooks.grok.com").length, 0);
+  assert.equal(agentHits, hitsBefore);
+});

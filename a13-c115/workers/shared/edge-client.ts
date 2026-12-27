@@ -13,6 +13,7 @@ export const ALLOWED_EDGE_HUB_GET_PATHS: ReadonlySet<string> = new Set([
 ]);
 
 const DEFAULT_EDGE_HUB_TIMEOUT_MS = 8_000;
+const MAX_EDGE_HUB_RESPONSE_BYTES = 1_048_576;
 const S1A_PROXIMITY_CHARS = 240;
 
 export type EdgeHubClientSuccess<T = Record<string, unknown>> = {
@@ -155,7 +156,7 @@ function scrubNode(node: unknown, depth = 0, keyLabel?: string): unknown {
     return node;
   }
   if (Array.isArray(node)) {
-    return node.map((item) => scrubNode(item, depth + 1));
+    return node.map((item) => scrubNode(item, depth + 1, keyLabel));
   }
   if (typeof node === "object") {
     const out: Record<string, unknown> = {};
@@ -419,7 +420,62 @@ export async function fetchEdgeHubGet<T = Record<string, unknown>>(
     }
 
     try {
-      parsed = await Promise.race([deadline, resp.json()]);
+      const contentLengthHeader = resp.headers.get("content-length");
+      const contentLength = contentLengthHeader !== null ? Number(contentLengthHeader) : NaN;
+      if (Number.isFinite(contentLength) && contentLength > MAX_EDGE_HUB_RESPONSE_BYTES) {
+        void resp.body?.cancel().catch(() => {});
+        return {
+          ok: false,
+          status: 502,
+          error: "edge_hub_response_too_large",
+          detail: "Edge Hub response exceeded size limit",
+          path,
+          upstreamStatus: resp.status,
+        };
+      }
+      if (!resp.body) {
+        return {
+          ok: false,
+          status: 502,
+          error: "edge_hub_invalid_json",
+          detail: "Edge Hub returned empty response",
+          path,
+          upstreamStatus: resp.status,
+        };
+      }
+      const reader = resp.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      try {
+        while (true) {
+          const { done, value } = await Promise.race([deadline, reader.read()]);
+          if (done) break;
+          if (value) {
+            total += value.byteLength;
+            if (total > MAX_EDGE_HUB_RESPONSE_BYTES) {
+              await reader.cancel().catch(() => {});
+              return {
+                ok: false,
+                status: 502,
+                error: "edge_hub_response_too_large",
+                detail: "Edge Hub response exceeded size limit",
+                path,
+                upstreamStatus: resp.status,
+              };
+            }
+            chunks.push(value);
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const merged = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(merged));
     } catch (error) {
       if (controller.signal.aborted) throw error;
       return {

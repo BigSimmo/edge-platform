@@ -90,6 +90,7 @@ export function buildServer(env: Env, allowedTools?: readonly string[]): McpServ
           effective_expiry: res.data.effective_expiry ?? null,
           server_time: res.data.server_time ?? null,
           state: res.data.state ?? null,
+          agent_stops: res.data.agent_stops ?? null,
         });
       },
     );

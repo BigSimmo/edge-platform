@@ -12,21 +12,32 @@
 
 ## Pre-Flight Checks (Local + Read-Only)
 
+> **Canonical source:** `BigSimmo/edge-platform/a13-c115/` is authoritative. `BigSimmo/mcp-servers/servers/portal/` and `servers/workers-a13/` are older pre-PR3 snapshots (scaffold workers without `edge-client.ts`, `SERVICE_TOKEN_CLIENT_MAP`, or `monitor-summary.ts`); do not deploy from `mcp-servers`.
+>
+> **Auth note:** Do **not** run interactive `cf auth login` / `wrangler login` or ask Josh to paste secrets. Authorised PC/runner deploys inject credentials via `agentvault` (`Cloudflare deploy - agents`, vault `Agent API Keys`).
+
 ```powershell
 # 0a. Run A13/C115 unit tests & root Edge Hub suite (must exit 0)
 Push-Location "a13-c115"; npm test; Pop-Location
 npm test
 
-# 0b. Verify Cloudflare CLI auth & $0 account tier
-cf auth whoami
+# 0b. Verify $0 account tier via agentvault-injected credentials
 cf accounts get
 ```
 
 ---
 
-## Step 1 — Remove `Paperclip Owner Email Allow` from Upstream A13 Access Apps (`L2-24`) — COMPLETED
+## Step 1 — Remove `Paperclip Owner Email Allow` from Upstream A13 Access Apps (`L2-24`) — PENDING LIVE VERIFICATION (24 Dec 2026 discrepancy)
 
-> **Status:** Already completed in live Cloudflare Access. The three `Portal Upstream Auth: a13-*` Access applications (`type: "mcp"`) retain ONLY `A13/C115 Service Token Allow` (`c09a71d8-50c1-4649-972f-22619bb8a907`, `non_identity`); interactive email policy (`Paperclip Owner Email Allow` `e54f040e-ce6e-44d9-8a5a-e51c24b8bdac`) has been removed. Keep this command only for verification:
+> **Status:** **NOT confirmed complete.** Although an earlier note marked this completed, the live Cloudflare Access check on **24 Dec 2026** (`system-ledger/blueprint/systems/tool-gateway.md`) showed the three `Portal Upstream Auth: a13-*` Access applications (`type: "mcp"`) still allow **both** a service token **and** an email sign-in.
+>
+> **Why `mcp-portal.joshsimpson.me` sign-in was blocked (20 Dec, `JOSA-920` / `JOSA-1047`):**
+> 1. Interactive email JWTs have `claims.email` and no `common_name`, so `resolveClientIdentity()` in `workers/shared/guard.ts` fails closed with HTTP `403 unknown_client_profile`.
+> 2. Any `.access` service token missing from `SERVICE_TOKEN_CLIENT_MAP` fails closed with HTTP `403 unknown_client_profile`.
+> 3. If the portal forwards a single shared upstream service token alongside a different agent `X-Portal-Client` / `X-Edge-Client-Id` header, `resolveClientIdentity()` rejects it with HTTP `403 client_identity_conflict`.
+> 4. Changing live Cloudflare Access policies requires Josh's explicit owner approval.
+>
+> Before removing the email rule, inspect the live policy list on each app and confirm `A13/C115 Service Token Allow` (`c09a71d8-50c1-4649-972f-22619bb8a907`, `non_identity`) matches the exact tokens configured in `SERVICE_TOKEN_CLIENT_MAP`.
 
 ```powershell
 $upstreamApps = @(
@@ -45,7 +56,7 @@ foreach ($app in $upstreamApps) {
     policies = @(@{ id = $serviceTokenPolicyId; precedence = 1 })
   } | ConvertTo-Json -Compress
   cf zero-trust access applications update --app-id $app.id --body $body --dry-run
-  # Remove --dry-run only on approved deploy
+  # Remove --dry-run only after Josh's explicit Access policy approval
 }
 ```
 

@@ -136,7 +136,7 @@ export function buildServer(env: Env, allowedTools?: readonly string[]): McpServ
   if (canExpose("comms_crosswalk_status")) {
     server.tool(
       "comms_crosswalk_status",
-      "Read-only live status summary of Crosswalk relay monitor connectivity.",
+      "Read-only historical status of retired Crosswalk relay monitor (Crosswalk retired 15-18 Dec 2026).",
       {},
       READ_ONLY_ANNOTATIONS,
       async () => {
@@ -157,6 +157,8 @@ export function buildServer(env: Env, allowedTools?: readonly string[]): McpServ
         return mcpToolSuccess({
           ok: true,
           source: "/api/status",
+          retired: true,
+          retiredNote: "Crosswalk was retired 15-18 Dec 2026; output reflects historical monitor data only.",
           sendingEnabled: false,
           monitor: crosswalkMonitor,
           recentCrosswalkWebhooks,

@@ -4,8 +4,7 @@
 // relay    -> assistant            Grok webhook routine / Claude routine / MCP Event for Dot
 // assistant -> /reply or MCP tool  one message, one short-lived token
 //
-// Obeys the hub's overall emergency stop (read from its public status page, fail closed) and the shared patient filter.
-// It does not see stops set for one assistant only: that list isn't public. Block the bot in Telegram for that.
+// Obeys the hub's overall emergency stop (public /api/estop/state, fail closed), optional per-agent stops (authenticated /api/estop, fail closed when configured), and the shared patient filter.
 import { DurableObject } from "cloudflare:workers";
 import { checkCorePatientData, readBoundedBytes, redactSecrets } from "../../src/security.ts";
 import {
@@ -33,6 +32,10 @@ export interface Env {
   RELAY: DurableObjectNamespace<Relay>;
   /** The hub's public, read-only emergency stop page. */
   STOP_URL: string;
+  /** Optional authenticated hub /api/estop URL (must match STOP_URL origin) for per-agent stops. Set together with EDGE_HUB_TOKEN. */
+  AGENT_STOP_URL?: string;
+  /** Optional bearer token for AGENT_STOP_URL. If only one of AGENT_STOP_URL / EDGE_HUB_TOKEN is set, calls fail closed. */
+  EDGE_HUB_TOKEN?: string;
   OWNER_ID: string;
   PUBLIC_ORIGIN: string;
   RELAY_SECRET: string;
@@ -76,15 +79,176 @@ const token = (env: Env, bot: BotId) =>
 
 const stub = (env: Env, bot: BotId) => env.RELAY.get(env.RELAY.idFromName(bot));
 
-/** The hub's overall emergency stop. Anything but a clear "not stopped" counts as stopped. */
-async function stopped(env: Env): Promise<boolean> {
-  try {
-    const r = await fetch(env.STOP_URL, { redirect: "manual", signal: AbortSignal.timeout(5000), headers: { "cache-control": "no-cache" } });
-    const v = (await r.json()) as { stopped?: unknown; corrupt?: unknown };
-    return !(r.ok && v?.stopped === false && v.corrupt === false);
-  } catch {
-    return true;
+const AGENT_STOP_ALIASES: Record<BotId, ReadonlySet<string>> = {
+  grok: new Set(["grok", "grok-bot", "grokbot"]),
+  dot: new Set(["dot", "openai-dot", "chatgpt-dot"]),
+  claude: new Set(["claude", "claude-cli", "claude-bot"]),
+};
+const MAX_STOP_RESPONSE_BYTES = 65_536;
+
+type StopCheckResult = {
+  stopped: boolean;
+  reason: "global" | "agent" | "unreadable" | "misconfigured" | null;
+};
+
+async function readBoundedResponseText(resp: Response, maxBytes: number): Promise<string> {
+  const lenHeader = resp.headers.get("content-length");
+  const declaredLen = lenHeader !== null ? Number(lenHeader) : NaN;
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+    await resp.body?.cancel().catch(() => {});
+    throw new Error("response_too_large");
   }
+  if (!resp.body) return "";
+  const reader = resp.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error("response_too_large");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(merged);
+}
+
+async function readBoundedJsonObject(resp: Response, maxBytes: number): Promise<Record<string, unknown> | null> {
+  try {
+    const parsed: unknown = JSON.parse(await readBoundedResponseText(resp, maxBytes));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Checks the hub's public overall emergency stop (STOP_URL / /api/estop/state DO gate),
+ * and when AGENT_STOP_URL + EDGE_HUB_TOKEN are configured, checks per-agent stops
+ * (authenticated /api/estop). Fails closed on any error, malformed payload, partial
+ * configuration, origin mismatch, or corrupt entry placeholder.
+ */
+async function stopStatus(env: Env, bot: BotId): Promise<StopCheckResult> {
+  let stopUrl: URL;
+  try {
+    stopUrl = new URL(env.STOP_URL);
+    const r = await fetch(stopUrl.href, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(5000),
+      headers: { "cache-control": "no-cache" },
+    });
+    if (!r.ok) {
+      await r.body?.cancel().catch(() => {});
+      return { stopped: true, reason: "unreadable" };
+    }
+    const v = await readBoundedJsonObject(r, MAX_STOP_RESPONSE_BYTES);
+    if (!v || v.corrupt !== false || typeof v.stopped !== "boolean") {
+      return { stopped: true, reason: "unreadable" };
+    }
+    if (v.stopped === true) return { stopped: true, reason: "global" };
+  } catch {
+    return { stopped: true, reason: "unreadable" };
+  }
+
+  const agentStopRaw = (env.AGENT_STOP_URL ?? "").trim();
+  const hubToken = (env.EDGE_HUB_TOKEN ?? "").trim();
+  if (!agentStopRaw && !hubToken) return { stopped: false, reason: null };
+  if (!agentStopRaw || !hubToken) return { stopped: true, reason: "misconfigured" };
+
+  let agentUrl: URL;
+  try {
+    agentUrl = new URL(agentStopRaw);
+  } catch {
+    return { stopped: true, reason: "misconfigured" };
+  }
+  if (
+    agentUrl.protocol !== "https:" ||
+    agentUrl.username ||
+    agentUrl.password ||
+    agentUrl.origin !== stopUrl.origin
+  ) {
+    return { stopped: true, reason: "misconfigured" };
+  }
+
+  try {
+    const r = await fetch(agentUrl.href, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(5000),
+      headers: {
+        authorization: `Bearer ${hubToken}`,
+        "cache-control": "no-cache",
+      },
+    });
+    if (!r.ok) {
+      await r.body?.cancel().catch(() => {});
+      return { stopped: true, reason: "unreadable" };
+    }
+    const v = await readBoundedJsonObject(r, MAX_STOP_RESPONSE_BYTES);
+    if (!v || v.ok !== true || v.corrupt !== false || typeof v.stopped !== "boolean") {
+      return { stopped: true, reason: "unreadable" };
+    }
+    if (v.stopped === true) return { stopped: true, reason: "global" };
+
+    const agentStops = v.agent_stops;
+    if (
+      !agentStops ||
+      typeof agentStops !== "object" ||
+      Array.isArray(agentStops)
+    ) {
+      return { stopped: true, reason: "unreadable" };
+    }
+    const asObj = agentStops as Record<string, unknown>;
+    if (asObj.ok !== true || asObj.corrupt !== false || !Array.isArray(asObj.agents)) {
+      return { stopped: true, reason: "unreadable" };
+    }
+    const aliases = AGENT_STOP_ALIASES[bot];
+    for (const item of asObj.agents) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        return { stopped: true, reason: "unreadable" };
+      }
+      const entry = item as Record<string, unknown>;
+      if (typeof entry.agent !== "string" || !entry.agent.trim()) {
+        return { stopped: true, reason: "unreadable" };
+      }
+      if (entry.reason === "corrupt_entry" && entry.set_by === "system") {
+        return { stopped: true, reason: "unreadable" };
+      }
+      if (aliases.has(entry.agent.trim().toLowerCase())) {
+        return { stopped: true, reason: "agent" };
+      }
+    }
+    return { stopped: false, reason: null };
+  } catch {
+    return { stopped: true, reason: "unreadable" };
+  }
+}
+
+function stopMessage(bot: BotId, reason: StopCheckResult["reason"], context: "send" | "retry" | "reply" | "status" | "waiting"): string {
+  if (reason === "agent") {
+    if (context === "reply" || context === "waiting") return `${LABELS[bot]} is paused. Stop work.`;
+    if (context === "status") return `${LABELS[bot]} is paused right now.`;
+    if (context === "retry") return `${LABELS[bot]} is paused right now.`;
+    return `${LABELS[bot]} is paused right now, so I haven't passed this on.`;
+  }
+  if (context === "reply" || context === "waiting") return "The emergency stop is on. Stop work.";
+  if (context === "status") return "The emergency stop is on, or I can't check it.";
+  if (context === "retry") return "The emergency stop is on, or I couldn't check it.";
+  return "The emergency stop is on, or I couldn't check it, so I haven't passed this on.";
 }
 
 async function telegram(env: Env, bot: BotId, method: string, body: unknown): Promise<any> {
@@ -425,8 +589,9 @@ export class Relay extends DurableObject<Env> {
       this.rows("INSERT INTO messages(update_id,tg_id,role,text,created,state) VALUES(?,?,'note','',?,?)", updateId, tgId, now, state);
       return why;
     };
-    if (await stopped(this.env)) {
-      const why = held("stopped", "The emergency stop is on, or I couldn't check it, so I haven't passed this on.");
+    const stop = await stopStatus(this.env, bot);
+    if (stop.stopped) {
+      const why = held("stopped", stopMessage(bot, stop.reason, "send"));
       if (!viaButton) await this.say(bot, why, tgId);
       return why;
     }
@@ -483,7 +648,7 @@ export class Relay extends DurableObject<Env> {
         return;
       }
       const why = await this.accept(bot, update.update_id, msg.message_id, label, true);
-      if (why && /^(The emergency stop|Not sent)/.test(why)) {
+      if (why && /^(The emergency stop|Not sent|.+ is paused right now)/.test(why)) {
         // Put the choices back, so Josh can tap again once it's safe.
         this.rows("UPDATE messages SET buttons=? WHERE id=?", row!.buttons, Number(pick[1]));
         await toast(why);
@@ -508,9 +673,10 @@ export class Relay extends DurableObject<Env> {
       this.rows("INSERT INTO messages(update_id,role,text,created,state) VALUES(?,'note','',?,'retry')", update.update_id, Date.now());
       if (!m) return void (await toast("Already sent or no longer here."));
       if (m.busy) return void (await toast(`${LABELS[bot]} is already working on this.`));
-      if (await stopped(this.env)) {
+      const stop = await stopStatus(this.env, bot);
+      if (stop.stopped) {
         release();
-        return void (await toast("The emergency stop is on, or I couldn't check it."));
+        return void (await toast(stopMessage(bot, stop.reason, "retry")));
       }
       const problem = await this.wake(bot, id, m.text);
       if (problem) {
@@ -559,7 +725,8 @@ export class Relay extends DurableObject<Env> {
   private async describe(bot: BotId): Promise<string> {
     const lines = [`This chat goes to ${LABELS[bot]}. Only you can use it.`];
     if (!this.connected(bot)) lines.push(`${LABELS[bot]} isn't connected yet.`);
-    if (await stopped(this.env)) lines.push("The emergency stop is on, or I can't check it.");
+    const stop = await stopStatus(this.env, bot);
+    if (stop.stopped) lines.push(stopMessage(bot, stop.reason, "status"));
     const last = this.rows<{ created: number }>("SELECT created FROM messages WHERE role='assistant' ORDER BY id DESC LIMIT 1")[0];
     if (last) lines.push(`Last answer: ${Math.round((Date.now() - last.created) / 60000)} minutes ago.`);
     return lines.join("\n");
@@ -679,7 +846,8 @@ export class Relay extends DurableObject<Env> {
     const buttons = cleanButtons(opts.buttons);
     if (!buttons) return { ok: false, error: "buttons must be 1 to 6 short labels (40 characters each, one line)." };
     if (buttons.length && !final) return { ok: false, error: "Buttons go on a final answer, not on a progress note." };
-    if (await stopped(this.env)) return { ok: false, error: "The emergency stop is on. Stop work." };
+    const stop = await stopStatus(this.env, bot);
+    if (stop.stopped) return { ok: false, error: stopMessage(bot, stop.reason, "reply") };
     if (checkCorePatientData(text).blocked || buttons.some((b) => checkCorePatientData(b).blocked)) {
       return { ok: false, error: "Not sent: it has a patient's name with their record number. Remove one and send again." };
     }
@@ -810,7 +978,8 @@ export class Relay extends DurableObject<Env> {
         const done = (r: unknown, isError = false) => ({ result: { content: [{ type: "text", text: JSON.stringify(r) }], isError } });
         const a = p.arguments ?? {};
         if (p.name === "telegram_waiting") {
-          if (await stopped(this.env)) return done({ error: "The emergency stop is on. Stop work." }, true);
+          const stop = await stopStatus(this.env, bot);
+          if (stop.stopped) return done({ error: stopMessage(bot, stop.reason, "waiting") }, true);
           const list = this.rows("SELECT id AS message_id, text AS message FROM messages WHERE role='user' AND state IN('waiting','late') AND created>? ORDER BY id LIMIT 20", Date.now() - 86400_000);
           return done({ waiting: list });
         }
@@ -879,7 +1048,7 @@ export class Relay extends DurableObject<Env> {
         headers: await signedHeaders(secret, subId, eventId, body),
         signal: AbortSignal.timeout(8000),
       });
-      const text = r.ok ? (await r.text()).slice(0, 4096) : "";
+      const text = r.ok ? await readBoundedResponseText(r, 4096).catch(() => "") : "";
       return { ok: r.ok, status: r.status, body: text };
     } catch {
       return { ok: false, status: 0, body: "" };

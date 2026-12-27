@@ -11,6 +11,8 @@
   "durable_objects": { "bindings": [{ "name": "RELAY", "class_name": "Relay" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Relay"] }],
   // OWNER_ID and every key are secrets, set in Cloudflare only.
+  // Optional per-agent stop enforcement: set AGENT_STOP_URL ("https://edge.joshsimpson.me/api/estop")
+  // and Worker secret EDGE_HUB_TOKEN together (setting only one fails closed).
   "vars": {
     "PUBLIC_ORIGIN": "https://bots.joshsimpson.me",
     "STOP_URL": "https://edge.joshsimpson.me/api/estop/state"
