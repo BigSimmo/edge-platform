@@ -505,6 +505,10 @@ export interface Env {
   WARD_FLOW_URL?: string;
   COMMUNICATION_URL?: string;
   HERMES_AGENT_HEALTH_URL?: string;
+  /** Optional health URLs for core Cloudflare Workers (inactive until configured). */
+  MCP_GATEWAY_HEALTH_URL?: string;
+  TELEGRAM_BOTS_HEALTH_URL?: string;
+  APPROVAL_NOTARY_HEALTH_URL?: string;
   GROK_BOX_ROUTE_URL?: string;
   ENABLE_READONLY_PC_CMD?: string;
   ENABLE_GROK_BOX_ROUTE?: string;

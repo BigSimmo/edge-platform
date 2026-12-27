@@ -3,6 +3,7 @@
 // The check-in note carries counts and fixed words only: never the question, a title or result text.
 import { readStopGate } from "./estop";
 import { listCheckins, recordCheckin, validateCheckin } from "./hub";
+import { LibraryHidesError } from "./libraryHides";
 import { buildCloudSearchAdapters } from "./searchEverywhere";
 import type { Env } from "./types";
 
@@ -14,6 +15,7 @@ const TIMEOUT_MS = 20_000;
 
 type Result = { status: "ok" | "warn" | "fail"; note: string };
 const NOT_SET_UP = "not configured";
+const normalizeTitle = (value: unknown): string => String(value ?? "").replace(/\s+/g, " ").trim().toLowerCase();
 
 async function search(env: Env, timeoutMs: number): Promise<Result> {
   const fail = (note: string): Result => ({ status: "fail", note });
@@ -21,24 +23,26 @@ async function search(env: Env, timeoutMs: number): Promise<Result> {
   const raw = await env.OAUTH_KV.get(LIBRARY_DAILY_KEY, "json") as { query?: unknown; title?: unknown } | null;
   if (raw === null) return { status: "warn", note: `${NOT_SET_UP}; no search made` };
   const query = typeof raw.query === "string" ? raw.query.trim() : "";
-  const title = typeof raw.title === "string" ? raw.title.trim().toLowerCase() : "";
+  const title = normalizeTitle(raw.title);
   if (!query || !title) return fail("settings incomplete; no search made");
   const run = buildCloudSearchAdapters(env).adapters.clinical_rag;
   if (!run) return fail("library binding missing; no search made");
-  let timer: number | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     const rows = await Promise.race([
       run({ query, limit: TOP, since: null, live: true }),
-      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs) as unknown as number; }),
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
     ]);
     if (rows === null) return fail("search timed out");
     if (rows.length === 0) return fail("no results");
-    const rank = rows.slice(0, TOP).findIndex((row) => String(row.title ?? "").trim().toLowerCase() === title);
+    const rank = rows.slice(0, TOP).findIndex((row) => normalizeTitle(row.title) === title);
     return rank < 0 ? fail(`expected document not in top ${TOP}`) : { status: "ok", note: `found at rank ${rank + 1}` };
-  } catch {
+  } catch (err) {
+    // LibraryHidesError carries fixed, content-free wording only (never query, title or result text).
+    if (err instanceof LibraryHidesError) return fail(err.message);
     return fail("search failed");
   } finally {
-    clearTimeout(timer);
+    if (timer !== null) clearTimeout(timer);
   }
 }
 

@@ -97,6 +97,45 @@ const PLAYBOOKS: Array<{ match: (key: string) => boolean; playbook: Playbook }> 
     },
   },
   {
+    match: (k) => k === "monitor:josh-mcp-gateway",
+    playbook: {
+      id: "monitor-josh-mcp-gateway",
+      title: "Cloud MCP gateway down",
+      autoAction: reprobeAction,
+      steps: [
+        "Check https://mcp.joshsimpson.me/health and Cloudflare Worker logs for josh-mcp-gateway.",
+        "Confirm the latest deploy kept bindings and domain route; never roll back past clinical hides.",
+        "Reply on this task with the status code and fix; fix forward if a clinical hide would be lost.",
+      ],
+    },
+  },
+  {
+    match: (k) => k === "monitor:josh-telegram-bots",
+    playbook: {
+      id: "monitor-josh-telegram-bots",
+      title: "Telegram bots relay down",
+      autoAction: reprobeAction,
+      steps: [
+        "Check https://bots.joshsimpson.me/health and Worker logs for josh-telegram-bots.",
+        "Verify the worker route, bindings and ESTOP read path against edge.joshsimpson.me.",
+        "Reply on this task with what you found and what you changed.",
+      ],
+    },
+  },
+  {
+    match: (k) => k === "monitor:josh-approval-notary",
+    playbook: {
+      id: "monitor-josh-approval-notary",
+      title: "Approval notary down",
+      autoAction: reprobeAction,
+      steps: [
+        "Check https://tg-notary.joshsimpson.me/health and confirm the custom domain route is active.",
+        "Do not inspect or rotate signing material; report any deploy or outage to the owner agent.",
+        "Reply on this task with the status code and what you changed.",
+      ],
+    },
+  },
+  {
     match: (k) => k.startsWith("monitor:"),
     playbook: {
       id: "monitor-default",

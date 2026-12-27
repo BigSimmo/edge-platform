@@ -9,10 +9,13 @@ import { listDoneTasks } from "./alertBridge";
 import { isAlertsToPaperclipEnabled, type AlertEventInput } from "./alertEvents";
 import { readStopGate } from "./estop";
 import { readLedgerToken } from "./hubLedger";
+import { readCappedText } from "./monitor";
 import { getHubState } from "./state";
 import type { Env } from "./types";
 
-export const TASK_COPY_URL = "https://api.github.com/repos/BigSimmo/system-ledger/contents/data/tasks.jsonl?ref=main";
+export const TASK_COPY_URL = "https://api.github.com/repos/BigSimmo/system-ledger/contents/data/tasks.jsonl?ref=ledger-data";
+/** Where finished tasks lived before data moved to ledger-data. Read only when that branch returns 404. */
+export const TASK_COPY_FALLBACK_URL = "https://api.github.com/repos/BigSimmo/system-ledger/contents/data/tasks.jsonl?ref=main";
 export const TASK_COPY_LAST_READ_KEY = "finished-task-copy:last-read";
 const BEHIND = "cloud-health:finished-task-copy";
 const UNCHECKED = "cloud-health:finished-task-copy-unchecked";
@@ -23,19 +26,22 @@ const MAX_COPY_BYTES = 10 * 1024 * 1024;
 
 async function readCopiedTasks(env: Env): Promise<Set<string>> {
   const token = await readLedgerToken(env);
-  const response = await fetch(TASK_COPY_URL, {
-    headers: {
-      accept: "application/vnd.github.raw", "user-agent": "josh-edge-hub", "x-github-api-version": "2022-11-28",
-      ...(token ? { authorization: `Bearer ${token}` } : {}),
-    },
-    signal: AbortSignal.timeout(20_000),
-  });
+  const headers: Record<string, string> = {
+    accept: "application/vnd.github.raw", "user-agent": "josh-edge-hub", "x-github-api-version": "2022-11-28",
+    ...(token ? { authorization: `Bearer ${token}` } : {}),
+  };
+  const signal = AbortSignal.timeout(20_000);
+  let response = await fetch(TASK_COPY_URL, { headers, redirect: "manual", signal });
+  if (response.status === 404) {
+    await response.body?.cancel();
+    response = await fetch(TASK_COPY_FALLBACK_URL, { headers, redirect: "manual", signal });
+  }
   if (!response.ok) {
     await response.body?.cancel();
     throw new Error("copy_unreadable");
   }
-  const text = await response.text();
-  if (text.length > MAX_COPY_BYTES) throw new Error("copy_too_large");
+  const text = await readCappedText(response, MAX_COPY_BYTES);
+  if (text === null) throw new Error("copy_too_large");
   const keys = new Set<string>();
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;

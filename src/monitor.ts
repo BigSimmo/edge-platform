@@ -7,6 +7,7 @@ import { bridgeInboxAlerts, tellStuckAlerts, type BridgeRunResult } from "./aler
 import { collectHealth, evaluateHealthAlerts, type HealthAlertRun } from "./health";
 import { isHealthOnly } from "./alertEvents";
 import { runRepairThenAlert } from "./incidents";
+import { isRetiredMonitorTarget } from "./monitorStatus";
 import { PC_LINK_TARGETS, failuresBeforeAlert } from "./pcLink";
 import { saveAgentAnswers } from "./agentAnswers";
 import { dispatchTelegramAlert, type AlertBudgetOptions } from "./alertBudget";
@@ -190,6 +191,9 @@ export function buildMonitorTargets(env: Env, auth?: MonitorAuthHeaders): ProbeT
     { name: "ward-flow", url: env.WARD_FLOW_URL },
     { name: "communication", url: env.COMMUNICATION_URL },
     { name: "hermes-agent", url: env.HERMES_AGENT_HEALTH_URL, expectJsonOk: true },
+    { name: "josh-mcp-gateway", url: env.MCP_GATEWAY_HEALTH_URL, expectJsonOk: true },
+    { name: "josh-telegram-bots", url: env.TELEGRAM_BOTS_HEALTH_URL, expectJsonOk: true },
+    { name: "josh-approval-notary", url: env.APPROVAL_NOTARY_HEALTH_URL, expectJsonOk: true },
   ];
   for (const opt of optionalTargets) {
     const trimmed = (opt.url || "").trim();
@@ -203,7 +207,7 @@ export function buildMonitorTargets(env: Env, auth?: MonitorAuthHeaders): ProbeT
     }
   }
 
-  return targets.filter((t) => !isBlockedMonitorUrl(t.url));
+  return targets.filter((t) => !isBlockedMonitorUrl(t.url) && !isRetiredMonitorTarget(t.name));
 }
 
 export async function resolveAccessAndBridgeAuth(env: Env): Promise<MonitorAuthHeaders> {
@@ -389,16 +393,22 @@ export async function probeEndpoint(target: ProbeTarget, env?: Env): Promise<Pro
     const needsJson = Boolean(target.expectJsonStatusOk || target.expectJsonOk || target.expectDeepHealth);
     if (ok && needsJson) {
       try {
-        const body = (await resp.json()) as { status?: string; ok?: boolean; com_ok?: boolean };
-        if (target.expectJsonStatusOk && body?.status !== "ok") {
+        const rawText = await readCappedText(resp, 64 * 1024);
+        if (rawText === null) {
           ok = false;
-          error = `Health JSON status=${String(body?.status ?? "missing")}`;
-        } else if (target.expectDeepHealth && (body?.ok !== true || body?.com_ok !== true)) {
-          ok = false;
-          error = `Deep health ok=${String(body?.ok ?? "missing")} com_ok=${String(body?.com_ok ?? "missing")}`;
-        } else if (target.expectJsonOk && body?.ok !== true) {
-          ok = false;
-          error = `Health JSON ok=${String(body?.ok ?? "missing")}`;
+          error = "Health JSON response too large";
+        } else {
+          const body = JSON.parse(rawText) as { status?: string; ok?: boolean; com_ok?: boolean };
+          if (target.expectJsonStatusOk && body?.status !== "ok") {
+            ok = false;
+            error = `Health JSON status=${String(body?.status ?? "missing")}`;
+          } else if (target.expectDeepHealth && (body?.ok !== true || body?.com_ok !== true)) {
+            ok = false;
+            error = `Deep health ok=${String(body?.ok ?? "missing")} com_ok=${String(body?.com_ok ?? "missing")}`;
+          } else if (target.expectJsonOk && body?.ok !== true) {
+            ok = false;
+            error = `Health JSON ok=${String(body?.ok ?? "missing")}`;
+          }
         }
       } catch {
         ok = false;
@@ -406,8 +416,11 @@ export async function probeEndpoint(target: ProbeTarget, env?: Env): Promise<Pro
       }
     } else if (ok && target.expectBodyIncludes) {
       try {
-        const bodyText = await resp.text();
-        if (!bodyText.includes(target.expectBodyIncludes)) {
+        const bodyText = await readCappedText(resp, REAL_ACTION_MAX_BODY_BYTES);
+        if (bodyText === null) {
+          ok = false;
+          error = "Response body too large";
+        } else if (!bodyText.includes(target.expectBodyIncludes)) {
           ok = false;
           error = `Missing expected marker '${target.expectBodyIncludes}'`;
         }
@@ -601,6 +614,8 @@ async function createPaperclipIssue(
       `${baseUrl}/api/companies/${encodeURIComponent(companyId)}/issues`,
       {
         method: "POST",
+        redirect: "manual",
+        signal: AbortSignal.timeout(20_000),
         headers: {
           authorization: `Bearer ${apiKey}`,
           "content-type": "application/json; charset=utf-8",
@@ -615,7 +630,7 @@ async function createPaperclipIssue(
       env,
     );
     if (!resp.ok) {
-      const errText = await resp.text().catch(() => "");
+      const errText = (await readCappedText(resp, 4096).catch(() => "")) ?? "";
       return { delivered: false, error: `HTTP ${resp.status}: ${errText.slice(0, 180)}` };
     }
     const created = (await resp.json()) as { id?: string; identifier?: string };
@@ -680,11 +695,12 @@ export async function deliverPcMailCommand(
     const resp = await fetch(`${baseUrl}/api/pc-cmd`, {
       method: "POST",
       redirect: "manual",
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
       headers,
       body: JSON.stringify(cmd),
     });
     if (!resp.ok) {
-      const errText = await resp.text().catch(() => "");
+      const errText = (await readCappedText(resp, 4096).catch(() => "")) ?? "";
       return { delivered: false, error: `HTTP ${resp.status}: ${errText.slice(0, 180)}` };
     }
     const body = (await resp.json().catch(() => null)) as { ok?: boolean; id?: string; cmd?: string; error?: string } | null;

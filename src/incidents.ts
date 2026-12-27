@@ -6,6 +6,7 @@ import { incidentKeyImpact } from "./impacts";
 import { getHubState } from "./state";
 import { readStopGate } from "./estop";
 import { RULES_SOURCE_ID } from "./rulesCheckin";
+import { isRetiredMonitorTarget } from "./monitorStatus";
 import { findPlaybook, playbookDetail, type Playbook } from "./playbooks";
 import { OutageGroups } from "./outageGroup";
 import { lastChangeLine } from "./lastChange";
@@ -484,7 +485,9 @@ export async function runRepairThenAlert(
   try {
     const estop = await readStopGate(env, nowMs);
     const observations = [
-      ...probes.filter((p) => !tooSoon.has(p.target)).map((p) => ({ key: monitorIncidentKey(p.target), ok: p.ok })),
+      ...probes
+        .filter((p) => !tooSoon.has(p.target) && !isRetiredMonitorTarget(p.target))
+        .map((p) => ({ key: monitorIncidentKey(p.target), ok: p.ok })),
       ...(await collectCheckinObservations(env, nowMs, probes)),
     ];
     return await runIncidentCycle(env, observations, createDefaultDeps(env, probes), {

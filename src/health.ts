@@ -2,7 +2,7 @@ import type { Env } from "./types";
 import { sendTelegramAlert } from "./monitor";
 import { PARKED_AGENTS } from "./hubPlan";
 import { getHubState } from "./state";
-import { observedMonitorStatus } from "./monitorStatus";
+import { isRetiredMonitorTarget, observedMonitorStatus } from "./monitorStatus";
 import { checkPaperclipBackupFreshness } from "./paperclipBackups";
 import { AgentCredits, type CreditsLogLine, type OutOfCredits } from "./agentCredits";
 import { listPaperclipAgents, paperclipRunReader } from "./alertBridge";
@@ -56,6 +56,10 @@ export interface AgentHealth {
   statusHealthy: boolean;
   lastHeartbeatAt: string | null;
   heartbeatAgeHours: number | null;
+  /** Most recent direct Hub check-in timestamp for this agent, when OPS_DB has one. */
+  lastCheckinAt?: string | null;
+  /** True when the agent has a fresh status=ok Hub check-in within its expected interval. */
+  checkinFresh?: boolean;
   /** Active agent with no heartbeat inside its expected interval (or none ever recorded). */
   silent: boolean;
   /** PC agent that is quiet: grey "asleep", informational, not a fault (Q44). */
@@ -119,14 +123,39 @@ function heartbeatDisabled(agent: Record<string, unknown>): boolean {
  */
 export function oldestWaitingWork(cache: PaperclipIssueCache | null, agent: string, lastRunMs: number | null, nowMs: number): number | null | "unknown" {
   if (!cache || cache.truncated === true || nowMs - cache.built_at > PAPERCLIP_CACHE_MAX_AGE_MS) return "unknown";
+  const want = squash(agent);
   let oldest: number | null = null;
   for (const i of cache.issues) {
-    if (i.status !== "todo" || i.assignee?.toLowerCase() !== agent.toLowerCase()) continue;
+    if (i.status !== "todo" || squash(i.assignee ?? "") !== want) continue;
     const at = Date.parse(i.updatedAt ?? "");
     if (!Number.isFinite(at) || (lastRunMs !== null && at <= lastRunMs)) continue;
     if (oldest === null || at < oldest) oldest = at;
   }
   return oldest;
+}
+
+/** Lightweight direct check-in lookup from OPS_DB (avoids importing hub.ts). Fails closed to an empty map. */
+async function readAgentCheckins(env: Env, nowMs: number): Promise<Map<string, { lastCheckinAt: string; fresh: boolean }>> {
+  const out = new Map<string, { lastCheckinAt: string; fresh: boolean }>();
+  if (!env.OPS_DB) return out;
+  try {
+    const res = await env.OPS_DB
+      .prepare("SELECT agent, status, interval_min, last_seen_at FROM agent_checkins WHERE instr(agent, '/') = 0 AND status <> 'retired' LIMIT 200")
+      .all<{ agent: string; status: string; interval_min: number; last_seen_at: string }>();
+    for (const row of res.results ?? []) {
+      const seenIso = toIso(row.last_seen_at);
+      if (!seenIso) continue;
+      const seenMs = Date.parse(seenIso);
+      const maxAgeMs = Math.max(1, Number(row.interval_min) || 0) * 2 * 60_000;
+      const fresh = row.status === "ok" && seenMs <= nowMs + 60_000 && nowMs - seenMs <= maxAgeMs;
+      const key = squash(String(row.agent ?? ""));
+      const prev = out.get(key);
+      if (!prev || seenIso > prev.lastCheckinAt) out.set(key, { lastCheckinAt: seenIso, fresh });
+    }
+  } catch {
+    // Missing table or DB error yields no check-in evidence (fail closed).
+  }
+  return out;
 }
 
 function safeAgentName(raw: unknown, index: number): string {
@@ -185,7 +214,7 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
   const persist = options.persist === true;
   const problems: string[] = [];
 
-  const [agentRes, summaryRes, backup, runtime, stalledWithoutAttempts] = await Promise.all([
+  const [agentRes, summaryRes, backup, runtime, stalledWithoutAttempts, checkins] = await Promise.all([
     listPaperclipAgents(env),
     getHubState(env).getSummary().then((v) => ({ ok: true as const, v }), () => ({ ok: false as const })),
     checkPaperclipBackupFreshness(env, { nowMs, notify: false }).catch(() => null),
@@ -195,6 +224,7 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
     Promise.resolve().then(() => getHubState(env).countStalledInbox(
       new Date(nowMs - INBOX_STALLED_MINUTES * 60_000).toISOString(),
     )).catch(() => null),
+    readAgentCheckins(env, nowMs),
   ]);
   // Dependency failures surface as fixed codes only, never as exception text.
   const summary = summaryRes.ok ? summaryRes.v : { monitors: [] as Array<{ target: string; last_ok: number; consecutive_failures: number; last_checked_at: string; last_code: number | null }>, inboxQueued: 0 };
@@ -233,6 +263,9 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
       const hbMs = lastHeartbeatAt ? Date.parse(lastHeartbeatAt) : NaN;
       const heartbeatAgeMs = Number.isFinite(hbMs) ? Math.max(0, nowMs - hbMs) : null;
       const heartbeatAgeHours = heartbeatAgeMs === null ? null : Math.round((heartbeatAgeMs / 3_600_000) * 10) / 10;
+      const checkin = checkins.get(squash(name));
+      const lastCheckinAt = checkin?.lastCheckinAt ?? null;
+      const checkinFresh = checkin?.fresh === true;
       const interactive = INTERACTIVE_AGENTS.has(name.toLowerCase());
       // An agent whose scheduled heartbeat is switched off in Paperclip (runtimeConfig.heartbeat.enabled === false)
       // only runs when woken for a task, so a quiet or missing heartbeat is expected, not a fault. Only an explicit
@@ -251,10 +284,10 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
       // PC agents sleep with the PC: quiet is grey "asleep", not red (only once they have a heartbeat on record,
       // and only while the PC monitor does not show the PC awake).
       const asleep = quiet && pc && !interactiveExempt && lastHeartbeatAt !== null && !pcSeenAwake;
-      // A run that has been going past the limit, or a cloud agent with no run on record, is still a fault.
+      // A run that has been going past the limit, or a cloud agent with neither a Paperclip run nor a fresh Hub check-in, is still a fault.
       let quietNoWork = false;
       let workWaitingSince: string | null = null;
-      if (quiet && tiers && isTaskWokenAgent(name) && status !== "running" && !(isCloudAgent(name) && heartbeatAgeMs === null)) {
+      if (quiet && tiers && isTaskWokenAgent(name) && status !== "running" && (!(isCloudAgent(name) && heartbeatAgeMs === null) || checkinFresh)) {
         const since = oldestWaitingWork(await (taskCopy ??= readPaperclipIssueCache(env).catch(() => null)), name, heartbeatAgeMs === null ? null : hbMs, nowMs);
         if (typeof since === "number") workWaitingSince = new Date(since).toISOString();
         quietNoWork = typeof since !== "number" || nowMs - since <= silentAfterHours * 3_600_000;
@@ -276,9 +309,10 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
       // The same goes for quiet with no work waiting: the hub has not seen the agent run.
       const confirmedHealthy = statusHealthy && !silent && !heartbeatStale && !asleep && !quietNoWork && !outOfCredits;
       if (heartbeatStale) {
-        problems.push(heartbeatAgeMs !== null
+        const context = workWaitingSince ? ` (no Paperclip run for waiting work${checkinFresh ? "; Hub check-in fresh" : ""})` : "";
+        problems.push((heartbeatAgeMs !== null
           ? `agent ${name} no heartbeat for ${Math.floor(heartbeatAgeMs / 3_600_000)}h`
-          : `agent ${name} no heartbeat on record`);
+          : `agent ${name} no heartbeat on record`) + context);
       }
       let errorForMs: number | null = null;
       let healthyForMs: number | null = null;
@@ -289,7 +323,7 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
         problems.push(`agent timer unavailable (health_timer_unavailable)`);
       }
       items.push({
-        name, status, error, confirmedHealthy, statusHealthy, lastHeartbeatAt, heartbeatAgeHours, silent, asleep, parked, outOfCredits, quietNoWork, workWaitingSince, silentAfterHours, idleInteractive,
+        name, status, error, confirmedHealthy, statusHealthy, lastHeartbeatAt, heartbeatAgeHours, lastCheckinAt, checkinFresh, silent, asleep, parked, outOfCredits, quietNoWork, workWaitingSince, silentAfterHours, idleInteractive,
         healthyForMs, heartbeatStale,
         errorForMinutes: errorForMs === null ? null : Math.floor(errorForMs / 60000), errorForMs,
       });
@@ -306,7 +340,12 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
   for (const a of items) if (a.error) problems.push(`agent ${a.name} in error${a.errorForMinutes ? ` for ${a.errorForMinutes}m` : ""}`);
   const silentNames = items.filter((a) => a.silent).map((a) => a.name);
   // One line per agent: a missing/stale heartbeat is already reported above.
-  for (const a of items) if (a.silent && !a.heartbeatStale) problems.push(`agent ${a.name} silent${a.heartbeatAgeHours === null ? " (no heartbeat recorded)" : ` for ${a.heartbeatAgeHours}h`}`);
+  for (const a of items) {
+    if (!a.silent || a.heartbeatStale) continue;
+    const base = a.heartbeatAgeHours === null ? " (no heartbeat recorded)" : ` for ${a.heartbeatAgeHours}h`;
+    const context = a.workWaitingSince ? ` (no Paperclip run for waiting work${a.checkinFresh ? "; Hub check-in fresh" : ""})` : "";
+    problems.push(`agent ${a.name} silent${base}${context}`);
+  }
 
   const localHeartbeat = items.find((a) => a.name.toLowerCase() === "hermes-local")?.lastHeartbeatAt ?? null;
   const heartbeatAge = localHeartbeat ? nowMs - Date.parse(localHeartbeat) : NaN;
@@ -339,6 +378,7 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
   // Preserve the scheduler's existing transition thresholds. All read-only
   // views use the same historical, stale and current classifications.
   const monitors = summary.monitors.map((m) => {
+    if (isRetiredMonitorTarget(m.target)) return { target: m.target, status: "retired" };
     if (persist) {
       const down = m.consecutive_failures >= (isHealthOnly(env) ? failuresBeforeAlert(m.target) : 1);
       return { target: m.target, status: m.last_ok ? "up" : down ? "down" : "unknown" };
@@ -436,10 +476,17 @@ export async function evaluateHealthAlerts(env: Env, report: HealthReport, nowMs
       });
     }
     if (a.silent || healthyLongEnough) {
+      const hasCheckinInfo = a.lastCheckinAt !== undefined && a.lastCheckinAt !== null;
+      const checkinNote = hasCheckinInfo
+        ? ` Last Hub check-in: ${a.lastCheckinAt} (${a.checkinFresh ? "fresh" : "stale"}).`
+        : "";
+      const workNote = a.workWaitingSince
+        ? ` Work has been waiting for it since ${a.workWaitingSince}. Note: Paperclip heartbeat tracks its last Paperclip job, not whether the agent answers outside Paperclip.`
+        : "";
       checks.push({
         key: silentKey, bad: a.silent,
-        title: `Agent silent: ${a.name}`,
-        detail: `alert=${silentKey}\nPaperclip agent ${a.name} (status=${a.status}) has not sent a heartbeat ${a.heartbeatAgeHours === null ? "ever" : `for ${a.heartbeatAgeHours}h`} (expected within ${a.silentAfterHours}h). Last heartbeat: ${a.lastHeartbeatAt ?? "none"}.${a.workWaitingSince ? ` Work has been waiting for it since ${a.workWaitingSince}.` : ""}`,
+        title: a.workWaitingSince ? `Paperclip work waiting: ${a.name}` : `Agent silent: ${a.name}`,
+        detail: `alert=${silentKey}\nPaperclip agent ${a.name} (status=${a.status}) has not sent a heartbeat ${a.heartbeatAgeHours === null ? "ever" : `for ${a.heartbeatAgeHours}h`} (expected within ${a.silentAfterHours}h). Last heartbeat: ${a.lastHeartbeatAt ?? "none"}.${checkinNote}${workNote}`,
         recovered: `Agent ${a.name} is reporting again. Proof: ${proof}`,
       });
     }
@@ -479,7 +526,7 @@ export async function evaluateHealthAlerts(env: Env, report: HealthReport, nowMs
     const changes = new Map(await Promise.all(report.monitors.filter((m) => m.status === "down")
       .map(async (m) => [m.target, await lastChangeLine(env, `monitor:${m.target}`, nowMs, nowMs)] as const)));
     for (const { target, status } of report.monitors) {
-      if (target === "crosswalk-relay" || !/^[a-z0-9-]{1,60}$/.test(target) || !["down", "up"].includes(status)) continue;
+      if (isRetiredMonitorTarget(target) || !/^[a-z0-9-]{1,60}$/.test(target) || !["down", "up"].includes(status)) continue;
       if (status === "down" && report.pcLinkDown.includes(target)) continue; // the one PC check below covers it
       const change = changes.get(target);
       checks.push({
@@ -527,7 +574,7 @@ function esc(s: string): string {
 /** Small server-rendered, script-free read-only page. */
 export function renderHealthHtml(r: HealthReport): Response {
   const row = (k: string, v: string, bad = false, cls = "") => `<tr class="${bad ? "bad" : cls}"><th>${esc(k)}</th><td>${esc(v)}</td></tr>`;
-  const agents = r.agents.items.map((a) => row(`Agent ${a.name}`, `${a.status}${a.errorForMinutes ? ` (${a.errorForMinutes}m)` : ""}${a.outOfCredits ? ` · out of credits, ${a.outOfCredits.dueBack ? "due back now" : a.outOfCredits.until ? `back ${a.outOfCredits.until}` : "return time not given"}` : a.silent ? ` · silent ${a.heartbeatAgeHours ?? "?"}h` : a.asleep ? ` · asleep ${a.heartbeatAgeHours ?? "?"}h` : a.quietNoWork ? ` · no overdue work seen, last ran ${a.heartbeatAgeHours === null ? "never" : `${a.heartbeatAgeHours}h ago`}` : a.parked ? " · parked" : a.idleInteractive ? " · idle-interactive" : a.heartbeatStale ? " (no recent heartbeat)" : ""}`, a.error || a.silent || a.heartbeatStale, a.asleep || a.outOfCredits ? "asleep" : "")).join("");
+  const agents = r.agents.items.map((a) => row(`Agent ${a.name}`, `${a.status}${a.errorForMinutes ? ` (${a.errorForMinutes}m)` : ""}${a.outOfCredits ? ` · out of credits, ${a.outOfCredits.dueBack ? "due back now" : a.outOfCredits.until ? `back ${a.outOfCredits.until}` : "return time not given"}` : a.silent ? ` · silent ${a.heartbeatAgeHours ?? "?"}h${a.checkinFresh ? " · check-in fresh" : ""}` : a.asleep ? ` · asleep ${a.heartbeatAgeHours ?? "?"}h` : a.quietNoWork ? ` · no overdue work seen, last ran ${a.heartbeatAgeHours === null ? "never" : `${a.heartbeatAgeHours}h ago`}` : a.parked ? " · parked" : a.idleInteractive ? " · idle-interactive" : a.heartbeatStale ? " (no recent heartbeat)" : ""}`, a.error || a.silent || a.heartbeatStale, a.asleep || a.outOfCredits ? "asleep" : "")).join("");
   const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Edge health</title>
 <style>body{font:15px system-ui;margin:1.5rem;max-width:42rem}h1{font-size:1.2rem}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.35rem .5rem;border-bottom:1px solid #8884}.bad td,.bad th{color:#b00020;font-weight:600}.asleep td,.asleep th{color:#6b7280}</style>
 <h1>${r.ok ? "All clear" : "Needs attention"} <small>${esc(r.generatedAt)}</small></h1>

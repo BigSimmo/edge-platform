@@ -98,9 +98,10 @@ export async function redeliverFailedGithubWebhooks(
   };
 
   const listUrl = `https://api.github.com/repos/${owner}/${repo}/hooks/${hookId}/deliveries?per_page=30`;
-  const listResp = await doFetch(listUrl, { method: "GET", headers });
+  const listResp = await doFetch(listUrl, { method: "GET", redirect: "manual", headers, signal: AbortSignal.timeout(10_000) });
   if (listResp.status === 429 || listResp.status === 403) {
     const retryAfterSeconds = parseRetryAfterSeconds(listResp.headers.get("retry-after"));
+    await listResp.body?.cancel?.().catch(() => {});
     return {
       ok: false,
       dryRun,
@@ -114,6 +115,7 @@ export async function redeliverFailedGithubWebhooks(
     };
   }
   if (!listResp.ok) {
+    await listResp.body?.cancel?.().catch(() => {});
     return {
       ok: false,
       dryRun,
@@ -151,9 +153,10 @@ export async function redeliverFailedGithubWebhooks(
       continue;
     }
     const redeliverUrl = `https://api.github.com/repos/${owner}/${repo}/hooks/${hookId}/deliveries/${delivery.id}/attempts`;
-    const attemptResp = await doFetch(redeliverUrl, { method: "POST", headers });
+    const attemptResp = await doFetch(redeliverUrl, { method: "POST", redirect: "manual", headers, signal: AbortSignal.timeout(10_000) });
     if (attemptResp.status === 429) {
       const retryAfterSeconds = parseRetryAfterSeconds(attemptResp.headers.get("retry-after"));
+      await attemptResp.body?.cancel?.().catch(() => {});
       return {
         ok: false,
         dryRun,
@@ -167,6 +170,7 @@ export async function redeliverFailedGithubWebhooks(
       };
     }
     if (attemptResp.ok || attemptResp.status === 202) {
+      await attemptResp.body?.cancel?.().catch(() => {});
       redelivered.push(delivery.id);
     } else {
       const errText = await attemptResp.text().catch(() => "");

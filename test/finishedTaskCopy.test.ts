@@ -1,7 +1,7 @@
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { ESTOP_KV_KEY } from "../src/estop.ts";
-import { runFinishedTaskCopyCheck, TASK_COPY_URL } from "../src/finishedTaskCopy.ts";
+import { runFinishedTaskCopyCheck, TASK_COPY_FALLBACK_URL, TASK_COPY_URL } from "../src/finishedTaskCopy.ts";
 import type { AlertEventInput } from "../src/alertEvents.ts";
 import type { Env } from "../src/types.ts";
 
@@ -102,6 +102,20 @@ describe("finished-task copy check (item 58)", () => {
     assert.deepEqual(f.events, []);
     await runFinishedTaskCopyCheck(f.env, NOW + 2 * DAY);
     assert.deepEqual(opens(f.events), [UNCHECKED]);
+  });
+
+  it("falls back to main when ledger-data returns 404", async () => {
+    const f = setup([done(1, 9)], [1]);
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      f.requests.push(url);
+      assert.equal(init.redirect, "manual");
+      if (url === TASK_COPY_URL) return new Response("missing", { status: 404 });
+      assert.equal(url, TASK_COPY_FALLBACK_URL);
+      return new Response(JSON.stringify({ id: "task:JOSA-1" }) + "\n", { status: 200 });
+    }) as typeof fetch;
+    await runFinishedTaskCopyCheck(f.env, NOW);
+    assert.deepEqual(f.requests, [TASK_COPY_URL, TASK_COPY_FALLBACK_URL]);
+    assert.deepEqual(opens(f.events), []);
   });
 
   it("does nothing during an emergency stop, or with agent alerts off", async () => {

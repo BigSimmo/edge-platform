@@ -20,11 +20,20 @@ export function classifyMonitor(row: Pick<MonitorRow, "last_ok" | "consecutive_f
 // reporting a result older than three scheduled cycles as current.
 export const MONITOR_MAX_AGE_MS = 3 * 5 * 60_000;
 
+export const RETIRED_MONITOR_TARGETS: ReadonlySet<string> = new Set([
+  "crosswalk-relay",
+  "openclaw-crosswalk-relay",
+]);
+
+export function isRetiredMonitorTarget(target?: string): boolean {
+  return typeof target === "string" && RETIRED_MONITOR_TARGETS.has(target);
+}
+
 export function observedMonitorStatus(
   row: Pick<MonitorRow, "last_ok" | "consecutive_failures" | "last_checked_at"> & { target?: string },
   nowMs: number,
 ): MonitorHealthStatus {
-  if (row.target === "crosswalk-relay") return "retired";
+  if (isRetiredMonitorTarget(row.target)) return "retired";
   if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(row.last_checked_at)) return "unknown";
   const age = nowMs - Date.parse(row.last_checked_at);
   if (!Number.isFinite(age) || age < 0) return "unknown";
