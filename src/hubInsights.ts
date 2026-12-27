@@ -137,25 +137,184 @@ export interface MapEntry { id: string; name: string; kind: string; status: "ok"
 export type SystemMap = Record<HostGroup, MapEntry[]>;
 type MonitorLite = { target: string; status: string };
 
-const MAP_KINDS = ["agents", "servers", "connections", "browser-routes"] as const;
-const statusOf = (s: string): MapEntry["status"] => (s === "ok" || s === "up" ? "ok" : s === "fail" || s === "down" ? "bad" : s === "warn" || s === "degraded" || s === "stale" ? "warn" : "off");
+export interface DailyChecksLite {
+  day?: string | null;
+  checked_at?: string | null;
+  connections?: ReadonlyArray<{ id?: unknown; state?: unknown }>;
+}
 
-/** F58: every registry agent/service, placed by the host its check-in reports, coloured by existing health data. */
-export function systemMap(registry: Record<string, unknown>, checkins: readonly CheckinView[], monitors: readonly MonitorLite[]): SystemMap {
+export interface AgentWorkLite {
+  known?: boolean;
+  as_of?: string | null;
+  items?: ReadonlyArray<{ name?: unknown; answer?: unknown; state?: unknown; last_run_at?: unknown }>;
+}
+
+export interface SystemMapOptions {
+  dailyChecks?: DailyChecksLite | null;
+  agentWork?: AgentWorkLite | null;
+  nowMs?: number;
+}
+
+export const DAILY_CHECKS_MAX_AGE_MS = 36 * 60 * 60_000;
+export const AGENT_WORK_MAX_AGE_MS = 60 * 60_000;
+
+/** Canonical registry ID -> ordered candidate check-in / monitor / daily-check IDs. */
+export const SYSTEM_MAP_ALIASES: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  "outlook-local": ["mail-mcp"],
+  "outlook-local-mcp": ["outlook-local-mcp", "mail-mcp"],
+  zotero: ["zotero-mcp"],
+  paperclip: ["paperclip-hub"],
+  "paperclip-cloud": ["paperclip-cloud", "paperclip-cloud-worker", "paperclip-hub"],
+  "windows-pc": ["pc-health-metrics"],
+  "josh-gateway": ["josh-mcp-gateway"],
+  telegram: ["josh-telegram-bots"],
+  "hermes-cloud": ["hermes-cloud", "hermes-agent"],
+  "edge-hub": ["edge-hub"],
+  "cloudflare-edge": ["cloudflare-edge", "edge-hub"],
+  "colab-headless-mcp": ["colab-headless-mcp", "colab-headless"],
+});
+
+const MAP_KINDS = ["agents", "servers", "connections", "browser-routes"] as const;
+const VALID_PLACES = new Set<HostGroup>(["PC", "VM", "Cloud"]);
+const normAgent = (s: string): string => s.toLowerCase().replace(/[-_ ]/g, "");
+const statusOf = (s: string): MapEntry["status"] => (s === "ok" || s === "up" ? "ok" : s === "fail" || s === "down" ? "bad" : s === "warn" || s === "degraded" || s === "stale" ? "warn" : "off");
+const parsePlace = (raw: unknown): HostGroup | null => (typeof raw === "string" && VALID_PLACES.has(raw as HostGroup) ? (raw as HostGroup) : null);
+
+function candidatesFor(id: string): string[] {
+  const aliases = Object.hasOwn(SYSTEM_MAP_ALIASES, id) ? SYSTEM_MAP_ALIASES[id] : [];
+  return [...new Set([id, ...aliases])];
+}
+
+function dailyChecksMap(daily: DailyChecksLite | null | undefined, nowMs: number): { ts: number; map: Map<string, "ok" | "failed"> } {
+  const map = new Map<string, "ok" | "failed">();
+  if (!daily || !Array.isArray(daily.connections)) return { ts: NaN, map };
+  const iso = typeof daily.checked_at === "string" && daily.checked_at
+    ? daily.checked_at
+    : typeof daily.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(daily.day)
+      ? `${daily.day}T01:00:00Z`
+      : null;
+  if (!iso) return { ts: NaN, map };
+  const ts = Date.parse(iso);
+  const ageMs = nowMs - ts;
+  if (!Number.isFinite(ts) || ageMs < -5 * 60_000 || ageMs > DAILY_CHECKS_MAX_AGE_MS) return { ts: NaN, map };
+  for (const row of daily.connections) {
+    const id = clean(row?.id, 60);
+    if (!id) continue;
+    if (row?.state === "ok" || row?.state === "failed") map.set(id, row.state);
+  }
+  return { ts, map };
+}
+
+function agentWorkMap(work: AgentWorkLite | null | undefined, nowMs: number): { ts: number; map: Map<string, { answer: string; state: string | null }> } {
+  const map = new Map<string, { answer: string; state: string | null }>();
+  if (!work || work.known === false || !Array.isArray(work.items)) return { ts: NaN, map };
+  let ts = NaN;
+  if (typeof work.as_of === "string" && work.as_of) {
+    ts = Date.parse(work.as_of);
+    const ageMs = nowMs - ts;
+    if (!Number.isFinite(ts) || ageMs < -5 * 60_000 || ageMs > AGENT_WORK_MAX_AGE_MS) return { ts: NaN, map };
+  }
+  for (const row of work.items) {
+    if (typeof row?.name !== "string" || !row.name.trim()) continue;
+    const answer = typeof row.answer === "string" ? row.answer : "";
+    const state = typeof row.state === "string" ? row.state : null;
+    map.set(normAgent(row.name), { answer, state });
+  }
+  return { ts, map };
+}
+
+function pickFirst<T>(ids: readonly string[], map: ReadonlyMap<string, T>): { key: string; value: T } | null {
+  for (const key of ids) {
+    const value = map.get(key);
+    if (value !== undefined) return { key, value };
+  }
+  return null;
+}
+
+/**
+ * F58: every registry agent/service, placed by registry `place` (fallback check-in host / monitor / Unplaced),
+ * coloured strictly in ok|warn|bad|off using check-ins, monitors, fresh agent_work, and fresh daily_checks.
+ */
+export function systemMap(
+  registry: Record<string, unknown>,
+  checkins: readonly CheckinView[],
+  monitors: readonly MonitorLite[],
+  opts: SystemMapOptions = {},
+): SystemMap {
+  const nowMs = opts.nowMs ?? Date.now();
   const out: SystemMap = { Cloud: [], PC: [], VM: [], Unplaced: [] };
   const byId = new Map(checkins.map((c) => [c.agent, c]));
   const mon = new Map(monitors.map((m) => [m.target, m]));
+  const daily = dailyChecksMap(opts.dailyChecks, nowMs);
+  const work = agentWorkMap(opts.agentWork, nowMs);
+  const seenIds = new Set<string>();
+
   for (const kind of MAP_KINDS) {
     const list = (registry as Record<string, unknown>)[kind];
     if (!Array.isArray(list)) continue;
     for (const raw of list) {
-      const it = raw as { id?: unknown; name?: unknown };
+      const it = raw as { id?: unknown; name?: unknown; place?: unknown; status?: unknown; monitoring?: unknown };
       const id = clean(it?.id, 60);
-      if (!id) continue;
-      const c = byId.get(id), m = mon.get(id);
-      const group = c ? hostGroup(c.host) : m ? "Cloud" : "Unplaced";
-      const status = c ? statusOf(c.observed) : m ? statusOf(m.status) : "off";
-      const detail = c ? `${c.host ? clean(c.host, 40) : "host not reported"} · ${c.observed}` : m ? `edge monitor · ${m.status}` : "no health data";
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+
+      const ids = candidatesFor(id);
+      const cHit = pickFirst(ids, byId);
+      const mHit = pickFirst(ids, mon);
+      const dHit = pickFirst(ids, daily.map);
+      const c = cHit?.value ?? null;
+      const m = mHit?.value ?? null;
+      const w = kind === "agents" ? work.map.get(normAgent(id)) ?? null : null;
+      const isPaused = it?.status === "paused" || it?.monitoring === "paused";
+      const group: HostGroup = parsePlace(it?.place) ?? (c ? hostGroup(c.host) : m ? "Cloud" : "Unplaced");
+
+      const cTs = c?.last_seen_at ? Date.parse(c.last_seen_at) : NaN;
+      const staleAfterFallback = c && (!Number.isFinite(cTs) || (Number.isFinite(work.ts) && work.ts > cTs));
+      const dailyNewerThanStale = dHit && (!c || !Number.isFinite(cTs) || (Number.isFinite(daily.ts) && daily.ts > cTs));
+
+      let status: MapEntry["status"] = "off";
+      let detail = "no health data";
+
+      if (isPaused && (!c || c.observed === "stale")) {
+        status = "off";
+        detail = "paused (set aside)";
+      } else if (c && c.observed !== "stale") {
+        status = statusOf(c.observed);
+        const via = c.host ? clean(c.host, 40) : "host not reported";
+        detail = cHit && cHit.key !== id ? `${via} (via ${cHit.key}) · ${c.observed}` : `${via} · ${c.observed}`;
+      } else if (m && (m.status === "up" || m.status === "degraded" || m.status === "down")) {
+        status = statusOf(m.status);
+        detail = mHit && mHit.key !== id ? `edge monitor (${mHit.key}) · ${m.status}` : `edge monitor · ${m.status}`;
+      } else if (w?.answer === "failing") {
+        status = "bad";
+        detail = "paperclip · failing";
+      } else if (w?.answer === "answering" && (!c || staleAfterFallback)) {
+        status = "ok";
+        detail = "paperclip · answering";
+      } else if (w && (w.state === "paused" || w.state === "parked") && !c && !m) {
+        status = "off";
+        detail = `paperclip · ${w.state}`;
+      } else if (dHit?.value === "failed") {
+        status = "bad";
+        detail = dHit.key !== id ? `daily check (${dHit.key}) · failed` : "daily check · failed";
+      } else if (dHit?.value === "ok" && dailyNewerThanStale && !m) {
+        status = "ok";
+        detail = dHit.key !== id ? `daily check (${dHit.key}) · ok` : "daily check · ok";
+      } else if (c) {
+        status = "warn";
+        const via = c.host ? clean(c.host, 40) : "host not reported";
+        detail = cHit && cHit.key !== id ? `${via} (via ${cHit.key}) · ${c.observed}` : `${via} · ${c.observed}`;
+      } else if (m && m.status === "stale") {
+        status = "warn";
+        detail = mHit && mHit.key !== id ? `edge monitor (${mHit.key}) · stale` : "edge monitor · stale";
+      } else if (dHit) {
+        status = dHit.value === "ok" ? "ok" : "bad";
+        detail = dHit.key !== id ? `daily check (${dHit.key}) · ${dHit.value}` : `daily check · ${dHit.value}`;
+      } else if (m) {
+        status = "off";
+        detail = mHit && mHit.key !== id ? `edge monitor (${mHit.key}) · ${clean(m.status, 24)}` : `edge monitor · ${clean(m.status, 24)}`;
+      }
+
       out[group].push({ id, name: it?.name && it.name !== it.id ? clean(it.name, 60) : human(id), kind, status, detail });
     }
   }

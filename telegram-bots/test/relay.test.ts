@@ -411,6 +411,20 @@ test("Dot subscribes, is woken with a valid signature, and answers", async () =>
   assert.deepEqual(says(), ["Hi Josh"]);
 });
 
+test("Dot verification cancels unused response body on non-ok reply", async () => {
+  const { tok } = await connect();
+  let cancelled = false;
+  const stream = new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode("error body")); },
+    cancel() { cancelled = true; },
+  });
+  handlers["hooks.openai.com"] = () => new Response(stream, { status: 500 });
+  const p = { name: "telegram.message", arguments: {}, delivery: { mode: "webhook", url: "https://hooks.openai.com/e/cancel", secret: SUB_SECRET }, ttlMs: null };
+  assert.equal((await rpc(tok.access_token, "events/subscribe", p)).error.code, -32015);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(cancelled, true);
+});
+
 test("callback and redirect addresses are limited to the right companies", () => {
   for (const bad of ["http://chatgpt.com/x", "https://chatgpt.com.evil.test", "https://evilchatgpt.com", "https://a@chatgpt.com/", "https://chatgpt.com:8443/"]) {
     assert.equal(allowedCallback(bad), null, bad);
