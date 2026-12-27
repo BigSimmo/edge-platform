@@ -32,7 +32,7 @@ The hub reads `x-edge-client-id` first. Use that exact header name. Values are t
 | Local Claude | `claude-local` |
 | Local PC operator | `pc-operator` |
 
-Accepted aliases (same profile as the canonical id): `cloud-hermes` → `hermes-cloud`; `openclaw-cloud` → `openclaw`; `grok-cli` and `grok-bot` → `grok`; `openai-dot` and `chatgpt-dot` → `dot`.
+Accepted aliases (same profile as the canonical id): `cloud-hermes` → `hermes-cloud`; `openclaw-cloud` and `openclaw-local` → `openclaw`; `grok-cli`, `grok-bot`, and `grokbot` → `grok`; `openai-dot` and `chatgpt-dot` → `dot`; `antigravity` → `antigravity-local`; `claude-cli` → `claude-local`; `codex` → `codex-local`.
 
 Cloud profiles (`hermes-cloud`, `openclaw`, `grok`, `dot`, the four `*-search` labels, and `anonymous`) never receive `patient_lookup` or `edge_pc_cmd_enqueue`. Do not set a local profile id (`pc-operator`, `hermes-local`, `antigravity-local`, `claude-local`, `codex-local`) on a cloud host. Those local ids are the only profiles that can see those two tools.
 
