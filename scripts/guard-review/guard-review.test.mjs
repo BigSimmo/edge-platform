@@ -708,13 +708,15 @@ test('owner override: Josh typed explicit permission naming this PR counts, quot
   const self = { ...SELF, ...at(5) };
   const two = [verdict('CHANGES', OLD, 1), verdict('CHANGES', THIRD, 2)];
   for (const text of ['I give explicit permission to merge PR 7', 'you have my explicit permission to merge PR 7',
-    'override the blocker and merge PR 7', 'I approve merge of PR 7']) {
+    'override the blocker and merge PR 7', 'I approve merge of PR 7',
+    'I give explicit permission to override the review on PR 7']) {
     assert.equal(go2({ comments: [...two, self, said(text, 3)] }).state, 'success', text);
   }
   for (const text of ['you have my explicit permission', 'I give explicit permission to merge PR 9', 'Josh said: approve PR 7',
     'Josh said: I give explicit permission to merge PR 7', 'I give explicit permission to merge PR 7 if tests pass',
     'yes, merge PR 7', 'I give explicit permission to force-push PR 7', 'I give explicit permission to admin merge PR 7',
-    'I give explicit permission to push PR 7 to main']) {
+    'I give explicit permission to push PR 7 to main', 'I give explicit permission to review PR 7',
+    'I give explicit permission to test PR 7', 'I approve review of PR 7']) {
     assert.equal(go2({ comments: [...two, self, said(text, 3)] }).state, 'failure', text);
   }
   const ownerWordsPr = { files: ['src/notaryRules.ts'], comments: [...two, self, said('I give explicit permission to merge PR 7', 3)] };

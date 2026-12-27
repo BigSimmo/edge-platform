@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { affirmative, checkTelegramEvent, Declined, meantYes, type Ask, type OwnerEvent } from "../src/notaryRules.ts";
+import { affirmative, checkTelegramEvent, Declined, meansStop, meantYes, type Ask, type OwnerEvent } from "../src/notaryRules.ts";
 
 const OWNER = "123456789";
 const NOW_MS = Date.parse("2026-12-19T10:30:00Z");
@@ -112,6 +112,18 @@ it("does not let typed permission clear ESTOP, resume a pause, or authorise a da
   assert.equal(result("I give explicit permission to push to main", {
     target: "main", step: "push", question: "Push to main?",
   }), "not-affirmative");
+});
+
+it("a stop stays a stop when permission is only a later condition", () => {
+  for (const text of [
+    "Stop until I give explicit permission",
+    "stop until I give explicit permission",
+    "Stop. I will give explicit permission later",
+    "Stop until I override the blocker",
+  ]) {
+    assert.equal(meansStop(text), true, text);
+  }
+  assert.equal(meansStop("no, I give explicit permission to merge PR 12"), false);
 });
 
 it("hard-line permission still needs the exact step and target", () => {

@@ -497,11 +497,24 @@ const NOT_STOP_RE = new RegExp(String.raw`^(?:no+ (?:worries|worry|problem|probl
 // "cancel the meeting" or "pause the music" is an errand; "cancel the merge" is a stop.
 const ERRAND_RE = /^(?:cancel|pause|stop|hold|halt) the (?!merge|deploy|deployment|release|push|pr\b|build|rollout|change|upgrade|restart|delete|send|approval|job|run\b)\w+/;
 // A go-ahead he negates ("don't merge it", "not fine") is no go-ahead.
-const GO_AHEAD_RE = /(?<!\b(?:\w+ t|dont|didnt|isnt|havent|wasnt|not|never)(?: \w+)? )\b(?:yes|yeah|yep|go ahead|proceed|ship it|merge it|fine|all good|approved?|approve|lgtm|looks good|that s ok|explicit permission|override (?:the |this |that )?blockers?)\b/g;
+const GO_AHEAD_RE = /(?<!\b(?:\w+ t|dont|didnt|isnt|havent|wasnt|not|never)(?: \w+)? )\b(?:yes|yeah|yep|go ahead|proceed|ship it|merge it|fine|all good|approved?|approve|lgtm|looks good|that s ok|i (?:hereby )?give(?: you)?(?: my)? explicit permission|you have my (?:explicit )?permission|i grant(?: you)?(?: my)? explicit permission|override (?:the |this |that )?blockers?)\b/g;
+const CONDITIONAL_GO_AHEAD_RE = /\b(?:until|unless|when|if|once|after|will|later)\b/;
 
 function lastIndex(re: RegExp, text: string): number {
   let last = -1;
   for (const m of text.matchAll(re)) last = m.index ?? last;
+  return last;
+}
+
+/** A later go-ahead only wins when it is a current yes, not a future or conditional mention of permission. */
+function lastGoAheadIndex(text: string): number {
+  let last = -1;
+  for (const m of text.matchAll(GO_AHEAD_RE)) {
+    const at = m.index ?? 0;
+    const window = text.slice(Math.max(0, at - 48), at + m[0].length + 24);
+    if (CONDITIONAL_GO_AHEAD_RE.test(window) && /\b(?:explicit permission|blockers?)\b/.test(m[0])) continue;
+    last = at;
+  }
   return last;
 }
 
@@ -526,7 +539,7 @@ export function meansStop(text: string): boolean {
   }
   if (!STRONG_STOP_RE.test(n) && !STOP_LEAD_RE.test(n) && !/\b(?:wait|stop)\b/.test(n)) return false;
   // The later of a stop and a go-ahead is what he means.
-  return lastIndex(STOP_WORD_RE, n) >= lastIndex(GO_AHEAD_RE, n);
+  return lastIndex(STOP_WORD_RE, n) >= lastGoAheadIndex(n);
 }
 
 export class Declined extends Error {

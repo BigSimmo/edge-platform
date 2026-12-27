@@ -62,6 +62,8 @@ const grantsOverride = (words, number) => {
     return false;
   }
   if (!PERMISSION_GRANT_RE.test(text)) return false;
+  // Permission to review, test or comment on the PR is a different step from overriding the review gate.
+  if (!/\b(?:merge|override|overriding)\b/i.test(text)) return false;
   // Typed permission can settle a review blocker. It cannot authorise a force-push, an admin merge, or a push to main.
   if (/\bforce[\s._-]?push\b/i.test(text) || /\badmin[\s._-]?merge\b/i.test(text) || (/\bpush\b/i.test(text) && /\bmain\b/i.test(text))) {
     return false;
