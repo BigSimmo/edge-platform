@@ -223,8 +223,9 @@ const isBookTitlePart = (part: string) =>
 const isBookTitle = (name: string) => {
   const full = decoded(name);
   if (isBookTitlePart(full)) return true;
-  const parts = full.split(/[/\\]/);
-  return parts.length > 1 && parts.some((part) => part.trim() !== "" && isBookTitlePart(part));
+  const parts = full.split(/[/\\]/).filter((part) => part.trim() !== "");
+  if (parts.length <= 1) return false;
+  return isBookTitlePart(parts[parts.length - 1]);
 };
 
 function namesHidden(value: string, more?: HiddenDocuments): boolean {

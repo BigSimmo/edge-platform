@@ -76,14 +76,14 @@ const NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
 };
 
 function decodeHtmlEntities(input: string): string {
-  return input.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]+));/gi, (match, dec?: string, hex?: string, named?: string) => {
+  return input.replace(/&(?:#0*([1-9]\d{0,6}|0)|#x0*([1-9a-f][0-9a-f]{0,5}|0)|([a-z]+));/gi, (match, dec?: string, hex?: string, named?: string) => {
     if (dec !== undefined) {
       const code = Number.parseInt(dec, 10);
-      return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
     }
     if (hex !== undefined) {
       const code = Number.parseInt(hex, 16);
-      return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
     }
     if (named !== undefined) {
       return NAMED_HTML_ENTITIES[named.toLowerCase()] ?? match;

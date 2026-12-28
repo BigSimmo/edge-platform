@@ -189,6 +189,33 @@ describe("PR2 clinical safety hides, passages, readings, and RAG fail-closed", (
     assert.equal(isWithheldChart(["medication%20fact%20book.pdf"]), true);
     assert.equal(isWithheldChart(["dir/maudsley.pdf"]), true);
     assert.equal(isWithheldChart(["dir/medication fact book.pdf"]), true);
+    assert.equal(isWithheldChart(["Psychiatry/Psychiatry.pdf"]), true);
+    assert.equal(isWithheldChart(["Psychiatry/maudsley.pdf"]), true);
+    // Parent topic folders like "Psychiatry" or "Medicine" must not hide unrelated documents stored inside them.
+    for (const allowedPath of [
+      "Psychiatry/ordinary_guideline.pdf",
+      "library/Psychiatry/depression_primary_care_guide.md",
+      "Medicine/asthma_protocol.md",
+      "Medicine\\Subfolder\\hypertension_guideline.pdf",
+      "Psychiatry%2Fordinary_guideline.pdf",
+    ]) {
+      assert.equal(isWithheldChart([allowedPath]), false, `Expected allowed path under topic folder: ${allowedPath}`);
+      assert.equal(
+        isWithheldChunk({ item: { key: allowedPath, metadata: { title: "Ordinary Guideline" } } }),
+        false,
+        `Expected allowed chunk under topic folder: ${allowedPath}`,
+      );
+    }
+    // Exact hidden document codes still withhold regardless of path segment.
+    for (const codedPath of [
+      "Psychiatry/4edda54ee5b8/excerpt.md",
+      "Psychiatry/guide_2b95ce70.pdf",
+      "Medicine/a5d290e3cadc/section.md",
+      "Medicine/chunk_814ebb0e.md",
+    ]) {
+      assert.equal(isWithheldChart([codedPath]), true, `Expected withheld hidden-code path: ${codedPath}`);
+      assert.equal(isWithheldChunk({ item: { key: codedPath } }), true, `Expected withheld hidden-code chunk: ${codedPath}`);
+    }
     // Keep stem.startsWith anchored so unrelated docs mentioning a withheld chart are not falsely hidden.
     assert.equal(isWithheldChunk({ item: { key: "audit_of_depression_algorithm.md" } }), false);
     // Malformed percent bytes must not throw or falsely match.

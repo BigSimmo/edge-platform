@@ -301,6 +301,7 @@ describe("PR2 routing, ESTOP, queue DLQ guard, email, watchers, MCP, dashboard, 
     assert.match(extractPlainTextFromRawEmail(rawMime), /A1234567/);
 
     const events: Array<{ reason: string; summary: string }> = [];
+    const queued: unknown[] = [];
     const env = {
       OAUTH_KV: makeKv(),
       AI: {
@@ -312,7 +313,7 @@ describe("PR2 routing, ESTOP, queue DLQ guard, email, watchers, MCP, dashboard, 
         idFromName: () => "p",
         get: () => ({ recordEmailEvent: async (ev: { reason: string; summary: string }) => { events.push(ev); } }),
       },
-      INTAKE_QUEUE: { send: async () => {} },
+      INTAKE_QUEUE: { send: async (msg: unknown) => { queued.push(msg); } },
     } as unknown as Env;
 
     const htmlPhi = await ingestStructuredEmail(env, {
@@ -323,6 +324,33 @@ describe("PR2 routing, ESTOP, queue DLQ guard, email, watchers, MCP, dashboard, 
     });
     assert.equal(htmlPhi.accepted, false);
     assert.equal(htmlPhi.reason, "blocked_clinical_policy");
+
+    for (const [label, html] of [
+      ["leading-zero decimal", "<p>Patient: Jane Smith &#00000085;MRN: &#00000071;1234567 outage</p>"],
+      ["leading-zero hex", "<p>Patient: Jane Smith &#x00000055;MRN: &#x00000047;1234567 outage</p>"],
+      ["long leading-zero decimal", "<p>Patient: Jane Smith &#00000000000085;MRN: &#00000000000071;1234567 outage</p>"],
+    ]) {
+      const res = await ingestStructuredEmail(env, {
+        from: "alerts@example.test",
+        to: "edge@joshsimpson.me",
+        subject: "Server outage",
+        html,
+        dryRun: false,
+      });
+      assert.equal(res.accepted, false, label);
+      assert.equal(res.reason, "blocked_clinical_policy", label);
+    }
+    assert.equal(queued.length, 0);
+
+    // Out-of-range (> 0x10FFFF) and codepoint-0 numeric entities must never throw or emit NUL bytes.
+    const edgeEntities = await ingestStructuredEmail(env, {
+      from: "ops@example.test",
+      subject: "Server timeout alert",
+      html: "<p>Service timed out &#0; &#x0; &#00000000; &#99999999; &#x110000;</p>",
+      dryRun: true,
+    });
+    assert.equal(edgeEntities.accepted, true);
+    assert.ok(!edgeEntities.event.summary.includes("\u0000"));
 
     const aiLeak = await ingestStructuredEmail(env, {
       from: "ops@example.test",
