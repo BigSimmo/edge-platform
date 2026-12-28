@@ -1988,10 +1988,14 @@ function colabNames(line) {
       if (run.length >= 2) {
         const s = run[0][1];
         const e = run.at(-1)[2];
-        const beforeStart = Math.max(0, s - 80);
-        const before = beforeStart > 0 && /\w/.test(line[beforeStart - 1])
-          ? line.slice(beforeStart, s).replace(/^\w+/, '')
-          : line.slice(beforeStart, s);
+        let roleEnd = s;
+        while (roleEnd > 0 && (line[roleEnd - 1] === ' ' || line[roleEnd - 1] === '\t')) roleEnd -= 1;
+        const hadSpace = roleEnd < s;
+        const beforeStart = Math.max(0, roleEnd - 80);
+        let before = beforeStart > 0 && /\w/.test(line[beforeStart - 1])
+          ? line.slice(beforeStart, roleEnd).replace(/^\w+/, '')
+          : line.slice(beforeStart, roleEnd);
+        if (hadSpace) before += ' ';
         if (!(COLAB_STAFF_BEFORE_RE.test(before) && !COLAB_PATIENT_LINE_TEST_RE.test(before.slice(-40)))) found.push([s, e]);
       }
       run = [];
