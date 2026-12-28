@@ -1990,9 +1990,7 @@ function colabNames(line) {
       }
       visited.push(labelEnd);
       let trimmed = labelEnd;
-      while (trimmed > 0 && !/\w/.test(line[trimmed - 1]) && line[trimmed - 1] !== ':' && line[trimmed - 1] !== ',' && line[trimmed - 1] !== '.') {
-        trimmed -= 1;
-      }
+      while (trimmed > 0 && !/\w/.test(line[trimmed - 1])) trimmed -= 1;
       const pStart = Math.max(0, trimmed - 80);
       const rawPrefix = line.slice(pStart, trimmed);
       const prefix = pStart > 0 && /\w/.test(line[pStart - 1]) ? rawPrefix.replace(/^\w+/, '') : rawPrefix;
