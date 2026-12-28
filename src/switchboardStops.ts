@@ -32,6 +32,8 @@ export class SwitchboardStops extends WorkerEntrypoint<Env> {
       if (ids.has("claude")) agents["claude-cli"] = true;
       // Names the hub page and client list also use for these agents (hubPlan.ts, clientPolicy.ts).
       if (ids.has("antigravity-local")) agents.antigravity = true;
+      if (ids.has("claude-local")) agents["claude-cli"] = true;
+      if (ids.has("codex-local")) agents.codex = true;
       // The hub represents a damaged individual record as a stopped placeholder.
       flags.global = state.ok !== true || state.stopped !== false || state.corrupt !== false ||
         list.ok !== true || list.corrupt !== false ||
