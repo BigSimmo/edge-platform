@@ -17,6 +17,7 @@ import type { Env } from "./types";
 import { resolveSecret, redactSecrets, checkStoreSendPatientData } from "./security";
 import { ensureOpsSchema } from "./opsDb";
 import type { CheckinView } from "./hub";
+import { PARKED_AGENTS } from "./hubPlan";
 
 export const RULES_REPO = "BigSimmo/ai-rules";
 export const RULES_BRANCH = "main";
@@ -303,9 +304,22 @@ export interface ReportInputs {
   repairs: Map<string, string>;
 }
 
+export const RULES_UNTRACKED_AGENTS: ReadonlySet<string> = new Set(["joshmail"]);
+
+/** Agents included in rules compliance/drift checks (excludes non-agent check-ins, parked agents, and isolated gateway metadata). */
+export function isRulesTrackedAgent(
+  row: Pick<CheckinView, "agent" | "kind">,
+  parkedAgents: readonly string[] = PARKED_AGENTS,
+): boolean {
+  if (row.kind !== "agent") return false;
+  const id = row.agent.toLowerCase();
+  if (RULES_UNTRACKED_AGENTS.has(id)) return false;
+  return !parkedAgents.some((p) => p.toLowerCase() === id);
+}
+
 /** Pure: builds the report from already-loaded data (unit tested). */
 export function buildRulesReport(input: ReportInputs, nowMs: number): RulesReport {
-  const agents = input.checkins.filter((c) => c.kind !== "source" && c.kind !== "connection" && c.kind !== "service");
+  const agents = input.checkins.filter((c) => isRulesTrackedAgent(c));
   const reported = new Map<string, Record<string, string>>();
   for (const a of agents) {
     const m = parseJson(a.rules_json);
@@ -412,7 +426,7 @@ export async function reconcileRuleDrift(env: Env, checkins: CheckinView[], nowM
   const keep = new Set<string>();
   const stmts: unknown[] = [];
   for (const a of checkins) {
-    if (a.kind === "source" || a.kind === "connection" || a.kind === "service") continue;
+    if (!isRulesTrackedAgent(a)) continue;
     const mine = parseJson(a.rules_json);
     if (!mine) continue;
     for (const e of entries) {
