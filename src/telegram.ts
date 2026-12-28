@@ -12,17 +12,38 @@ export function getApprovalTelegramChatId(env: Env): string {
 }
 
 const DEFAULT_TELEGRAM_TIMEOUT_MS = 10_000;
+const MAX_RETRY_AFTER_SEC = 300;
 
 function sanitizeTelegramError(raw: string, token: string): string {
   const withoutToken = token ? raw.split(token).join("[REDACTED]") : raw;
   return redactSecrets(withoutToken).slice(0, 160);
 }
 
+function clampRetryAfterSec(raw: unknown): number | undefined {
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return undefined;
+  return Math.min(Math.ceil(raw), MAX_RETRY_AFTER_SEC);
+}
+
+function parseRetryAfterSec(resp: Response, errText: string): number | undefined {
+  try {
+    const body = JSON.parse(errText) as { parameters?: { retry_after?: unknown } } | null;
+    const fromBody = clampRetryAfterSec(body?.parameters?.retry_after);
+    if (fromBody !== undefined) return fromBody;
+  } catch {
+    // Non-JSON error body; fall through to Retry-After header.
+  }
+  const header = resp.headers.get("retry-after")?.trim() ?? "";
+  if (/^\d+(?:\.\d+)?$/.test(header)) {
+    return clampRetryAfterSec(Number(header));
+  }
+  return undefined;
+}
+
 export async function sendTelegramMessage(
   env: Env,
   text: string,
   options: { replyMarkup?: Record<string, unknown>; botToken?: string; chatId?: string; timeoutMs?: number } = {},
-): Promise<{ ok: boolean; messageId?: number; error?: string }> {
+): Promise<{ ok: boolean; messageId?: number; error?: string; retryAfterSec?: number }> {
   const token = options.botToken ?? (await resolveSecret(env.TELEGRAM_BOT_TOKEN, env.SS_TELEGRAM_BOT_TOKEN));
   const chatId = (options.chatId ?? env.TELEGRAM_CHAT_ID ?? "").trim();
   if (!token || !chatId) {
@@ -43,7 +64,12 @@ export async function sendTelegramMessage(
     });
     if (!resp.ok) {
       const errText = await resp.text().catch(() => "");
-      return { ok: false, error: `Telegram HTTP ${resp.status}: ${sanitizeTelegramError(errText, token)}` };
+      const retryAfterSec = resp.status === 429 ? parseRetryAfterSec(resp, errText) : undefined;
+      return {
+        ok: false,
+        error: `Telegram HTTP ${resp.status}: ${sanitizeTelegramError(errText, token)}`,
+        ...(retryAfterSec !== undefined ? { retryAfterSec } : {}),
+      };
     }
     const data = (await resp.json().catch(() => null)) as { ok?: boolean; result?: { message_id?: number } } | null;
     return { ok: data?.ok !== false, messageId: data?.result?.message_id };
