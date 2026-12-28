@@ -2047,7 +2047,10 @@ function colabNames(line) {
             let delimSuffix = '';
             if (kwEnd > 0 && (line[kwEnd - 1] === ':' || line[kwEnd - 1] === '=')) {
               const delim = line[kwEnd - 1];
-              while (kwEnd > 0 && (line[kwEnd - 1] === ':' || line[kwEnd - 1] === '=')) {
+              while (
+                kwEnd > 0 &&
+                (line[kwEnd - 1] === ':' || line[kwEnd - 1] === '=' || line[kwEnd - 1] === ' ' || line[kwEnd - 1] === '\t')
+              ) {
                 kwEnd -= 1;
               }
               if (kwEnd > 0 && (line[kwEnd - 1] === '"' || line[kwEnd - 1] === "'")) {
