@@ -140,6 +140,13 @@
       "monitoring": "passive"
     },
     {
+      "id": "summarizer",
+      "name": "summarizer",
+      "place": "PC",
+      "monitoring": "paused",
+      "status": "paused"
+    },
+    {
       "id": "traecode",
       "name": "TraeCode",
       "place": "PC",

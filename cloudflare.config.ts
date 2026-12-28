@@ -84,6 +84,8 @@ export default defineConfig({
       CLINICAL_RAG_TOKEN: bindings.secret(),
       ZOTERO_MCP_TOKEN: bindings.secret(),
       HEALTHCHECKS_HUB_PING_URL: bindings.secret(),
+      NOTION_SEARCH_TOKEN: bindings.secret(),
+      HUB_REGISTRY_CHECKS: bindings.secret(),
       SS_EDGE_HUB_TOKEN: bindings.secretsStoreSecret({
         storeId: "9b61e2a4c79046099a180290bca6dfcb",
         secretName: "EDGE_HUB_TOKEN",
@@ -124,6 +126,9 @@ export default defineConfig({
       MAIL_MCP_URL: bindings.text("https://mail-mcp.joshsimpson.me"),
       CLINICAL_RAG_URL: bindings.text("https://clinical-rag.joshsimpson.me"),
       ZOTERO_MCP_URL: bindings.text("https://zotero-mcp.joshsimpson.me"),
+      MCP_GATEWAY_HEALTH_URL: bindings.text("https://mcp.joshsimpson.me/health"),
+      TELEGRAM_BOTS_HEALTH_URL: bindings.text("https://bots.joshsimpson.me/health"),
+      APPROVAL_NOTARY_HEALTH_URL: bindings.text("https://tg-notary.joshsimpson.me/health"),
       ACCESS_TEAM_DOMAIN: bindings.text("young-star-3948.cloudflareaccess.com"),
       ACCESS_AUD: bindings.text("233da966180a3cab3fd16249cc5e9be9e02a86d842303828979e9def6c9a16e8"),
       HUB_ACCESS_AUD: bindings.text("ff8f5baac20700c8f2821ab0c31322114e9fe400c9a46ad75ff555c3f0862272"),
