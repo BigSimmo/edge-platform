@@ -18,4 +18,4 @@ jobs:
       statuses: write
       issues: write
       pull-requests: write
-    uses: BigSimmo/agent-estate/.github/workflows/pr-gate.yml@review-base
+    uses: BigSimmo/agent-estate/.github/workflows/pr-gate.yml@488731bf583608cadeb193c430f73c398131c8ff # review-base
