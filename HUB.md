@@ -3,12 +3,12 @@
 Agreed by josh on 19 Dec 2026 ("Yes to all recommendations" on the central hub design). Read-only by default, with owner-only controls for ESTOP, alert settings (`/alerts`), and F72 acting buttons (off unless `HUB_ACTIONS_ENABLED=true`).
 
 ## Pages
-- `https://hub.joshsimpson.me/` (and `/hub` on `edge.joshsimpson.me`): the hub page. its own owner-only Cloudflare Access app: with `HUB_ACCESS_AUD` set, only an Access JWT for that app carrying josh's email is accepted (no service tokens, no bearer token on the hub host). Fails closed (401) otherwise. The edge Access app (`ACCESS_AUD`) is separate and unchanged.
+- `https://hub.joshsimpson.me/` (and `/hub` on `edge.joshsimpson.me`): the hub page. With `HUB_ACCESS_AUD` set, `verifyHubAuth` accepts only an Access JWT for that app carrying josh's email (no service tokens, no bearer token on the hub host); when `HUB_ACCESS_AUD` is unset, `src/dashboard.ts:254-256` currently falls back to `verifyDashboardAuth` (Bearer allowed), pending the deferred `B1` fail-closed PR. The edge Access app (`ACCESS_AUD`) is separate and unchanged.
 - `GET /hub-api/summary`: the JSON behind the page (refetched every 60 s). Includes status data and rule fingerprints, with no mail text, patient details or secrets.
 - PWA assets: `/manifest.webmanifest`, `/icon.svg`, `/apple-touch-icon.png`, `/icon-192.png`, `/icon-512.png`, `/icon-maskable-512.png` (public, no data; iOS fetches them without cookies) and `/sw.js` (same auth as `/hub`). Served on both hosts. The page code lives in `src/hubPage.ts`, PWA assets in `src/hubPwa.ts`.
 - Views not wired yet (calendar, mail, Todoist, Drive, Notion, suggested/deferred tasks) show "Not connected yet" with what they will show. `library` shows live monitor/daily-test/read-only state, Agent talk links to `#talk`, and Pending prompts and Tokens and cost per agent read live data when Paperclip/meter sources are configured.
 - `GET /hub-api/agent-talk` serves a read-only sample of Paperclip discussions. It reads up to five comments each from the recent issue list and the current Agent lounge, skips private issues and conversations, screens complete comments before shortening them, and returns at most 20 previews. It requires a dedicated server-side `PAPERCLIP_FEED_READ_KEY` with GET-only issue and comment access and has no fallback to the general Paperclip key. Bind the scoped secret before activating the feed. Responses are never cached.
-- On `hub.joshsimpson.me` nothing else on this Worker is reachable (`GET`/`HEAD`: `/`, `/hub`, hub v2 paths via `isHubV2Path`, `/hub-api/summary`, `/hub-api/v3`, `/hub-api/ledger`, `/alerts`, `/hub-api/alert-settings`, `/hub-api/catalogue`, `/hub-api/agent-talk`, `/hub-api/ask`, `/health`, `/manifest.webmanifest`, `/sw.js`, `/icon.svg`, `/apple-touch-icon.png`, `/icon-192.png`, `/icon-512.png`, `/icon-maskable-512.png`; `POST`: `/hub-api/alert-settings`, `/hub-api/search`, `/hub-api/action`; all other paths 404).
+- On `hub.joshsimpson.me` nothing else on this Worker is reachable (`GET`/`HEAD`: `/`, `/hub`, `/v2`, `/classic` via `isHubV2Path`, `/hub-api/summary`, `/hub-api/v3`, `/hub-api/ledger`, `/alerts`, `/hub-api/alert-settings`, `/hub-api/catalogue`, `/hub-api/agent-talk`, `/hub-api/ask`, `/health`, `/manifest.webmanifest`, `/sw.js`, `/icon.svg`, `/apple-touch-icon.png`, `/icon-192.png`, `/icon-512.png`, `/icon-maskable-512.png`; `GET` only: `/hub-api/admin-audit`, `/hub-api/library-counts`, `/hub-api/my-week`, `/hub-api/todos`, `/hub-api/mail`; `POST`: `/hub-api/alert-settings`, `/hub-api/search`, `/hub-api/action`, `/dashboard-api/estop/stop`; all other paths 404).
 
 ## Estate inventory
 
@@ -16,7 +16,7 @@ Structure shows the generated estate inventory inside the existing authenticated
 Agent records join check-ins by ID; entries without a check-in show that explicitly.
 
 The snapshot in `src/estate-registry.generated.json` was built from agent-estate
-revision `6e8e850f08b356b86346812830c9612701a96842`. To refresh it, use a clean
+revision `488731bf583608cadeb193c430f73c398131c8ff` (26 agents, including paused `summarizer`). To refresh it, use a clean
 checkout of the reviewed registry revision and run:
 
 ```sh
@@ -252,9 +252,11 @@ An unset input leaves the check idle. Expiry reminders use stable 30- and
 stable key per registered identity. Missing expected versions and stale
 check-ins do not generate a drift task.
 
-The Paperclip, public clinical library, Outlook, Zotero (`/health`), Edge Hub (self-check),
+The Paperclip, public clinical library (`clinical-rag`), Outlook, Zotero (`/health`), Edge Hub (self-check),
 `josh-gateway` (`https://mcp.joshsimpson.me/health`), and — when their optional URL or secret is
-bound — `openclaw-cloud`, `hermes-cloud`, `telegram` (`getMe`), and `notion` (`users/me`) probes
+bound — `josh-mcp-broker`, `josh-mcp-comms`, `josh-mcp-control`, `josh-estate-mcp-portal`,
+`page-fetch` (defaulting to `https://psychiatry.tools`), `openclaw-cloud`, `hermes-cloud`, `telegram`
+(`getMe`), and `notion` (`users/me`) probes (15 total)
 make strictly read-only calls with bounded timeouts and `redirect: "manual"`. The Outlook probe
 runs the store-list tool and retains only the probe status. Other connection IDs show as
 unconfigured until they have a supported read-only probe. Task creation requires the dedicated
@@ -320,7 +322,7 @@ Keys live in the Worker secret `HUB_ASK_KEYS`, JSON `{"<agent>":"<lowercase hex 
 
 ## Ledger view (read-only)
 
-`/hub-api/ledger` and the **Ledger** page show `views/ledger.json` from the private `BigSimmo/system-ledger` repo (branch `ledger-data`, or `main` until that branch exists; refreshed daily 07:00 AWST by a PC task): agents, work counts, unregistered names, 40 recent items. Cached about 10 minutes in `OAUTH_KV`. Needs a read-only token with Contents read on system-ledger only: `GITHUB_LEDGER_READ_TOKEN` (Worker secret) or Secrets Store binding `SS_GITHUB_LEDGER_READ_TOKEN`. Without it, or on 404, the page shows a calm "not reachable yet" state.
+`/hub-api/ledger` and the **Ledger** page show `views/ledger.json` from the private `BigSimmo/system-ledger` repo (branch `ledger-data`; refreshed daily 07:00 AWST by a PC task): agents, work counts, unregistered names, 40 recent items. Cached about 10 minutes in `OAUTH_KV`. Needs a read-only token with Contents read on system-ledger only: `GITHUB_LEDGER_READ_TOKEN` (Worker secret) or Secrets Store binding `SS_GITHUB_LEDGER_READ_TOKEN`. Without it, or on 404, the page shows a calm "not reachable yet" state.
 
 ## Alerts and lights (24 Dec 2026)
 
@@ -337,6 +339,6 @@ Keys live in the Worker secret `HUB_ASK_KEYS`, JSON `{"<agent>":"<lowercase hex 
 
 Home serves a private page only when its digest matches the configured pin and the root switch is on. The classic page is separate. Its Refresh buttons read the existing owner-only task, calendar and mail routes on demand. They display Perth read times, partial coverage and unavailable states. Direct app links remain available. iCloud discovery, Hostinger and AgentMail are outside these live totals.
 
-The shared summary defaults to withholding owner titles. Only a human session on the dedicated Hub audience and host can see them. The owner response is not cached. Mail list and search integrations must exclude work accounts and forwarded work messages at source and explicitly attest this with `workMailExcluded: true` on the response. Without verified upstream screening keep these routes unavailable. Never infer provenance from the address or subject alone.
+The shared summary defaults to withholding owner titles. Only a human session on the dedicated Hub audience and host can see them. The owner response is not cached. Personal mail list, summary, and search integrations must exclude work accounts and forwarded work messages at source and explicitly attest this with `workMailExcluded: true` on the response; the separate gated WA Health headings-only section described under Privacy rules above keeps its own source status and timestamp. Without verified upstream screening keep these routes unavailable. Never infer provenance from the address or subject alone.
 
 Before rollout compare every deployed source-map path, the private page digest, service bindings and the active version against the intended release. Verify the pre-release version is available for rollback. Test a signed-in refresh and an unauthenticated refusal on each path. Use synthetic data for failure cases. A release that would change the library or approval baseline needs its separate acceptance checks.
