@@ -2039,22 +2039,20 @@ function colabNames(line) {
           if (cachedPatient !== undefined) {
             patientPrecedes = cachedPatient;
           } else {
-            // Allow horizontal padding before ":" / "=" in patient labels (e.g. "Patient" + 100 spaces + ":").
+            // Allow horizontal padding before ":" / "=" and short non-word delimiters (e.g. "(", "-") after it.
             let kwEnd = labelEnd;
-            let delimSuffix = '';
-            if (kwEnd > 0 && (line[kwEnd - 1] === '"' || line[kwEnd - 1] === "'")) {
-              delimSuffix = line[kwEnd - 1];
+            while (kwEnd > 0 && !/\w/.test(line[kwEnd - 1]) && line[kwEnd - 1] !== ':' && line[kwEnd - 1] !== '=') {
               kwEnd -= 1;
             }
-            while (kwEnd > 0 && (line[kwEnd - 1] === ' ' || line[kwEnd - 1] === '\t')) kwEnd -= 1;
+            let delimSuffix = '';
             if (kwEnd > 0 && (line[kwEnd - 1] === ':' || line[kwEnd - 1] === '=')) {
               const delim = line[kwEnd - 1];
               kwEnd -= 1;
               if (kwEnd > 0 && (line[kwEnd - 1] === '"' || line[kwEnd - 1] === "'")) {
-                delimSuffix = line[kwEnd - 1] + delim + delimSuffix;
+                delimSuffix = line[kwEnd - 1] + delim;
                 kwEnd -= 1;
               } else {
-                delimSuffix = delim + delimSuffix;
+                delimSuffix = delim;
               }
               while (kwEnd > 0 && (line[kwEnd - 1] === ' ' || line[kwEnd - 1] === '\t')) kwEnd -= 1;
               const kwStart = Math.max(0, kwEnd - 40);
