@@ -33,7 +33,8 @@ export function parseCheckinKeys(raw: string | undefined): Map<string, string> |
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
   const out = new Map<string, string>();
   for (const [agent, hash] of Object.entries(parsed as Record<string, unknown>)) {
-    if (agent && typeof hash === "string" && HEX64.test(hash.trim().toLowerCase())) out.set(agent, hash.trim().toLowerCase());
+    const key = agent.trim().toLowerCase();
+    if (key && typeof hash === "string" && HEX64.test(hash.trim().toLowerCase())) out.set(key, hash.trim().toLowerCase());
   }
   return out.size ? out : null;
 }
@@ -61,7 +62,7 @@ export async function authorizeCheckinKey(request: Request, env: Env, path: stri
   } catch {
     return null;
   }
-  const agent = typeof body.agent === "string" ? body.agent : "";
+  const agent = typeof body.agent === "string" ? body.agent.trim().toLowerCase() : "";
   // Live reports have their own key list, so a heartbeat key gains nothing and a receipt key can't send heartbeats.
   const keys = parseCheckinKeys(isLiveReport(body) ? env.HUB_RECEIPT_KEYS : env.HUB_CHECKIN_KEYS);
   if (!keys) return null;
@@ -91,7 +92,7 @@ export async function authorizeAskKey(request: Request, env: Env, path: string):
   const match = /^Bearer\s+(.+)$/i.exec((request.headers.get("authorization") || "").trim());
   const supplied = match ? match[1].trim() : "";
   if (!supplied) return null;
-  const agent = (request.headers.get("x-hub-agent") || "").trim().slice(0, 64);
+  const agent = (request.headers.get("x-hub-agent") || "").trim().toLowerCase().slice(0, 64);
   const expected = agent ? keys.get(agent) : undefined;
   const suppliedHash = await sha256Hex(supplied);
   const ok = timingSafeEqualStr(suppliedHash, expected ?? "0".repeat(64)) && expected !== undefined;

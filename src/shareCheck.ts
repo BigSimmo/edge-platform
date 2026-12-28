@@ -6,10 +6,12 @@
  * tiny pictures drawn inside a PDF page's own code, and comments added to a PDF.
  */
 import type { Env } from "./types";
-import { matchesClinicalPolicy } from "./security";
+import { checkCorePatientData, matchesClinicalPolicy } from "./security";
 
 export const SHARE_WARNING_FOUND =
   "This file may contain patient details, so no link was made. Check the file, take them out, then share it again.";
+export const SHARE_WARNING_SECRET =
+  "Blocked: this file looks like it holds a password, key or token";
 export const SHARE_WARNING_UNREAD =
   "Some or all of this file couldn't be read, so it wasn't fully checked for patient details. No link was made.";
 export const SHARE_WARNING_PICTURES =
@@ -21,7 +23,7 @@ const MAX_TEXT = 400_000;
 const MAX_XML_BYTES = 4 * 1024 * 1024;
 const MAX_PARTS = 200;
 const MAX_ZIP_ENTRIES = 2000;
-const WORD_PART = /^(word\/(glossary\/)?(document|header|footer|footnotes|endnotes|comments)\d*|docProps\/(core|app|custom)|customXml\/item\d+)\.xml$/i;
+const WORD_PART = /^(word\/(glossary\/)?(document|header|footer|footnotes|endnotes|comments|commentsIds|commentsExtended|people|numbering)\d*|docProps\/(core|app|custom)|customXml\/item\d+)\.xml$/i;
 /** Everything else in a Word file that can hold content but isn't read. */
 const WORD_UNREAD = /^(word\/)?(glossary\/)?(media|embeddings|charts|diagrams|graphics|activeX)\/.|afchunk/i;
 
@@ -108,11 +110,17 @@ async function inflate(data: Uint8Array, limit: number): Promise<Uint8Array> {
 
 /** Word splits one word across several tags, so tags vanish and only real breaks become spaces. */
 function wordXmlToText(xml: string): string {
-  return xml
+  const attrs: string[] = [];
+  for (const m of xml.matchAll(/\b(?:w15:author|w:author|w:initials)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) {
+    const val = (m[1] ?? m[2] ?? "").trim();
+    if (val) attrs.push(val);
+  }
+  const body = xml
     .replace(/<\/w:p>|<w:(?:br|cr)\b[^<>]*>/g, "\n")
     .replace(/<\/(?!w:)[^<>]*>/g, " ") // document properties: one per tag
     .replace(/<\/w:tc>|<w:p?tab\b[^<>]*>/g, " ")
-    .replace(/<[^<>]*>/g, "")
+    .replace(/<[^<>]*>/g, "");
+  return (attrs.length ? `${body}\n${attrs.join("\n")}` : body)
     .replace(/&#(x[0-9a-f]+|\d+);/gi, (_, n: string) => {
       const code = /^x/i.test(n) ? parseInt(n.slice(1), 16) : Number(n);
       return code <= 0x10ffff ? String.fromCodePoint(code) : " ";
@@ -152,6 +160,19 @@ async function readWord(bytes: Uint8Array): Promise<ReadText> {
   };
 }
 
+function decodePdfHexNames(raw: string): string {
+  return raw.replace(/\/[^\s/<>\[\]()%]+/g, (tok) =>
+    tok.includes("#")
+      ? tok.replace(/#([0-9a-f]{2})/gi, (_m, hex: string) => {
+          const code = Number.parseInt(hex, 16);
+          return code >= 0x20 && code <= 0x7e ? String.fromCharCode(code) : _m;
+        })
+      : tok,
+  );
+}
+
+const PDF_PICTURES_RE = /\/Subtype\s*\/Image\b|\/ImageMask\s+true\b|\/EmbeddedFiles?\b|\/EF(?:\s*<<|\s+\d+\s+\d+\s+R\b)/;
+
 async function readPdf(env: Env, bytes: Uint8Array): Promise<ReadText> {
   if (!env.AI) throw new Error("no_reader");
   // A fixed name: the converter repeats it in its output, and the real one is checked separately.
@@ -161,18 +182,30 @@ async function readPdf(env: Env, bytes: Uint8Array): Promise<ReadText> {
   );
   if (!result || result.format !== "markdown" || typeof result.data !== "string") throw new Error("unreadable");
   const [front, ...pages] = result.data.split(/^### Page \d+[ \t]*$/m); // front: title, author and so on
+  const rawLatin1 = new TextDecoder("latin1").decode(bytes);
   return {
     text: [front, ...pages].join("\n"),
     // Typed-in form answers and portfolio files aren't in the converted text.
     complete: !/^- Is(?:AcroForm|XFA|Collection)Present=true/m.test(front) && pages.length > 0 && pages.every((page) => /[\p{L}\p{N}]/u.test(page)),
-    // The labels of pictures and attached files are never compressed, so they can be found in the raw file.
-    pictures: /\/Subtype\s*\/Image\b|\/ImageMask\s+true\b|\/EmbeddedFiles?\b|\/EF(?:\s*<<|\s+\d+\s+\d+\s+R\b)/.test(new TextDecoder("latin1").decode(bytes)),
+    // The labels of pictures and attached files are never compressed, so they can be found in the raw file (including #XX hex-escaped PDF names).
+    pictures: PDF_PICTURES_RE.test(rawLatin1) || PDF_PICTURES_RE.test(decodePdfHexNames(rawLatin1)),
   };
 }
 
 /** Markdown marks ("**UMRN** | A1") can hide a match, so the text is checked with and without them. */
 const mayHoldPatientDetails = (text: string) =>
   matchesClinicalPolicy(text) || matchesClinicalPolicy(text.replace(/[*_#|`\\>]+/g, " ").replace(/[ \t]+/g, " "));
+
+export const textHoldsSecret = (text: string): boolean => {
+  try {
+    return checkCorePatientData(text).reasons.includes("secret");
+  } catch {
+    return true;
+  }
+};
+
+const mayHoldSecret = (text: string) =>
+  textHoldsSecret(text) || textHoldsSecret(text.replace(/[*_#|`\\>]+/g, " ").replace(/[ \t]+/g, " "));
 
 /** The reason to refuse a share link, or null. Never throws. */
 export async function sharedDocumentWarning(
@@ -187,7 +220,9 @@ export async function sharedDocumentWarning(
       kind === "pdf" ? readPdf(env, bytes) : readWord(bytes),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), timeoutMs) as unknown as number; }),
     ]);
-    if (mayHoldPatientDetails(text.slice(0, MAX_TEXT))) return SHARE_WARNING_FOUND;
+    const checked = text.slice(0, MAX_TEXT);
+    if (mayHoldPatientDetails(checked)) return SHARE_WARNING_FOUND;
+    if (mayHoldSecret(checked)) return SHARE_WARNING_SECRET;
     if (!complete || text.length > MAX_TEXT || !text.trim()) return SHARE_WARNING_UNREAD;
     return pictures ? SHARE_WARNING_PICTURES : null;
   } catch {

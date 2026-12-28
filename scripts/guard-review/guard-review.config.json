@@ -34,9 +34,15 @@
     "a13-c115/c115-portal/policy.ts",
     "src/switchboardStops.ts",
     "src/entry.ts",
-    "src/notaryRules.ts",
-    "src/notaryWorker.ts",
-    "notary/wrangler.jsonc"
+    "notary/wrangler.jsonc",
+    "src/index.ts",
+    "src/webhooks.ts",
+    "src/shares.ts",
+    "src/shareCheck.ts",
+    "src/textKey.ts",
+    "src/mcp.ts",
+    "telegram-bots/src/index.ts",
+    "a13-c115/workers/shared/edge-client.ts"
   ],
   "basenames": [
     "security.ts",

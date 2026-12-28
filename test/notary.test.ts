@@ -3,8 +3,8 @@ import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
 import { verify } from "../src/approvals.ts";
-import { affirmative, norm, ownerOnly, parseAsk } from "../src/notaryRules.ts";
-import worker, { type NotaryEnv } from "../src/notaryWorker.ts";
+import { affirmative, explicitTargetConflict, isPlainApproval, norm, ownerOnly, parseAsk, withoutCourtesy } from "../src/notaryRules.ts";
+import worker, { notarise, type NotaryEnv } from "../src/notaryWorker.ts";
 
 // Synthetic ids and keys only.
 const OWNER = 5550001;
@@ -822,4 +822,60 @@ it("blocks path parsing bypasses, malformed framing headers, method/case cap eva
       assert.equal(n.calls.length, 0);
     } finally { n.restore(); }
   }
+});
+
+it("handles oversized and adversarial notaryRules inputs linearly without throwing (H10)", () => {
+  const prAsk = { target: "owner/repo#12", step: "merge" };
+  let t0 = performance.now();
+  assert.equal(explicitTargetConflict("a-b-c-".repeat(25_000), prAsk), true);
+  assert.ok(performance.now() - t0 < 50);
+
+  t0 = performance.now();
+  assert.equal(explicitTargetConflict("a-b-c-".repeat(2_500), prAsk), false);
+  assert.ok(performance.now() - t0 < 50);
+
+  const many12s150k = "12 ".repeat(50_000);
+  t0 = performance.now();
+  assert.equal(withoutCourtesy(many12s150k, prAsk, false), many12s150k);
+  assert.ok(performance.now() - t0 < 50);
+
+  assert.equal(withoutCourtesy("yes, merge pr 12 and 12", prAsk, false), "yes, merge pr 12 and PR 12");
+  assert.equal(withoutCourtesy("yes, merge pull request #12 and 12", prAsk, false), "yes, merge pull request #12 and PR 12");
+  assert.equal(withoutCourtesy("yes, merge 012", prAsk, false), "yes, merge 012");
+  t0 = performance.now();
+  const norm15k = withoutCourtesy("12 ".repeat(5_000), prAsk, false);
+  assert.ok(performance.now() - t0 < 50);
+  assert.ok(norm15k.startsWith("PR 12 PR 12"));
+
+  t0 = performance.now();
+  assert.equal(isPlainApproval("yes", { target: "svc", step: "restart", question: "q ".repeat(75_000) }), false);
+  assert.ok(performance.now() - t0 < 50);
+
+  // Equivalence checks for non-regex token-sequence removal.
+  assert.equal(isPlainApproval("yes, deploy the new worker. svc restart", { target: "svc", step: "restart", question: "deploy the new worker" }), true);
+  assert.equal(isPlainApproval("yes a-deploy the new worker svc restart", { target: "svc", step: "restart", question: "deploy the new worker" }), false);
+  assert.equal(isPlainApproval("yes deploy the new worker-extra svc restart", { target: "svc", step: "restart", question: "deploy the new worker" }), false);
+  assert.equal(isPlainApproval("yes foo bar,foo bar restart", { target: "svc", step: "restart", question: "foo bar" }), true);
+  assert.equal(isPlainApproval("yes foo bar-baz restart", { target: "svc", step: "restart", question: "foo bar" }), false);
+  assert.equal(isPlainApproval("yes " + "a ".repeat(1_000) + "restart", { target: "svc", step: "restart", question: "a ".repeat(1_000) }), true);
+});
+
+it("measures MAX_PARSE_BYTES in UTF-8 bytes rather than UTF-16 code units", async () => {
+  const n = setup();
+  try {
+    const body = JSON.stringify({
+      ok: true,
+      result: {
+        message_id: 900,
+        date: Math.floor(T0 / 1000),
+        chat: { id: OWNER, type: "private" },
+        from: { id: Number(BOT), is_bot: true },
+        text: "€".repeat(1_500_000) + "\nApproval ref: target=docling-worker step=restart",
+      },
+    });
+    assert.ok(body.length < 4 * 1024 * 1024);
+    assert.ok(Buffer.byteLength(body, "utf8") > 4 * 1024 * 1024);
+    await notarise(n.env, BOT, "sendMessage", body, T0);
+    assert.deepEqual(n.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all(), []);
+  } finally { n.restore(); }
 });

@@ -288,3 +288,84 @@ it("still returns 403 approval_refused when the forgery alert cannot be recorded
   assert.equal(res.status, 403);
   assert.deepEqual(await res.json(), { error: "approval_refused" });
 });
+
+it("persists one durable DO alert across 50 concurrent identical refusals", async ({ mock }) => {
+  const { db, request, state } = setup(mock);
+  const report = { agent: "codex", reason: "guard-refused" };
+  assert.equal((await request(route, fixture)).status, 201);
+
+  const realRecord = state.recordAlertEvent.bind(state);
+  state.recordAlertEvent = (async (...args: Parameters<typeof realRecord>) => {
+    await new Promise((r) => setTimeout(r, 5));
+    return realRecord(...args);
+  }) as typeof state.recordAlertEvent;
+
+  // Duplicate RPCs are allowed under write-first ordering; the DO UNIQUE event_id + INSERT OR IGNORE guarantees one row.
+  const replies = await Promise.all(Array.from({ length: 50 }, () => request(refusalRoute, report)));
+  assert.equal(replies.filter((r) => r.status === 200).length, 50);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM alert_events").get()?.n, 1);
+  assert.equal(db.prepare("SELECT alerted FROM approval_refusals WHERE approval_id = ? AND agent = ?").get(fixture.id, report.agent)?.alerted, 1);
+});
+
+it("recovers cleanly to one durable alert after pre-insert DO failure, ambiguous DO commit, or failed D1 ack", async ({ mock }) => {
+  const report = { agent: "codex", reason: "guard-refused" };
+  const alerted = (db: ReturnType<typeof setup>["db"]) =>
+    db.prepare("SELECT alerted FROM approval_refusals WHERE approval_id = ? AND agent = ?").get(fixture.id, report.agent)?.alerted;
+  const alertCount = (db: ReturnType<typeof setup>["db"]) =>
+    db.prepare("SELECT count(*) AS n FROM alert_events").get()?.n;
+
+  // (b) Pre-insert DO failure followed by retry records the 1 durable event.
+  {
+    const { db, request, state } = setup(mock);
+    assert.equal((await request(route, fixture)).status, 201);
+    const realRecord = state.recordAlertEvent.bind(state);
+    state.recordAlertEvent = (async () => { throw new Error("pre-insert outage"); }) as typeof state.recordAlertEvent;
+    assert.equal((await request(refusalRoute, report)).status, 503);
+    assert.equal(alerted(db), 0);
+    assert.equal(alertCount(db), 0);
+    state.recordAlertEvent = realRecord;
+    assert.equal((await request(refusalRoute, report)).status, 200);
+    assert.equal(alerted(db), 1);
+    assert.equal(alertCount(db), 1);
+  }
+
+  // (c) Ambiguous DO commit (event persisted, RPC throws) followed by retry converges to 1 durable event.
+  {
+    const { db, request, state } = setup(mock);
+    assert.equal((await request(route, fixture)).status, 201);
+    const realRecord = state.recordAlertEvent.bind(state);
+    state.recordAlertEvent = (async (...args: Parameters<typeof realRecord>) => {
+      await realRecord(...args);
+      throw new Error("ambiguous rpc timeout");
+    }) as typeof state.recordAlertEvent;
+    assert.equal((await request(refusalRoute, report)).status, 503);
+    assert.equal(alerted(db), 0);
+    assert.equal(alertCount(db), 1);
+    state.recordAlertEvent = realRecord;
+    assert.equal((await request(refusalRoute, report)).status, 200);
+    assert.equal(alerted(db), 1);
+    assert.equal(alertCount(db), 1);
+  }
+
+  // (d) Failed D1 ack after DO commit followed by retry converges to 1 durable event without silent loss.
+  {
+    const { db, env, request } = setup(mock);
+    assert.equal((await request(route, fixture)).status, 201);
+    const realPrepare = env.OPS_DB!.prepare.bind(env.OPS_DB);
+    let failAckOnce = true;
+    env.OPS_DB!.prepare = ((sql: string) => {
+      if (failAckOnce && /UPDATE approval_refusals SET alerted = 1/.test(sql)) {
+        failAckOnce = false;
+        const failed = { async run() { throw new Error("d1 ack failed"); }, async first() { throw new Error("d1 ack failed"); }, async all() { throw new Error("d1 ack failed"); } };
+        return { ...failed, bind: () => failed };
+      }
+      return realPrepare(sql);
+    }) as typeof env.OPS_DB.prepare;
+    assert.equal((await request(refusalRoute, report)).status, 503);
+    assert.equal(alerted(db), 0);
+    assert.equal(alertCount(db), 1);
+    assert.equal((await request(refusalRoute, report)).status, 200);
+    assert.equal(alerted(db), 1);
+    assert.equal(alertCount(db), 1);
+  }
+});

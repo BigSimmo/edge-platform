@@ -16,7 +16,7 @@
 import type { Env } from "./types";
 import { isAllowedPublicRagChunk, readLibraryHides, searchLibrary } from "./libraryHides";
 import { checkStoreSendPatientData, matchesClinicalPolicy, redactSecrets as redactGatewaySecrets, resolveSecret } from "./security";
-import { readEstopState } from "./estop";
+import { readStopGate } from "./estop";
 import { fetchTarget, resolveAccessAndBridgeAuth } from "./monitor";
 import { PAPERCLIP_CACHE_MAX_AGE_MS, readPaperclipIssueCache, searchCachedIssues } from "./paperclipIssueCache";
 import {
@@ -293,7 +293,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 async function isGatewayEstopOn(env: Env): Promise<boolean> {
-  const estop = await readEstopState(env);
+  const estop = await readStopGate(env);
   return Boolean(estop.stopped || estop.corrupt);
 }
 

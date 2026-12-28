@@ -373,4 +373,36 @@ describe("F131 Stop everything button", () => {
     assert.match(page, /Stop this agent/);
     assert.doesNotMatch(page, /estop\/(go|release)/);
   });
+
+  it("normalizes agent IDs to trimmed lowercase across stop, check, and resume (C2)", async () => {
+    const e = mkEnv();
+    const stopped = await stopAgent(e, { agent: "  Hermes-Cloud  ", reason: "synthetic case test", setBy: "test" });
+    assert.equal(stopped.ok && stopped.agent, "hermes-cloud");
+    assert.equal(stopped.ok && stopped.changed, true);
+    assert.equal(await isAgentStopped(e, "hermes-cloud"), true);
+    assert.equal(await isAgentStopped(e, "Hermes-Cloud"), true);
+    assert.equal(await isAgentStopped(e, "  HERMES-CLOUD "), true);
+    assert.ok(await e.OAUTH_KV!.get(AGENT_STOP_KEY_PREFIX + "hermes-cloud"));
+    assert.equal(await e.OAUTH_KV!.get(AGENT_STOP_KEY_PREFIX + "Hermes-Cloud"), null);
+
+    const dup = await stopAgent(e, { agent: "HERMES-CLOUD", setBy: "test" });
+    assert.equal(dup.ok && dup.changed, false);
+
+    const resumed = await resumeAgent(e, { agent: "Hermes-Cloud", resumedBy: "test" });
+    assert.equal(resumed.ok && resumed.changed, true);
+    assert.equal(await isAgentStopped(e, "hermes-cloud"), false);
+    assert.equal(await isAgentStopped(e, "Hermes-Cloud"), false);
+
+    // Pre-existing mixed-case legacy entry is still honoured and cleared by lowercase resume.
+    const legacyAgents = [{ agent: "Old-Agent", reason: "legacy", set_by: "test", created_at: "2026-01-01T00:00:00.000Z" }];
+    const value = sha(JSON.stringify([1, legacyAgents.map((a) => [a.agent, a.reason, a.set_by, a.created_at])]));
+    await e.OAUTH_KV!.put(AGENT_STOPS_KV_KEY, JSON.stringify({ schema_version: 1, agents: legacyAgents, integrity: { alg: "sha256", value } }));
+    assert.equal(await isAgentStopped(e, "old-agent"), true);
+    assert.equal(await isAgentStopped(e, "Old-Agent"), true);
+    assert.equal((await stopAgent(e, { agent: "old-agent", setBy: "test" })).ok, true);
+    assert.equal(await e.OAUTH_KV!.get(AGENT_STOP_KEY_PREFIX + "old-agent"), null);
+    const cleared = await resumeAgent(e, { agent: "old-agent", resumedBy: "test" });
+    assert.equal(cleared.ok && cleared.changed, true);
+    assert.equal(await isAgentStopped(e, "Old-Agent"), false);
+  });
 });

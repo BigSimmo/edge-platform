@@ -140,9 +140,11 @@ const CLIENT_ALIASES: Record<string, ClientProfileId> = {
   "cloud-hermes": "hermes-cloud",
   openclaw: "openclaw",
   "openclaw-cloud": "openclaw",
+  "openclaw-local": "openclaw",
   grok: "grok",
   "grok-cli": "grok",
   "grok-bot": "grok",
+  grokbot: "grok",
   "hermes-cloud-search": "hermes-cloud-search",
   "openclaw-search": "openclaw-search",
   "dot-search": "dot-search",
@@ -150,8 +152,11 @@ const CLIENT_ALIASES: Record<string, ClientProfileId> = {
   "pc-operator": "pc-operator",
   "hermes-local": "hermes-local",
   "antigravity-local": "antigravity-local",
+  antigravity: "antigravity-local",
   "claude-local": "claude-local",
+  "claude-cli": "claude-local",
   "codex-local": "codex-local",
+  codex: "codex-local",
 };
 
 /** Profiles a per-agent search bearer (EDGE_CLIENT_TOKENS) may hold. Nothing else can be keyed this way. */

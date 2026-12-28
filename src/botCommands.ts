@@ -400,7 +400,8 @@ async function handleRagCommand(env: Env, question: string): Promise<{ blocked?:
     const hides = await readLibraryHides(env);
     const places = 5;
     const retrieval = { max_num_results: places, return_on_failure: false };
-    const answersOff = (env.RAG_WRITTEN_ANSWERS ?? "").trim().toLowerCase() === "off";
+    const answersOn = (env.RAG_WRITTEN_ANSWERS ?? "").trim().toLowerCase() === "on";
+    const answersOff = !answersOn;
     const passagesOnly = async (): Promise<Record<string, unknown>> => ({
       chunks: await searchLibrary(hides, places, (max_num_results) =>
         env.PUBLIC_RAG_SEARCH!.search({ query: trimmed, ai_search_options: { retrieval: { ...retrieval, max_num_results } } })),
@@ -414,15 +415,17 @@ async function handleRagCommand(env: Env, question: string): Promise<{ blocked?:
     // An answer written with a hidden document in view may repeat its wrong steps or doses. One with no sources, or a source
     // with no name, can't be checked for that. In all these cases only the passages from named sources are shown.
     // The same goes for one written with a wrong passage in view.
-    const shown = showLibraryChunks(hides, res.chunks);
-    if (!shown.complete || shown.chunks.length === 0) res = shown.hidden > 0 ? await passagesOnly() : { chunks: shown.chunks };
-    const choices = Array.isArray(res.choices) ? res.choices : [];
-    const chunks = Array.isArray(res.chunks) ? res.chunks : [];
-    const hasAnswer =
-      Boolean(typeof res.response === "string" && res.response.trim()) ||
-      Boolean(typeof (choices[0] as { message?: { content?: unknown } } | undefined)?.message?.content === "string");
-    if (!hasAnswer && chunks.length === 0) {
-      res = await passagesOnly();
+    if (!answersOff) {
+      const shown = showLibraryChunks(hides, res.chunks);
+      if (!shown.complete || shown.chunks.length === 0) res = shown.hidden > 0 ? await passagesOnly() : { chunks: shown.chunks };
+      const choices = Array.isArray(res.choices) ? res.choices : [];
+      const chunks = Array.isArray(res.chunks) ? res.chunks : [];
+      const hasAnswer =
+        Boolean(typeof res.response === "string" && res.response.trim()) ||
+        Boolean(typeof (choices[0] as { message?: { content?: unknown } } | undefined)?.message?.content === "string");
+      if (!hasAnswer && chunks.length === 0) {
+        res = await passagesOnly();
+      }
     }
     const formatted = answersOff
       ? `Written answers are off. These are passages only: check the patient group and the dose in the original.\n\n${formatRagAnswer(res)}`
@@ -451,6 +454,10 @@ async function handleVoiceMessage(
   mediaObj: Record<string, unknown>,
   fromId: string,
 ): Promise<Response> {
+  if (await heldByStop(env)) {
+    await sendApprovalTelegramMessage(env, HELD_BY_STOP);
+    return jsonResponse({ ok: true, handled: "voice_held" });
+  }
   const fileId = asString(mediaObj.file_id);
   const rawSize = typeof mediaObj.file_size === "number" ? mediaObj.file_size : 0;
   if (!fileId) {
@@ -909,6 +916,10 @@ export async function handleBotCallbackQuery(env: Env, cq: Record<string, unknow
   if (voiceMatch) {
     const verb = voiceMatch[1];
     const draftId = voiceMatch[2];
+    if ((verb === "paperclip" || verb === "inbox") && (await heldByStop(env))) {
+      const { callbackAnswered, messageEdited } = await finishCallback("Emergency stop is on", HELD_BY_STOP);
+      return jsonResponse({ ok: true, action: "voice_held", draftId, callbackAnswered, messageEdited });
+    }
     const kvKey = `tg_voice_draft:${draftId}`;
     const draftKv = env.OAUTH_KV ?? env.BACKUPS_KV;
     const rawDraft = draftKv ? await draftKv.get(kvKey) : null;

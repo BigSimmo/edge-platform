@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import {
   CLIENT_TOOL_ALLOWLISTS,
   isToolAllowedForClient,
+  resolveClientProfile,
 } from "../src/clientPolicy.ts";
 import { handleMcp } from "../src/mcp.ts";
 import type { ClientProfileId, Env } from "../src/types.ts";
@@ -215,5 +216,81 @@ describe("edge_checkin client allowlist", () => {
     assert.equal(dupList.status, 401);
     const dupCall = await callMcp(dupEnv, DUP_CHECKIN_BEARER, "hermes-cloud", "tools/call", args);
     assert.equal(dupCall.status, 401);
+  });
+
+  it("accepts canonical registry agent aliases on /mcp edge_checkin and preserves profile tool bounds", async () => {
+    const cases: Array<{
+      alias: string;
+      expectedProfile: ClientProfileId;
+      token: string;
+      localToolsAllowed: boolean;
+    }> = [
+      { alias: "codex", expectedProfile: "codex-local", token: "a".repeat(36), localToolsAllowed: true },
+      { alias: "claude-cli", expectedProfile: "claude-local", token: "b".repeat(36), localToolsAllowed: true },
+      { alias: "antigravity", expectedProfile: "antigravity-local", token: "e".repeat(36), localToolsAllowed: true },
+      { alias: "grokbot", expectedProfile: "grok", token: "f".repeat(36), localToolsAllowed: false },
+      { alias: "openclaw-local", expectedProfile: "openclaw", token: "g".repeat(36), localToolsAllowed: false },
+    ];
+
+    const baseEnv = createCheckinEnv();
+    const env = {
+      ...baseEnv,
+      HUB_CHECKIN_KEYS: JSON.stringify(
+        Object.fromEntries(cases.map((c) => [c.alias, sha256(c.token)])),
+      ),
+    } as unknown as Env;
+
+    for (const c of cases) {
+      const req = new Request("https://edge.example.test/mcp", {
+        headers: { "x-edge-client-id": `  ${c.alias.toUpperCase()}  ` },
+      });
+      const resolved = resolveClientProfile(req);
+      assert.equal(resolved, c.expectedProfile, `${c.alias} should resolve to ${c.expectedProfile}`);
+      assert.equal(isToolAllowedForClient(resolved, "edge_checkin"), true, c.alias);
+      assert.equal(isToolAllowedForClient(resolved, "edge_pc_cmd_enqueue"), c.localToolsAllowed, c.alias);
+      assert.equal(isToolAllowedForClient(resolved, "patient_lookup"), c.localToolsAllowed, c.alias);
+
+      // Per-agent HUB_CHECKIN_KEYS bearer sees only edge_checkin and records its exact canonical agent id.
+      const list = await callMcp(env, c.token, "dot", "tools/list");
+      assert.equal(list.status, 200, c.alias);
+      assert.deepEqual(list.json.result?.tools?.map((t) => t.name), ["edge_checkin"], c.alias);
+
+      const okCall = await callMcp(env, c.token, undefined, "tools/call", {
+        name: "edge_checkin",
+        arguments: { agent: c.alias, status: "ok", interval_min: 15 },
+      });
+      assert.equal(okCall.status, 200, c.alias);
+      assert.equal(okCall.json.error, undefined, c.alias);
+      assert.notEqual(okCall.json.result?.isError, true, c.alias);
+      const parsed = JSON.parse(okCall.json.result!.content![0].text) as { ok: boolean; agent: string };
+      assert.equal(parsed.ok, true, c.alias);
+      assert.equal(parsed.agent, c.alias, c.alias);
+
+      // Mismatched agent id and non-heartbeat tools remain denied.
+      const mismatch = await callMcp(env, c.token, c.alias, "tools/call", {
+        name: "edge_checkin",
+        arguments: { agent: "hermes-cloud", status: "ok", interval_min: 15 },
+      });
+      assert.equal(mismatch.json.error?.code, -32003, c.alias);
+      assert.match(mismatch.json.error?.message ?? "", /checkin_agent_mismatch/, c.alias);
+
+      const otherTool = await callMcp(env, c.token, c.alias, "tools/call", {
+        name: "edge_status",
+        arguments: {},
+      });
+      assert.equal(otherTool.json.error?.code, -32003, c.alias);
+      assert.match(otherTool.json.error?.message ?? "", /client_tool_denied/, c.alias);
+    }
+
+    // Shared hub token with openclaw-local or grokbot header still never gains local-only tools.
+    for (const cloudAlias of ["openclaw-local", "grokbot"]) {
+      const list = await callMcp(env, "test-hub-token", cloudAlias, "tools/list");
+      const names = new Set(list.json.result?.tools?.map((t) => t.name) ?? []);
+      assert.equal(names.has("edge_pc_cmd_enqueue"), false, cloudAlias);
+      assert.equal(names.has("patient_lookup"), false, cloudAlias);
+      assert.equal(names.has("search_everywhere"), true, cloudAlias);
+      assert.equal(names.has("mail_outlook_search"), true, cloudAlias);
+      assert.equal(names.has("edge_checkin"), false, cloudAlias);
+    }
   });
 });

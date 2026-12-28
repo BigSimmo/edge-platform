@@ -63,9 +63,10 @@ const CONDITIONAL_RE = /\b(if|once|when|unless|assuming|provided|pending|after|u
 const QUESTION_LEAD_RE = /^(?:should|shall|could|would|can|may|is|are|do|does|did|will|what|which|when|where|why|how)\b/;
 const QUOTE_RE = /^\s*(?:>|"|\u201c|'|\u2018)|\b(?:josh|he|she|they|owner|agent|user)\s+(?:said|wrote|replied|approved|quoted)\b|"[^"]{2,}"|\u201c[^\u201d]{2,}\u201d/iu;
 const PR_NUM_RE = /\bpr[\s#-]*(\d+)\b/giu;
+export const MAX_RULE_TEXT_LEN = 16 * 1024;
 // Fail-closed PR reference parsing (mirrors ai-rules channel_approval.py): anything PR-, repo- or link-shaped
 // is either parsed exactly and compared with ask.target, or marks the reply ambiguous (refused).
-const LINK_RE = /(?:[a-z][a-z0-9+.-]*:\/\/|www\.|(?<![\w.-])[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\/)[^\s<>()\[\]{}"'`|,]*/giu;
+const LINK_RE = /(?:(?<![\w+.-])[a-z][a-z0-9+.-]*:\/\/|(?<![\w.])www\.|(?<![\w.-])[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\/)[^\s<>()\[\]{}"'`|,]*/giu;
 const PR_URL_FULL_RE = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/(?:pull|issues)\/(\d+)(?:[/?#][A-Za-z0-9._/?#=&+-]*)?$/iu;
 const REPO_PR_RE = /(?<![A-Za-z0-9._/#-])(?:([A-Za-z0-9._-]+)\/)?([A-Za-z0-9._-]+)#(\d+)(?![A-Za-z0-9_])/giu;
 const PR_WORD = "(?:prs?|pull[\\s-]*requests?|pulls?|issues?)";
@@ -243,6 +244,13 @@ function prRefs(text: string): { refs: PrRef[]; rest: string; ambiguous: boolean
 }
 
 export function explicitTargetConflict(text: string, ask: Pick<Ask, "target" | "step">): boolean {
+  if (
+    String(text ?? "").length > MAX_RULE_TEXT_LEN
+    || String(ask.target ?? "").length > MAX_RULE_TEXT_LEN
+    || String(ask.step ?? "").length > MAX_RULE_TEXT_LEN
+  ) {
+    return true;
+  }
   const { refs: said, rest, ambiguous } = prRefs(text);
   if (ambiguous) return true;
   const known = prRefs(ask.target).refs;
@@ -345,9 +353,76 @@ const NO_ASK_AGAIN_RE = /\b(?:no need to|don['\u2019]?t need to) ask(?: me)? aga
 const STRICT_FILLER = new Set(("yes yeah yep yup y ok okay sure i approve approved confirm confirmed go ahead do it please proceed " +
   "the a an this that these those it them for to of now").split(" "));
 
+const WORD_OR_DASH_RE = /[\w-]/;
+
+/** Linear-time equivalent of text.replace(new RegExp(`(?<![\\w-])${tokens.join("\\s+")}(?![\\w-])`, "g"), " "). */
+function removeExactTokenSequence(text: string, tokens: string[]): string {
+  const k = tokens.length;
+  if (k < 2) return text;
+  const chunks: { start: number; end: number; value: string }[] = [];
+  for (const m of text.matchAll(/\S+/g)) {
+    const start = m.index ?? 0;
+    chunks.push({ start, end: start + m[0].length, value: m[0] });
+  }
+  if (chunks.length < k) return text;
+  const firstTok = tokens[0];
+  const lastTok = tokens[k - 1];
+  const out: string[] = [];
+  let cursor = 0;
+  const emit = (j: number) => {
+    const cFirst = chunks[j].value;
+    if (!cFirst.endsWith(firstTok)) return;
+    const preIdx = cFirst.length - firstTok.length - 1;
+    if (preIdx >= 0 && WORD_OR_DASH_RE.test(cFirst[preIdx])) return;
+    const cLast = chunks[j + k - 1].value;
+    if (!cLast.startsWith(lastTok)) return;
+    if (lastTok.length < cLast.length && WORD_OR_DASH_RE.test(cLast[lastTok.length])) return;
+    const start = chunks[j].end - firstTok.length;
+    if (start < cursor) return;
+    out.push(text.slice(cursor, start), " ");
+    cursor = chunks[j + k - 1].start + lastTok.length;
+  };
+  if (k === 2) {
+    for (let j = 0; j + 1 < chunks.length; j += 1) emit(j);
+  } else {
+    const mid = tokens.slice(1, -1);
+    const lps = new Array<number>(mid.length).fill(0);
+    for (let i = 1, len = 0; i < mid.length; ) {
+      if (mid[i] === mid[len]) { lps[i] = ++len; i += 1; }
+      else if (len > 0) len = lps[len - 1];
+      else i += 1;
+    }
+    for (let ci = 1, mi = 0; ci + 1 < chunks.length; ) {
+      if (chunks[ci].value === mid[mi]) {
+        ci += 1;
+        mi += 1;
+        if (mi === mid.length) {
+          emit(ci - mid.length - 1);
+          mi = lps[mi - 1];
+        }
+      } else if (mi > 0) {
+        mi = lps[mi - 1];
+      } else {
+        ci += 1;
+      }
+    }
+  }
+  if (cursor === 0) return text;
+  out.push(text.slice(cursor));
+  return out.join("");
+}
+
 /** Affirmation, operation and exact target, with nothing else of substance (ported from Hermes, every step).
  * A named recipient is dropped only when it is the asked one. */
 export function isPlainApproval(text: string, ask: Pick<Ask, "target" | "step" | "question">, requireTarget = false): boolean {
+  if (
+    String(text ?? "").length > MAX_RULE_TEXT_LEN
+    || String(ask.target ?? "").length > MAX_RULE_TEXT_LEN
+    || String(ask.step ?? "").length > MAX_RULE_TEXT_LEN
+    || String(ask.question ?? "").length > MAX_RULE_TEXT_LEN
+  ) {
+    return false;
+  }
   const granted = EXPLICIT_GRANT_RE.test(norm(text));
   let rest = cleanRefText(text).replace(NO_ASK_AGAIN_RE, " ").replace(EXPLICIT_GRANT_STRIP_RE, " ").toLowerCase();
   if (granted) rest = rest.replace(/\band\b/g, " ");
@@ -366,7 +441,7 @@ export function isPlainApproval(text: string, ask: Pick<Ask, "target" | "step" |
   // The question's own words are allowed only when repeated whole and in order.
   const q = String(ask.question ?? "").toLowerCase();
   const asked: string[] = (target ? q.replace(exactTargetRe(target, "g"), " ") : q).match(/[a-z0-9]+/g) ?? [];
-  if (asked.length >= 2) rest = rest.replace(new RegExp(`(?<![\\w-])${asked.join("\\s+")}(?![\\w-])`, "g"), " ");
+  if (asked.length >= 2) rest = removeExactTokenSequence(rest, asked);
   const allowed = recipients(`${ask.question} ${target}`);
   rest = rest.replace(TO_RECIPIENT_RE, (full, _r: string, title: string, name: string) =>
     allowed.has(`${TITLES[title]} ${name}`) ? " " : full);
@@ -458,7 +533,15 @@ export function onlyCourtesy(text: string): boolean {
 }
 
 export function withoutCourtesy(text: string, ask: Pick<Ask, "target" | "step">, hard: boolean): string {
-  const raw = String(text ?? "").replace(EMOJI_MOD_RE, "");
+  const original = String(text ?? "");
+  if (
+    original.length > MAX_RULE_TEXT_LEN
+    || String(ask.target ?? "").length > MAX_RULE_TEXT_LEN
+    || String(ask.step ?? "").length > MAX_RULE_TEXT_LEN
+  ) {
+    return original;
+  }
+  const raw = original.replace(EMOJI_MOD_RE, "");
   const hadEmoji = POS_EMOJI_RE.test(raw);
   POS_EMOJI_RE.lastIndex = 0;
   let t = raw.replace(POS_EMOJI_RE, " ");
@@ -473,12 +556,28 @@ export function withoutCourtesy(text: string, ask: Pick<Ask, "target" | "step">,
   const step = norm(ask.step);
   if (step) t = t.replace(new RegExp(`(?<![\\w-])and\\s+(?=${step.split(" ").join("[\\s-]+")}(?![\\w-]))`, "giu"), " ");
   // A bare number that is the asked PR ("yes, merge 12") reads as that PR. Any other number still conflicts.
-  for (const n of new Set(prRefs(ask.target).refs.map((r) => r.num))) {
-    t = t.replace(new RegExp(`(?<![#/\\w-])${n}(?![\\w/-])`, "gu"), (m, at: number, all: string) =>
-      /(?:\bpr|\bpull request|\bpull)[\s#]*$/iu.test(all.slice(0, at)) ? m : `PR ${n}`);
+  const targetNumStrs = new Set(prRefs(ask.target).refs.map((r) => String(r.num)));
+  if (targetNumStrs.size > 0) {
+    const parts: string[] = [];
+    let last = 0;
+    for (const m of t.matchAll(/(?<![#/\w-])(\d+)(?![\w/-])/gu)) {
+      const digits = m[1];
+      if (!targetNumStrs.has(digits)) continue;
+      const at = m.index ?? 0;
+      let p = at;
+      while (p > 0 && (t[p - 1] === "#" || /\s/u.test(t[p - 1]))) p -= 1;
+      const before = t.slice(Math.max(0, p - 13), p);
+      if (/(?:\bpr|\bpull request|\bpull)$/iu.test(before)) continue;
+      parts.push(t.slice(last, at), `PR ${digits}`);
+      last = at + digits.length;
+    }
+    if (last > 0) {
+      parts.push(t.slice(last));
+      t = parts.join("");
+    }
   }
   t = t.replace(/[ \t]+/g, " ").replace(/\s*,(\s*[,.!])+/g, ",").replace(/^[\s,.!]+|[\s,]+$/g, "").trim();
-  return t || (hadEmoji ? "ok" : String(text ?? ""));
+  return t || (hadEmoji ? "ok" : original);
 }
 
 // A stop typed without Reply ("no wait", "please don't", "I changed my mind"). Everyday chat that starts the same way

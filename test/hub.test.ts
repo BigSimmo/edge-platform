@@ -532,6 +532,42 @@ describe("rules alignment", () => {
     assert.equal(r.ok, false);
     assert.equal(r.items[0].state, "no_source");
   });
+
+  it("excludes timers, hosts, parked agents, and joshmail while enforcing active coding agents", () => {
+    const aligned = { "global-rules.md": "aaaaaaa", "SOUL.md": "bbbbbbb" };
+    const rows = [
+      view({ agent: RULES_SOURCE_ID, kind: "source", rules: aligned }),
+      view({ agent: "codex", kind: "agent", rules: aligned }),
+      view({ agent: "claude-cli", kind: "agent", rules: aligned }),
+      view({ agent: "hermes-local", kind: "agent", rules: aligned }),
+      view({ agent: "hermes-cloud", kind: "agent", rules: aligned }),
+      view({ agent: "openclaw-local", kind: "agent", rules: aligned }),
+      view({ agent: "openclaw-cloud", kind: "agent", rules: aligned }),
+      view({ agent: "dot", kind: "agent", rules: aligned }),
+      view({ agent: "antigravity", kind: "agent" }),
+      view({ agent: "grokbot", kind: "agent" }),
+      view({ agent: "joshmail", kind: "agent" }),
+      view({ agent: "b2-gate", kind: "timer" }),
+      view({ agent: "library-cloud-sync", kind: "timer" }),
+      view({ agent: "pc-health-metrics", kind: "host" }),
+      view({ agent: "windows-pc", kind: "host" }),
+      view({ agent: "edge-hub", kind: "connection" }),
+      view({ agent: "cloudflare-edge", kind: "service" }),
+    ];
+    const clean = compareRules(rows, "x");
+    assert.equal(clean.ok, true);
+    assert.deepEqual(
+      clean.items.map((i) => i.agent),
+      ["codex", "claude-cli", "hermes-local", "hermes-cloud", "openclaw-local", "openclaw-cloud", "dot"],
+    );
+
+    const drifted = compareRules(
+      rows.map((r) => (r.agent === "dot" ? view({ agent: "dot", kind: "agent" }) : r)),
+      "x",
+    );
+    assert.equal(drifted.ok, false);
+    assert.equal(drifted.items.find((i) => i.agent === "dot")?.state, "unreported");
+  });
 });
 
 describe("rules page", () => {

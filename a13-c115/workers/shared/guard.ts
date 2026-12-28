@@ -6,6 +6,8 @@ export interface GuardEnv {
   EDGE_HUB_URL: string;
   ACCESS_TEAM_DOMAIN: string;
   READ_ONLY_MODE: string;
+  ACCESS_AUD?: string;
+  CF_ACCESS_JWKS?: string;
   SERVICE_TOKEN_CLIENT_MAP?: string;
   EDGE_HUB?: EdgeHubServiceBinding;
   EDGE_HUB_CF_CLIENT_ID?: string;
@@ -143,12 +145,14 @@ function decodeBase64UrlJson(segment: string): Record<string, unknown> | null {
 
 /**
  * Fail-closed structural and claim validation for Cloudflare Access JWT assertions.
- * Cryptographic signature verification also runs at the Cloudflare Access edge.
+ * Cryptographic signature verification runs via `verifyCfAccessJwtSignature` when
+ * `CF_ACCESS_JWKS` or `ACCESS_AUD` is configured (and always at the Cloudflare Access edge).
  */
 export function validateCfAccessJwtAssertion(
   token: string | null,
   expectedTeamDomain: string,
   nowSeconds: number = Math.floor(Date.now() / 1000),
+  expectedAud?: string,
 ): AccessValidationResult {
   const trimmed = token?.trim() ?? "";
   if (!trimmed) {
@@ -207,11 +211,108 @@ export function validateCfAccessJwtAssertion(
     typeof payload.iss === "string"
       ? payload.iss.trim().replace(/\/+$/, "").toLowerCase()
       : "";
-  if (normalizedDomain && rawIss !== `https://${normalizedDomain}`) {
+  if (!normalizedDomain || rawIss !== `https://${normalizedDomain}`) {
     return { ok: false, status: 403, error: "untrusted_access_issuer" };
   }
 
+  const trimmedAud = expectedAud?.trim() ?? "";
+  if (trimmedAud) {
+    const audValues = Array.isArray(payload.aud)
+      ? payload.aud.filter((a): a is string => typeof a === "string")
+      : typeof payload.aud === "string"
+        ? [payload.aud]
+        : [];
+    if (!audValues.includes(trimmedAud)) {
+      return { ok: false, status: 403, error: "untrusted_access_audience" };
+    }
+  }
+
   return { ok: true, claims: payload as AccessJwtClaims };
+}
+
+function decodeBase64UrlBytes(segment: string): Uint8Array<ArrayBuffer> | null {
+  if (!/^[A-Za-z0-9_-]+$/.test(segment)) return null;
+  const padded =
+    segment.replace(/-/g, "+").replace(/_/g, "/") +
+    "=".repeat((4 - (segment.length % 4)) % 4);
+  try {
+    const raw = atob(padded);
+    const bytes = new Uint8Array(new ArrayBuffer(raw.length));
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Verifies an RS256 Cloudflare Access JWT signature against `CF_ACCESS_JWKS` (inline JSON JWKS)
+ * or the team's `/cdn-cgi/access/certs` endpoint. Fails closed on any mismatch or error.
+ */
+export async function verifyCfAccessJwtSignature(
+  token: string,
+  expectedTeamDomain: string,
+  jwksJson?: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<{ ok: true } | { ok: false; status: 401 | 403; error: string }> {
+  const parts = token.trim().split(".");
+  if (parts.length !== 3) return { ok: false, status: 401, error: "invalid_access_jwt" };
+  const header = decodeBase64UrlJson(parts[0]);
+  if (!header || header.alg !== "RS256" || typeof header.kid !== "string" || !header.kid.trim()) {
+    return { ok: false, status: 401, error: "invalid_access_jwt_signature" };
+  }
+  const normalizedDomain = expectedTeamDomain
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/+$/, "")
+    .toLowerCase();
+  if (!normalizedDomain) {
+    return { ok: false, status: 403, error: "untrusted_access_issuer" };
+  }
+  try {
+    let jwksPayload: { keys?: Array<JsonWebKey & { kid?: string }> };
+    if (jwksJson?.trim()) {
+      jwksPayload = JSON.parse(jwksJson) as { keys?: Array<JsonWebKey & { kid?: string }> };
+    } else {
+      const resp = await fetchFn(`https://${normalizedDomain}/cdn-cgi/access/certs`, {
+        method: "GET",
+        headers: { accept: "application/json" },
+      });
+      if (!resp.ok) {
+        await resp.body?.cancel?.().catch(() => {});
+        return { ok: false, status: 401, error: "access_jwks_unavailable" };
+      }
+      jwksPayload = (await resp.json()) as { keys?: Array<JsonWebKey & { kid?: string }> };
+    }
+    const keys = Array.isArray(jwksPayload.keys) ? jwksPayload.keys : [];
+    const jwk = keys.find((k) => k && k.kid === header.kid && k.kty === "RSA");
+    if (!jwk) {
+      return { ok: false, status: 401, error: "invalid_access_jwt_signature" };
+    }
+    const sigBytes = decodeBase64UrlBytes(parts[2]);
+    if (!sigBytes) {
+      return { ok: false, status: 401, error: "invalid_access_jwt_signature" };
+    }
+    const cryptoKey = await crypto.subtle.importKey(
+      "jwk",
+      jwk,
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      false,
+      ["verify"],
+    );
+    const signedBytes = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
+    const valid = await crypto.subtle.verify(
+      { name: "RSASSA-PKCS1-v1_5" },
+      cryptoKey,
+      sigBytes,
+      signedBytes,
+    );
+    return valid
+      ? { ok: true }
+      : { ok: false, status: 401, error: "invalid_access_jwt_signature" };
+  } catch {
+    return { ok: false, status: 401, error: "invalid_access_jwt_signature" };
+  }
 }
 
 export function isAlwaysDeniedTool(toolName: string): boolean {
@@ -324,15 +425,18 @@ export function resolveClientIdentity(
   const cnIsServiceToken = rawCommonName.endsWith(".access");
 
   if (rawCommonName) {
+    if (!cnIsServiceToken) {
+      return {
+        ok: false,
+        status: 403,
+        error: "unknown_client_profile",
+        detail: "Service token common_name must end with .access and be mapped in SERVICE_TOKEN_CLIENT_MAP",
+      };
+    }
     const mapped = lookupMappedServiceToken(rawCommonName, tokenMap);
     if (mapped !== null) {
       cnProfile = mapped;
       cnSource = "service_token_map";
-    } else if (!cnIsServiceToken) {
-      cnProfile = rawCommonName.startsWith("mcp-portal-")
-        ? rawCommonName.slice("mcp-portal-".length)
-        : rawCommonName;
-      cnSource = "common_name";
     }
   }
 
@@ -455,15 +559,31 @@ export async function authorizeMcpRequest(
     };
   }
 
+  const accessToken = request.headers.get("Cf-Access-Jwt-Assertion");
   const access = validateCfAccessJwtAssertion(
-    request.headers.get("Cf-Access-Jwt-Assertion"),
+    accessToken,
     env.ACCESS_TEAM_DOMAIN,
+    Math.floor(Date.now() / 1000),
+    env.ACCESS_AUD,
   );
   if (!access.ok) {
     return {
       ok: false,
       response: Response.json({ error: access.error }, { status: access.status }),
     };
+  }
+  if (accessToken && (env.CF_ACCESS_JWKS?.trim() || env.ACCESS_AUD?.trim())) {
+    const sigCheck = await verifyCfAccessJwtSignature(
+      accessToken,
+      env.ACCESS_TEAM_DOMAIN,
+      env.CF_ACCESS_JWKS,
+    );
+    if (!sigCheck.ok) {
+      return {
+        ok: false,
+        response: Response.json({ error: sigCheck.error }, { status: sigCheck.status }),
+      };
+    }
   }
 
   const allowlists = options.allowlists ?? CLIENT_ALLOWLISTS;

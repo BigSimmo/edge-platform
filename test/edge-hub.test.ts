@@ -1214,7 +1214,7 @@ describe("Telegram Bot Commands & Voice Notes (DM-locked)", () => {
     const hidden = { text: "No: address the illness.", item: { key: "library__b1__MDD_Episode_Algorithm.md", metadata: pub } };
     const other = { text: "Lithium levels every 3 months.", item: { key: "guides/lithium.md", metadata: pub } };
     let answers = 0;
-    const ask = async (chunks: unknown[] | undefined, switchValue?: string, found: unknown[] = chunks ?? [], list?: string | null) => {
+    const ask = async (chunks: unknown[] | undefined, switchValue: string | undefined = "on", found: unknown[] = chunks ?? [], list?: string | null) => {
       const { env } = createFakeEnv({
         TELEGRAM_APPROVAL_CHAT_ID: "7094862245",
         RAG_WRITTEN_ANSWERS: switchValue,
@@ -1252,25 +1252,30 @@ describe("Telegram Bot Commands & Voice Notes (DM-locked)", () => {
     assert.doesNotMatch(await ask([hidden]), /WRITTEN ANSWER|address the illness|MDD_Episode/);
     assert.match(await ask([other]), /WRITTEN ANSWER/);
     for (const unsourced of [undefined, [], [other, { text: "No name." }], [{ text: "No name.", item: { key: " " } }]]) {
-      const shown = await ask(unsourced, undefined, [hidden, other]);
+      const shown = await ask(unsourced, "on", [hidden, other]);
       assert.doesNotMatch(shown, /WRITTEN ANSWER|address the illness/);
       assert.doesNotMatch(shown, /No name/);
     }
     // The same for a document on the private list, and for a wrong passage from it.
     const listed = { text: "Quokka dose.", item: { key: "library__0f0f0f0f0f0f__Quokka.md", metadata: pub } };
-    const refilled = await ask([listed], undefined, [listed, other]);
+    const refilled = await ask([listed], "on", [listed, other]);
     assert.doesNotMatch(refilled, /WRITTEN ANSWER|Quokka/);
     assert.match(refilled, /Lithium levels/);
     const wrong = await ask([{ text: "Give 900 mg of eucalyptus.", item: { key: "Wombat_Guide.md", metadata: pub } }, other]);
     assert.doesNotMatch(wrong, /WRITTEN ANSWER|900 mg/);
     // Without the list, nothing is asked or shown.
     answers = 0;
-    for (const list of [null, "{"]) assert.match(await ask([other], undefined, [other], list), /^The library is paused/);
+    for (const list of [null, "{"]) assert.match(await ask([other], "on", [other], list), /^The library is paused/);
     assert.equal(answers, 0);
     const off = await ask([hidden, other], "off");
     assert.equal(answers, 0);
     assert.match(off, /Written answers are off[\s\S]*Lithium levels/);
     assert.doesNotMatch(off, /address the illness/);
+    // Unset RAG_WRITTEN_ANSWERS fails closed to passages only.
+    answers = 0;
+    const unset = await ask([other], null as unknown as string);
+    assert.equal(answers, 0);
+    assert.match(unset, /Written answers are off[\s\S]*Lithium levels/);
   });
 
   it("handles /rag with clinical policy block before AI Search and strict PHI-only output check", async () => {
@@ -1279,6 +1284,7 @@ describe("Telegram Bot Commands & Voice Notes (DM-locked)", () => {
       "Check serum lithium 12h post-dose after 5-7 days and document in the electronic patient record (see Mental Health Act guidance).";
     const { env } = createFakeEnv({
       TELEGRAM_APPROVAL_CHAT_ID: "7094862245",
+      RAG_WRITTEN_ANSWERS: "on",
       PUBLIC_RAG_SEARCH: {
         async chatCompletions() {
           ragCalled += 1;
@@ -2966,12 +2972,26 @@ describe("Lane C hardening: D1 pruning, inbox TTL, /webhooks/cloudflare, opencla
       assert.equal(verifyJson.verification, true);
       assert.equal(tgCalls.length, 0);
 
-      // Alert with fallback to WEBHOOK_SECRET when CF_WEBHOOK_AUTH_SECRET is unset
-      const { env: fallbackEnv } = createFakeEnv({ OPS_DB: db, CF_WEBHOOK_AUTH_SECRET: undefined });
-      const alertResp = await handleWebhook(
+      // Missing dedicated secret must fail closed (500) rather than falling back to shared WEBHOOK_SECRET.
+      const { env: missingSecretEnv } = createFakeEnv({ OPS_DB: db, CF_WEBHOOK_AUTH_SECRET: undefined, EDGE_WEBHOOK_SECRET: undefined });
+      const missingResp = await handleWebhook(
         new Request("https://edge.joshsimpson.me/webhooks/cloudflare", {
           method: "POST",
           headers: { "content-type": "application/json", "cf-webhook-auth": "test-webhook-secret" },
+          body: JSON.stringify({ name: "Tunnel Disconnected", text: "Tunnel pc-tunnel went unhealthy", alert_type: "tunnel_health_event" }),
+        }),
+        missingSecretEnv,
+        "cloudflare",
+      );
+      assert.equal(missingResp.status, 500);
+      assert.equal(tgCalls.length, 0);
+
+      // Alert authenticated with dedicated EDGE_WEBHOOK_SECRET succeeds.
+      const { env: edgeSecretEnv } = createFakeEnv({ OPS_DB: db, CF_WEBHOOK_AUTH_SECRET: undefined, EDGE_WEBHOOK_SECRET: "edge-cf-secret-123" });
+      const alertResp = await handleWebhook(
+        new Request("https://edge.joshsimpson.me/webhooks/cloudflare", {
+          method: "POST",
+          headers: { "content-type": "application/json", "cf-webhook-auth": "edge-cf-secret-123" },
           body: JSON.stringify({
             name: "Tunnel Disconnected",
             text: "Tunnel pc-tunnel went unhealthy",
@@ -2980,7 +3000,7 @@ describe("Lane C hardening: D1 pruning, inbox TTL, /webhooks/cloudflare, opencla
             data: { tunnel_name: "pc-tunnel" },
           }),
         }),
-        fallbackEnv,
+        edgeSecretEnv,
         "cloudflare",
       );
       assert.equal(alertResp.status, 200);

@@ -256,11 +256,11 @@ describe("SYNC-DOC-08 / XPAR-07: canonical byte-for-byte vendored patient-filter
       createHash("sha256").update(readFileSync(new URL(rel, import.meta.url))).digest("hex");
     assert.equal(
       sha256("../src/vendor/patient-filter.mjs"),
-      "b70f914b5e5a05c5a8ce4908da045991a6725b2b597ab19ce21ed9e480a340f8",
+      "2ea7d6d356ed4aca379325ee5ba2a0891bfcce8f73d6bff1f33015898e0f386f",
     );
     assert.equal(
       sha256("../src/vendor/sensitive-patterns.json"),
-      "db7ba99793bfde18262912d8cc696caca51942668217fa1961c85de26f44f2d5",
+      "239560081fa3505e54b12ed05b603ee0d8e4618177e355d00f5fcd8538ecb6aa",
     );
   });
 

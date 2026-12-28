@@ -536,13 +536,16 @@ async function purgeOld(db: D1Database, nowMs: number): Promise<void> {
   await db.prepare("DELETE FROM notary_withdrawn WHERE at_ms < ?").bind(nowMs - PURGE_AFTER_MS).run();
 }
 
+const TEXT_ENCODER = new TextEncoder();
+
 /** Read a Bot API JSON response and notarise what it shows. Never throws; one bad item never stops the rest. */
 export async function notarise(env: NotaryEnv, botId: string, method: string, body: string, nowMs = Date.now(),
                                 tell?: TellOwner): Promise<void> {
   const agent = botAgents(env).get(botId);
   const owners = ownerIds(env);
   const m = method.toLowerCase();
-  if (!agent || owners.size === 0 || !env.OPS_DB || body.length > MAX_PARSE_BYTES || !WATCHED.test(m)) return;
+  if (!agent || owners.size === 0 || !env.OPS_DB || !WATCHED.test(m)) return;
+  if (body.length > MAX_PARSE_BYTES || (body.length > Math.floor(MAX_PARSE_BYTES / 3) && TEXT_ENCODER.encode(body).byteLength > MAX_PARSE_BYTES)) return;
   let parsed: any;
   try {
     parsed = JSON.parse(body);
