@@ -1159,7 +1159,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       /CRITICAL: db-primary down/,
     );
     await assertBlocked(
-      "boundary name collision a and a-- with epilogue and base64 part",
+      "boundary name collision a and a-- with epilogue",
       [
         'Content-Type: multipart/mixed; boundary="a"; boundary="a--"',
         "",
@@ -1170,6 +1170,24 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
         "--a--",
         "Medicare 2123456789",
         "",
+        "Footer",
+      ].join("\r\n"),
+    );
+    await assertBlocked(
+      "boundary name collision a and a-- with base64 part",
+      [
+        'Content-Type: multipart/mixed; boundary="a"; boundary="a--"',
+        "",
+        "--a",
+        "Content-Type: text/plain",
+        "",
+        "Alert ok",
+        "--a--",
+        "Content-Type: text/plain",
+        "Content-Transfer-Encoding: base64",
+        "",
+        phiB64,
+        "--a----",
         "Footer",
       ].join("\r\n"),
     );
@@ -1203,14 +1221,17 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     ] as const) {
       await assertBlocked(label, `${header}\r\n\r\n--${bName}\r\n${bodyPart}\r\n--${bName}--`);
     }
+    const decoyMarker = "SYNTH_DECOY_NOT_DECODED_991";
+    const decoyB64 = Buffer.from(decoyMarker).toString("base64");
     const wellFormedDecoyOut = extractPlainTextFromRawEmail(
       [
         'Content-Type: multipart/mixed; name="x; boundary=\\"fake\\"; y"; boundary="real"',
         "",
         "--fake",
         "Content-Type: text/plain",
+        "Content-Transfer-Encoding: base64",
         "",
-        "DECOY_TEXT",
+        decoyB64,
         "--fake--",
         "--real",
         "Content-Type: text/plain",
@@ -1220,7 +1241,8 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       ].join("\r\n"),
     );
     assert.match(wellFormedDecoyOut, /REAL_TEXT/);
-    assert.doesNotMatch(wellFormedDecoyOut, /^DECOY_TEXT$/);
+    assert.doesNotMatch(wellFormedDecoyOut, /SYNTH_DECOY_NOT_DECODED_991/);
+    assert.match(wellFormedDecoyOut, /--fake/);
 
     // 17. Iteration 3: RFC 2231 UTF-16 surrogate pairs, split multi-byte continuations, and 64 KiB CPU ceiling.
     await assertBlocked(
@@ -1242,17 +1264,18 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       assert.ok(rfcMs < 50, `RFC 2231 ${label} took ${rfcMs.toFixed(2)}ms (expected < 50ms)`);
     }
 
-    // 18. Iteration 3: preserve whitespace inside quoted and RFC 2231 boundaries (with trimmed fallback).
-    for (const [label, header, bName] of [
-      ['quoted trailing space boundary="abc "', 'Content-Type: multipart/mixed; boundary="abc "', "abc "],
-      ['quoted trailing tab boundary="abc\\t"', 'Content-Type: multipart/mixed; boundary="abc\t"', "abc\t"],
-      ["RFC 2231 trailing %20 boundary*=utf-8''abc%20", "Content-Type: multipart/mixed; boundary*=utf-8''abc%20", "abc "],
-      ['quoted leading space boundary=" lead"', 'Content-Type: multipart/mixed; boundary=" lead"', " lead"],
-      ['quoted trailing space with trimmed close', 'Content-Type: multipart/mixed; boundary="abc "', "abc"],
+    // 18. Iteration 3 & 4: preserve whitespace inside quoted and RFC 2231 boundaries (with trimmed fallback).
+    for (const [label, header, openName, closeName] of [
+      ['quoted trailing space boundary="abc "', 'Content-Type: multipart/mixed; boundary="abc "', "abc ", "abc "],
+      ['quoted trailing tab boundary="abc\\t"', 'Content-Type: multipart/mixed; boundary="abc\t"', "abc\t", "abc\t"],
+      ["RFC 2231 trailing %20 boundary*=utf-8''abc%20", "Content-Type: multipart/mixed; boundary*=utf-8''abc%20", "abc ", "abc "],
+      ['quoted leading space boundary=" lead"', 'Content-Type: multipart/mixed; boundary=" lead"', " lead", " lead"],
+      ['quoted trailing space with trimmed close', 'Content-Type: multipart/mixed; boundary="abc "', "abc ", "abc"],
+      ["quoted RFC 2231 trailing space boundary*=\"utf-8''abc \"", 'Content-Type: multipart/mixed; boundary*="utf-8\'\'abc "', "abc ", "abc "],
     ] as const) {
       await assertBlocked(
         label,
-        `${header}\r\n\r\n--${bName}\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n${phiB64}\r\n--${bName}--`,
+        `${header}\r\n\r\n--${openName}\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n${phiB64}\r\n--${closeName}--`,
       );
     }
 
@@ -1272,6 +1295,99 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       ),
       "Keep --spoof body intact",
     );
+    // Non-RFC-5322 WSP before colon (NBSP / vertical tab) must not be treated as Content-Type.
+    for (const [label, wsp] of [
+      ["NBSP", "\u00A0"],
+      ["VT", "\v"],
+    ] as const) {
+      const nonWspOut = extractPlainTextFromRawEmail(
+        `Content-Type${wsp}: multipart/mixed; boundary="real"\r\n\r\n--real\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n${phiB64}\r\n--real--`,
+      );
+      assert.match(nonWspOut, /--real/, `expected ${label} before colon not parsed as Content-Type`);
+    }
+
+    // 20. Iteration 4: decoy boundary line inside --real headers must not break CTE/CT decoding (2..8 boundaries).
+    const htmlPhiB64 = Buffer.from("<p>Medicare 2123456789</p>").toString("base64");
+    for (const [label, raw] of [
+      [
+        "real_first_b64",
+        `Content-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n--f0\r\n\r\n${phiB64}\r\n--real--`,
+      ],
+      [
+        "f0_first_b64",
+        `Content-Type: multipart/mixed; boundary="f0"; boundary="real"\r\n\r\n--f0\r\nok\r\n--f0--\r\n--real\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n--f0\r\n\r\n${phiB64}\r\n--real--`,
+      ],
+      [
+        "qp",
+        `Content-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n--f0\r\n\r\nMed=69care 2123456789\r\n--real--`,
+      ],
+      [
+        "unclosed_earlier_quote",
+        `Content-Type: multipart/mixed; boundary="real"; name="unclosed; boundary="f0"\r\n\r\n--real\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n--f0\r\n\r\n${phiB64}\r\n--real--`,
+      ],
+      [
+        "dup_CT",
+        `Content-Type: multipart/mixed; boundary="real"\r\nContent-Type: multipart/mixed; boundary="f0"\r\n\r\n--real\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n--f0\r\n\r\n${phiB64}\r\n--real--`,
+      ],
+      [
+        "f0close_in_headers",
+        `Content-Type: multipart/mixed; boundary="f0"; boundary="real"\r\n\r\n--real\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n--f0--\r\n\r\n${phiB64}\r\n--real--`,
+      ],
+      [
+        "html_b64_in_headers",
+        `Content-Type: multipart/mixed; boundary="f0"; boundary="real"\r\n\r\n--real\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: base64\r\n--f0\r\n\r\n${htmlPhiB64}\r\n--real--`,
+      ],
+      [
+        "f0_trailing_space_in_headers",
+        `Content-Type: multipart/mixed; boundary="f0"; boundary="real"\r\n\r\n--real\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n--f0 \r\n\r\n${phiB64}\r\n--real--`,
+      ],
+      [
+        "8_boundary_daisy_chain_63k",
+        [
+          `Content-Type: multipart/mixed; ${Array.from({ length: 8 }, (_, i) => `boundary="d${i}"`).join("; ")}`,
+          "",
+          ...Array.from(
+            { length: 7 },
+            (_, i) => `--d${i}\r\nX-Pad: ${"p".repeat(7800)}\r\n--d${i + 1}\r\n\r\nok${i}\r\n--d${i}--`,
+          ),
+          `--d7\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n--d0\r\n\r\n${phiB64}\r\n--d7--`,
+        ].join("\r\n"),
+      ],
+    ] as const) {
+      await assertBlocked(`decoy-in-headers ${label}`, raw);
+    }
+
+    // 21. Iteration 4: 8-boundary amplification remains bounded (<< 16000) for plain, HTML, and QP parts.
+    assert.ok(amp8Out.length < 2 * amp8Raw.length, `expected 8-boundary plain output < ${2 * amp8Raw.length}, got ${amp8Out.length}`);
+    for (const [label, partHeaders] of [
+      ["html", "Content-Type: text/html"],
+      ["qp", "Content-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable"],
+    ] as const) {
+      const multiAmpRaw = [
+        `Content-Type: multipart/mixed; ${amp8Params}`,
+        "",
+        ...Array.from({ length: 8 }, (_, i) => `--b${i}\r\n${partHeaders}\r\n\r\nAlert ${i} ${"x".repeat(2000)}`),
+        "--b0--",
+      ].join("\r\n");
+      const multiAmpOut = extractPlainTextFromRawEmail(multiAmpRaw);
+      assert.ok(multiAmpOut.length <= multiAmpRaw.length, `expected 8-boundary ${label} output <= ${multiAmpRaw.length}, got ${multiAmpOut.length}`);
+      assert.match(multiAmpOut, /Alert 0/);
+      assert.match(multiAmpOut, /Alert 7/);
+    }
+
+    // 22. Iteration 4: alternating literal + %XX RFC 2231 64 KiB inputs stay fast (< 50ms).
+    for (const [label, payload] of [
+      ["64 KiB alternating a%2D", "a%2D".repeat(16300)],
+      ["64 KiB alternating a%20", "a%20".repeat(16000)],
+      ["64 KiB alternating é%2D", "é%2D".repeat(13000)],
+      ["64 KiB alternating %C3%A9é", "%C3%A9é".repeat(8100)],
+    ] as const) {
+      const altRfcInput = `Content-Type: multipart/mixed; boundary*=utf-8''${payload}\r\n\r\nhi`;
+      const tAlt = performance.now();
+      assert.equal(extractPlainTextFromRawEmail(altRfcInput), "hi", label);
+      const altMs = performance.now() - tAlt;
+      assert.ok(altMs < 50, `RFC 2231 ${label} took ${altMs.toFixed(2)}ms (expected < 50ms)`);
+    }
   });
 
   it("dependencyWatch cancels oversized responses during streaming", async () => {
