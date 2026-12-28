@@ -1977,6 +1977,38 @@ function colabIsExampleNumber(num) {
 // name words). A staff or author name (a title or role just before it, such as "Dr", "Author:" or "Reviewed by") is left out.
 function colabNames(line) {
   const found = [];
+  // Memoize staff-role peel end positions along the line so repeated "By By By..." stays strictly O(N).
+  const staffPeelCache = new Map();
+  const resolveStaffPrefixEnd = (startPos) => {
+    const visited = [];
+    let labelEnd = startPos;
+    while (labelEnd > 0) {
+      if (staffPeelCache.has(labelEnd)) {
+        labelEnd = staffPeelCache.get(labelEnd);
+        break;
+      }
+      visited.push(labelEnd);
+      let trimmed = labelEnd;
+      while (trimmed > 0 && (line[trimmed - 1] === ' ' || line[trimmed - 1] === '\t')) trimmed -= 1;
+      const pStart = Math.max(0, trimmed - 80);
+      const rawPrefix = line.slice(pStart, trimmed);
+      const prefix = pStart > 0 && /\w/.test(line[pStart - 1]) ? rawPrefix.replace(/^\w+/, '') : rawPrefix;
+      const pTrim = rawPrefix.length - prefix.length;
+      const prevStaff = COLAB_STAFF_BEFORE_RE.exec(prefix);
+      if (!prevStaff) {
+        labelEnd = trimmed;
+        break;
+      }
+      const nextEnd = pStart + pTrim + prevStaff.index;
+      if (nextEnd >= trimmed) {
+        labelEnd = trimmed;
+        break;
+      }
+      labelEnd = nextEnd;
+    }
+    for (const v of visited) staffPeelCache.set(v, labelEnd);
+    return labelEnd;
+  };
   for (const m of line.matchAll(COLAB_NAME_RE)) {
     const toks = [...m[0].matchAll(COLAB_NAME_TOKEN_RE)].map((t) => [t[0], m.index + t.index, m.index + t.index + t[0].length]);
     let run = [];
@@ -2001,30 +2033,37 @@ function colabNames(line) {
         const staffMatch = COLAB_STAFF_BEFORE_RE.exec(before);
         let patientPrecedes = false;
         if (staffMatch) {
-          // Peel trailing staff-role tokens ("Reviewed by Dr.") and whitespace so compound roles keep patient precedence.
-          let labelEnd = beforeStart + trimOffset + staffMatch.index;
-          let wsAfter = hadSpace || staffMatch.index < roleEnd;
-          while (labelEnd > 0) {
-            let trimmed = labelEnd;
-            while (trimmed > 0 && (line[trimmed - 1] === ' ' || line[trimmed - 1] === '\t')) trimmed -= 1;
-            if (trimmed < labelEnd) wsAfter = true;
-            labelEnd = trimmed;
-            const pStart = Math.max(0, labelEnd - 80);
-            const rawPrefix = line.slice(pStart, labelEnd);
-            const prefix = pStart > 0 && /\w/.test(line[pStart - 1]) ? rawPrefix.replace(/^\w+/, '') : rawPrefix;
-            const pTrim = rawPrefix.length - prefix.length;
-            const prevStaff = COLAB_STAFF_BEFORE_RE.exec(prefix);
-            if (!prevStaff) break;
-            const nextEnd = pStart + pTrim + prevStaff.index;
-            if (nextEnd >= labelEnd) break;
-            labelEnd = nextEnd;
+          const labelEnd = resolveStaffPrefixEnd(beforeStart + trimOffset + staffMatch.index);
+          // Allow horizontal padding before ":" / "=" in patient labels (e.g. "Patient" + 100 spaces + ":").
+          let kwEnd = labelEnd;
+          let delimSuffix = '';
+          if (kwEnd > 0 && (line[kwEnd - 1] === '"' || line[kwEnd - 1] === "'")) {
+            delimSuffix = line[kwEnd - 1];
+            kwEnd -= 1;
           }
-          const labelStart = Math.max(0, labelEnd - 40);
-          let labelLookback = labelStart > 0 && /\w/.test(line[labelStart - 1])
-            ? line.slice(labelStart, labelEnd).replace(/^\w+/, '')
-            : line.slice(labelStart, labelEnd);
-          if (wsAfter && labelEnd > 0) labelLookback += ' ';
-          patientPrecedes = COLAB_PATIENT_LINE_TEST_RE.test(labelLookback);
+          while (kwEnd > 0 && (line[kwEnd - 1] === ' ' || line[kwEnd - 1] === '\t')) kwEnd -= 1;
+          if (kwEnd > 0 && (line[kwEnd - 1] === ':' || line[kwEnd - 1] === '=')) {
+            const delim = line[kwEnd - 1];
+            kwEnd -= 1;
+            if (kwEnd > 0 && (line[kwEnd - 1] === '"' || line[kwEnd - 1] === "'")) {
+              delimSuffix = line[kwEnd - 1] + delim + delimSuffix;
+              kwEnd -= 1;
+            } else {
+              delimSuffix = delim + delimSuffix;
+            }
+            while (kwEnd > 0 && (line[kwEnd - 1] === ' ' || line[kwEnd - 1] === '\t')) kwEnd -= 1;
+            const kwStart = Math.max(0, kwEnd - 40);
+            const kwSlice = kwStart > 0 && /\w/.test(line[kwStart - 1])
+              ? line.slice(kwStart, kwEnd).replace(/^\w+/, '')
+              : line.slice(kwStart, kwEnd);
+            patientPrecedes = COLAB_PATIENT_LINE_TEST_RE.test(`${kwSlice}${delimSuffix} `);
+          } else {
+            const labelStart = Math.max(0, labelEnd - 40);
+            const labelLookback = labelStart > 0 && /\w/.test(line[labelStart - 1])
+              ? line.slice(labelStart, labelEnd).replace(/^\w+/, '')
+              : line.slice(labelStart, labelEnd);
+            patientPrecedes = COLAB_PATIENT_LINE_TEST_RE.test(labelLookback);
+          }
         }
         if (!(staffMatch && !patientPrecedes)) found.push([s, e]);
       }
