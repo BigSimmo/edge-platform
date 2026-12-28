@@ -47,7 +47,7 @@ before(() => {
 });
 after(() => fetchMock?.mock.restore());
 function mkEnv(extra: Record<string, unknown> = {}) {
-  return { OAUTH_KV: memKV(), EDGE_HUB_TOKEN: MAIN, ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: AUD, ...extra } as unknown as Env;
+  return { OAUTH_KV: memKV(), EDGE_HUB_TOKEN: MAIN, ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: AUD, HUB_ACCESS_AUD: AUD, ...extra } as unknown as Env;
 }
 function call(e: Env, path: string, opts: { token?: string | null; method?: string; body?: unknown; host?: string; ct?: string; access?: boolean; extra?: Record<string, string> } = {}) {
   const method = opts.method ?? "POST";
@@ -272,7 +272,7 @@ describe("review fixes (F42 / F131)", () => {
     const e = mkEnv();
     for (const ct of ["text/plain;application/json", "text/plain; application/json", "application/jsonx", "application/json-patch+json", "multipart/form-data; x=application/json"]) {
       assert.equal((await call(e, STOP, { body: { agent: "a1" }, ct })).status, 415, ct);
-      assert.equal((await call(e, "/dashboard-api/estop/stop", { host: "hub.joshsimpson.me", ct })).status, 415, "hub " + ct);
+      assert.equal((await call(e, "/dashboard-api/estop/stop", { host: "hub.joshsimpson.me", access: true, ct })).status, 415, "hub " + ct);
     }
     assert.equal((await call(e, STOP, { body: { agent: "a1" }, ct: "Application/JSON; charset=utf-8" })).status, 200);
     assert.equal((await readAgentStops(e)).agents.length, 1);
@@ -289,7 +289,7 @@ describe("review fixes (F42 / F131)", () => {
       { "sec-fetch-site": "same-origin", origin: "https://evil.example" },
     ];
     for (const extra of bad) {
-      assert.equal((await call(e, "/dashboard-api/estop/stop", { host: HUB, extra })).status, 403, JSON.stringify(extra));
+      assert.equal((await call(e, "/dashboard-api/estop/stop", { host: HUB, access: true, extra })).status, 403, JSON.stringify(extra));
       assert.equal((await call(e, STOP, { body: { agent: "a1" }, extra })).status, 403, JSON.stringify(extra));
       assert.equal((await call(e, RESUME, { access: true, body: { agent: "a1" }, extra })).status, 403, JSON.stringify(extra));
     }
@@ -297,7 +297,7 @@ describe("review fixes (F42 / F131)", () => {
     assert.equal(((await (await call(e, "/api/estop", { method: "GET" })).json()) as { stopped: boolean }).stopped, false);
     // Same-origin browser, and non-browser (no headers), are accepted.
     assert.equal((await call(e, STOP, { body: { agent: "a1" }, extra: { "sec-fetch-site": "same-origin", origin: "https://edge.joshsimpson.me" } })).status, 200);
-    assert.equal((await call(e, "/dashboard-api/estop/stop", { host: HUB, extra: { "sec-fetch-site": "same-origin", origin: "https://" + HUB } })).status, 200);
+    assert.equal((await call(e, "/dashboard-api/estop/stop", { host: HUB, access: true, extra: { "sec-fetch-site": "same-origin", origin: "https://" + HUB } })).status, 200);
   });
 
   it("a lost write for the same agent is detected, retried once, and otherwise refused with 409", async () => {
@@ -340,17 +340,30 @@ describe("F131 Stop everything button", () => {
     const HUB = { host: "hub.joshsimpson.me" };
     const anon = await call(e, "/dashboard-api/estop/stop", { ...HUB, token: null });
     assert.equal(anon.status, 401);
-    const ok = await call(e, "/dashboard-api/estop/stop", { ...HUB, body: { reason: "synthetic" } });
+    const ok = await call(e, "/dashboard-api/estop/stop", { ...HUB, access: true, body: { reason: "synthetic" } });
     assert.equal(ok.status, 200);
     assert.equal(((await (await call(e, "/api/estop", { method: "GET" })).json()) as { stopped: boolean }).stopped, true);
     for (const p of [STOP, RESUME, "/dashboard-api/estop/go", "/api/estop/stop"]) {
-      assert.equal((await call(e, p, { ...HUB, body: { agent: "a1" } })).status, 404, p);
+      assert.equal((await call(e, p, { ...HUB, access: true, body: { agent: "a1" } })).status, 404, p);
+    }
+  });
+
+  it("hub host fails closed (401) when HUB_ACCESS_AUD is unset or blank, even with valid Bearer or Access JWT", async () => {
+    for (const hubAud of [undefined, "   "]) {
+      const e = mkEnv({ HUB_ACCESS_AUD: hubAud });
+      const HUB = { host: "hub.joshsimpson.me" };
+      assert.equal((await call(e, "/dashboard-api/estop/stop", { ...HUB, body: { reason: "synthetic" } })).status, 401);
+      assert.equal((await call(e, "/dashboard-api/estop/stop", { ...HUB, access: true, extra: { authorization: "Bearer " + MAIN }, body: { reason: "synthetic" } })).status, 401);
+      assert.equal((await call(e, "/hub", { ...HUB, method: "GET" })).status, 401);
+      assert.equal((await call(e, "/hub", { ...HUB, access: true, extra: { authorization: "Bearer " + MAIN }, method: "GET" })).status, 401);
+      assert.equal(((await (await call(e, "/api/estop", { method: "GET" })).json()) as { stopped: boolean }).stopped, false);
     }
   });
 
   it("the hub page has a confirm-then-stop button and the stop page lists per-agent controls", async () => {
     const e = mkEnv();
-    const hub = await call(e, "/hub", { host: "hub.joshsimpson.me", method: "GET" });
+    const hub = await call(e, "/hub", { host: "hub.joshsimpson.me", access: true, method: "GET" });
+    assert.equal(hub.status, 200);
     const html = await hub.text();
     assert.match(html, /Stop everything/);
     assert.match(html, /Yes, stop everything/);
