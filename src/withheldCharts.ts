@@ -112,13 +112,89 @@ function decoded(value: string): string {
   return current;
 }
 
+const WS_CHAR = /\s/;
+const STEM_EXT_END = /\.(?:md|pdf|html?|json|txt|docx?|png|jpe?g)$/;
+const BOOK_EXT_END = /\.(?:md|pdf|html?|json|txt|docx?)$/;
+const PAREN_ED_END = /^\(\s*\d+(?:st|nd|rd|th)?\s+ed(?:ition|\.)?\s*\)$/;
+const COMMA_ED_END = /^,\s*\d+(?:st|nd|rd|th)?\s+ed(?:ition|\.)?$/;
+
+function trimDotsSpacesEnd(value: string, end = value.length): number {
+  while (end > 0) {
+    const ch = value.charCodeAt(end - 1);
+    if (ch === 46 || ch === 32 || WS_CHAR.test(value[end - 1])) {
+      end -= 1;
+    } else {
+      break;
+    }
+  }
+  return end;
+}
+
+function trimSpacesEnd(value: string, end: number): number {
+  while (end > 0) {
+    const ch = value.charCodeAt(end - 1);
+    if (ch === 32 || WS_CHAR.test(value[end - 1])) {
+      end -= 1;
+    } else {
+      break;
+    }
+  }
+  return end;
+}
+
+function stripExtensionsEnd(value: string, end: number, extRe: RegExp, trimSpacesBetween: boolean): number {
+  while (end > 0) {
+    const tail = value.slice(Math.max(0, end - 8), end);
+    const match = extRe.exec(tail);
+    if (!match) break;
+    end -= match[0].length;
+    if (trimSpacesBetween) end = trimSpacesEnd(value, end);
+  }
+  return end;
+}
+
+function stripBookEditionsEnd(value: string, end: number): number {
+  while (end > 0) {
+    const ch = value.charCodeAt(end - 1);
+    const winStart = Math.max(0, end - 64);
+    const tail = value.slice(winStart, end);
+    let idx = -1;
+    let matched = false;
+    if (ch === 41 /* ")" */) {
+      idx = tail.lastIndexOf("(");
+      matched = idx >= 0 && PAREN_ED_END.test(tail.slice(idx));
+    } else if (ch === 100 /* "d" */ || ch === 110 /* "n" */ || ch === 46 /* "." */) {
+      idx = tail.lastIndexOf(",");
+      matched = idx >= 0 && COMMA_ED_END.test(tail.slice(idx));
+    }
+    if (!matched) break;
+    end = trimSpacesEnd(value, winStart + idx);
+  }
+  return end;
+}
+
+function stripBookSuffixes(value: string): string {
+  let end = trimDotsSpacesEnd(value);
+  end = stripExtensionsEnd(value, end, BOOK_EXT_END, true);
+  end = trimDotsSpacesEnd(value, end);
+  end = stripBookEditionsEnd(value, end);
+  end = trimDotsSpacesEnd(value, end);
+  return end === value.length ? value : value.slice(0, end);
+}
+
+function stripStemExtensions(value: string): string {
+  const end = stripExtensionsEnd(value, value.length, STEM_EXT_END, false);
+  return end === value.length ? value : value.slice(0, end);
+}
+
 /** One part of a path or name, without its folder labels, file ending, copy number or code. */
 export const stemOf = (segment: string) =>
-  segment
-    .trim()
-    .toLowerCase()
-    .replace(/__c_\d+.*$/, "")
-    .replace(/(?:\.(?:md|pdf|html?|json|txt|docx?|png|jpe?g))+$/, "")
+  stripStemExtensions(
+    segment
+      .trim()
+      .toLowerCase()
+      .replace(/__c_\d+.*$/, ""),
+  )
     .replace(/[\s-]+/g, "_")
     .replace(STORAGE_PREFIX, "")
     .replace(/^copy_of_/, "")
@@ -133,18 +209,15 @@ export interface HiddenDocuments {
 
 const isBookTitlePart = (part: string) =>
   BOOK_TITLES.has(
-    part
-      .normalize("NFD")
-      .replace(/\p{M}+/gu, "")
-      .trim()
-      .toLowerCase()
-      .replace(/[’‘ʼ]/g, "'")
-      .replace(/\s+/g, " ")
-      .replace(/[.\s]+$/, "")
-      .replace(/(?:\s*\.(?:md|pdf|html?|json|txt|docx?))+$/, "")
-      .replace(/[.\s]+$/, "")
-      .replace(/(?:\s*(?:\(\s*\d+(?:st|nd|rd|th)?\s+ed(?:ition|\.)?\s*\)|,\s*\d+(?:st|nd|rd|th)?\s+ed(?:ition|\.)?))+$/, "")
-      .replace(/[.\s]+$/, ""),
+    stripBookSuffixes(
+      part
+        .normalize("NFD")
+        .replace(/\p{M}+/gu, "")
+        .trim()
+        .toLowerCase()
+        .replace(/[’‘ʼ]/g, "'")
+        .replace(/\s+/g, " "),
+    ),
   );
 
 const isBookTitle = (name: string) => {

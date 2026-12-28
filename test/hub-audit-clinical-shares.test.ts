@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { deflateRawSync } from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
-import { HIDDEN_BOOK_ORIGINS, isWithheldChart, isWithheldChunk, namesAFile } from "../src/withheldCharts.ts";
+import { HIDDEN_BOOK_ORIGINS, isWithheldChart, isWithheldChunk, namesAFile, stemOf } from "../src/withheldCharts.ts";
 import { cleanChunks, isWithheldRow, PASSAGE_NOTICE, plain, type PassageRule } from "../src/withheldPassages.ts";
 import { parseLibraryHides, parseLibraryReadings, showLibraryChunks, type LibraryHides } from "../src/libraryHides.ts";
 import { wrongReadings, wrongReadingsIn } from "../src/withheldReadings.ts";
@@ -213,6 +213,73 @@ describe("PR2 clinical safety hides, passages, readings, and RAG fail-closed", (
     assert.equal(namesAFile("0123456789ab__c_12abc"), true);
     assert.equal(namesAFile("other_book_20251301.md"), true);
     assert.equal(namesAFile("other_book_20250101_abcd1234.md"), true);
+  });
+
+  it("strips book suffixes and stem extensions linearly with trailing mismatch sentinels (M1d)", () => {
+    for (const key of [
+      "Maudsley Prescribing Guidelines (14th ed)",
+      "Maudsley Prescribing Guidelines (14th ed.)",
+      "Maudsley Prescribing Guidelines ( 14th ed. )",
+      "Maudsley Prescribing Guidelines, 14th ed. .md",
+      "Stahl's Essential Psychopharmacology Prescriber's Guide, 7th Edition.pdf",
+      "Maudsley Prescribing Guidelines, 14th ed., 15th ed.",
+      "Maudsley Prescribing Guidelines (14th ed) (15th ed)",
+      "Maudsley Prescribing Guidelines.",
+      "maudsley .pdf",
+      "maudsley\t.pdf",
+      "maudsley.pdf\r\n",
+      "maudsley\u00a0.pdf",
+      "maudsley .md .pdf",
+      "maudsley (14th ed) .pdf",
+    ]) {
+      assert.equal(isWithheldChunk({ item: { key } }), true, `Expected withheld chunk key: ${JSON.stringify(key)}`);
+      assert.equal(isWithheldChart([key]), true, `Expected withheld chart key: ${JSON.stringify(key)}`);
+    }
+
+    for (const key of [
+      "Maudsley Prescribing Guidelines (14th ed) draft",
+      "maudsley .md (14th ed)",
+      "Maudsley Prescribing Guidelines.pdf (14th ed)",
+      "maudsley (14th ed). (15th ed)",
+      "maudsley.pdf..md",
+      "maudsley.pdf. .md",
+    ]) {
+      assert.equal(isWithheldChunk({ item: { key } }), false, `Expected unchanged non-match: ${JSON.stringify(key)}`);
+    }
+
+    assert.equal(stemOf("m.pdf.md"), "m");
+    assert.equal(stemOf("m.jpeg.png"), "m");
+    assert.equal(stemOf("m.html.docx.txt"), "m");
+    assert.equal(stemOf("m.pdf .md"), "m.pdf_");
+
+    // Warm up JIT before checking trailing mismatch sentinel timings.
+    isWithheldChunk({ item: { key: "maudsley .md (14th ed)!" } });
+    stemOf("m.pdf!");
+    for (const [label, key, expected] of [
+      ["dots_spaces_160k_fail", "maudsley" + ". ".repeat(80_000) + "!", false],
+      ["dots_160k_fail", "maudsley" + ".".repeat(160_000) + "!", false],
+      ["spaces_160k_fail", "maudsley" + " ".repeat(160_000) + "!", false],
+      ["ext_spaces_160k_fail", "maudsley" + " .md".repeat(40_000) + "!", false],
+      ["ext_dots_160k_fail", "maudsley" + ".pdf".repeat(40_000) + "!", false],
+      ["ed_repeat_160k_fail", "maudsley " + "(14th ed)".repeat(17_777) + "!", false],
+      ["ed_comma_160k_fail", "maudsley " + ", 14th ed.".repeat(16_000) + "!", false],
+      ["stem_ext_160k_fail", "m" + ".pdf".repeat(40_000) + "!", false],
+      ["ext_bak_80k", "maudsley" + ".pdf".repeat(20_000) + ".bak", false],
+      ["ed_draft_80k", "Maudsley Prescribing Guidelines" + " (14th ed)".repeat(8_000) + " draft", false],
+      ["open_parens_80k_ed", "maudsley" + "(".repeat(80_000) + "14th ed)", false],
+      ["spaces_80k_md", "maudsley" + " ".repeat(80_000) + ".md", true],
+    ] as const) {
+      const t0 = performance.now();
+      const got = isWithheldChunk({ item: { key } });
+      const elapsedMs = performance.now() - t0;
+      assert.equal(got, expected, `${label} unexpected verdict`);
+      assert.ok(elapsedMs < 50, `${label} took ${elapsedMs.toFixed(2)} ms (expected < 50 ms)`);
+    }
+    const tStem = performance.now();
+    const stemOut = stemOf("m" + ".pdf".repeat(40_000) + "!");
+    const stemMs = performance.now() - tStem;
+    assert.equal(stemOut, "m" + ".pdf".repeat(40_000) + "!");
+    assert.ok(stemMs < 50, `stemOf_direct_160k_fail took ${stemMs.toFixed(2)} ms (expected < 50 ms)`);
   });
 
   it("matches numeric page ranges via safe-integer intervals without looping and fails closed on malformed bounds (Codex P2 #5066277530)", () => {
