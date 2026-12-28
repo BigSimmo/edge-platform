@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { deflateRawSync } from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
-import { isWithheldChart, isWithheldChunk } from "../src/withheldCharts.ts";
+import { HIDDEN_BOOK_ORIGINS, isWithheldChart, isWithheldChunk, namesAFile } from "../src/withheldCharts.ts";
 import { cleanChunks, isWithheldRow, PASSAGE_NOTICE, plain, type PassageRule } from "../src/withheldPassages.ts";
 import { parseLibraryHides, parseLibraryReadings, showLibraryChunks, type LibraryHides } from "../src/libraryHides.ts";
 import { wrongReadings, wrongReadingsIn } from "../src/withheldReadings.ts";
@@ -112,11 +112,45 @@ describe("PR2 clinical safety hides, passages, readings, and RAG fail-closed", (
       true,
     );
 
+    // Leading 8-hex prefix or bare hex never clears a plain book title; only a real filename/storage-path code clears it.
+    assert.equal(namesAFile("abcd1234_other_book.md"), false);
+    assert.equal(namesAFile("deadbeef_maudsley.md"), false);
+    assert.equal(namesAFile("0123456789ab__c_0001"), false);
+    assert.equal(namesAFile("doc_91fffc7e.md"), false);
+    assert.equal(namesAFile("doc_deadbeef1234abcd-0000-4000-8000-0123456789ab.md"), false);
+    assert.equal(namesAFile("deadbeef"), false);
+    assert.equal(isWithheldChart(["deadbeef_maudsley.md"], { title: "Maudsley" }), true);
+    assert.equal(isWithheldChart(["abcd1234_other_book.md"], { title: "Medicine" }), true);
+    assert.equal(isWithheldChart(["0123456789ab__c_0001"], { title: "Maudsley" }), true);
+
+    // Canonical full titles and smart apostrophes stay withheld.
+    for (const fullTitle of [
+      "Stahl\u2019s Essential Psychopharmacology Prescriber\u2019s Guide",
+      "Stahl\u2018s Prescriber\u2019s Guide.pdf",
+      "Prescriber\u2019s Guide",
+      "The Maudsley Prescribing Guidelines in Psychiatry",
+      "Maudsley Prescribing Guidelines in Psychiatry.md",
+      "Maudsley Prescribing Guidelines",
+    ]) {
+      assert.equal(isWithheldChart(["doc.md"], { title: fullTitle }), true, `Expected withheld title: ${fullTitle}`);
+    }
+    assert.equal(isWithheldChart(["a1b2c3d4-e5f6-7890-abcd-ef1234567890"], { title: "Prescriber\u2019s Guide" }), true);
+
+    // HIDDEN_BOOK_ORIGINS carries the 9 named origins plus all 14 MIXED_BOOKS upload/file code pairs.
+    assert.equal(HIDDEN_BOOK_ORIGINS.length, 9 + 28);
+    assert.ok(HIDDEN_BOOK_ORIGINS.includes("Depression_Algorithms_d2dfc4b3"));
+    assert.ok(HIDDEN_BOOK_ORIGINS.includes("Stahls_59573548"));
+    assert.ok(HIDDEN_BOOK_ORIGINS.includes("393cd7bd3ef6"));
+    assert.ok(HIDDEN_BOOK_ORIGINS.includes("37509fb4"));
+
     // A different stored file with a real non-UUID code in its canonical key still clears.
+    assert.equal(namesAFile("clinical_library__0123456789ab__Psychiatry.md"), true);
+    assert.equal(namesAFile("folder%2Fnotes_abcdef12.md"), true);
+    assert.equal(namesAFile("Psychiatry_UWorld_Systems_cb6fdaa4"), true);
     const otherBookChunk = {
       id: "1234abcd-0000-4000-8000-0123456789ab",
       text: "Synthetic unrelated text",
-      item: { key: "abcd1234_other_book.md", metadata: { title: "Medicine", privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 } },
+      item: { key: "other_book_abcd1234.md", metadata: { title: "Medicine", privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 } },
     };
     assert.equal(isWithheldChunk(otherBookChunk, hides.documents), false);
     const shownOther = showLibraryChunks(hides, [otherBookChunk]);
@@ -166,9 +200,22 @@ describe("PR2 clinical safety hides, passages, readings, and RAG fail-closed", (
 
   it("preserves non-HTML inequalities like <y and x> while still stripping real HTML tags", () => {
     assert.match(plain("check <y and x> values"), /<y and x>/);
+    assert.equal(plain("risk <p and age >65"), "risk <p and age >65");
+    assert.equal(plain("dose <a and b> mg"), "dose <a and b> mg");
+    assert.equal(plain("score <b and c> ok"), "score <b and c> ok");
+    assert.match(plain("age <i and j>"), /<i and j/);
     assert.doesNotMatch(plain("check <span class=\"a\">word</span>"), /<span/);
     assert.doesNotMatch(plain("check <b>word</b>"), /<b>/);
     assert.match(plain("check <b>word</b>"), /word/);
+    assert.equal(plain("check <a href=\"https://example.test\">link</a>"), "check link ");
+    assert.equal(plain("check <p class=\"x\">para</p>"), "check para ");
+    assert.equal(plain("check <i>ital</i>"), "check ital ");
+    assert.equal(plain("check <br/>break"), "check break");
+    assert.equal(plain("check <br />break"), "check break");
+    assert.equal(plain("check <p hidden>hidden</p>"), "check hidden ");
+    assert.equal(plain("check <a download>file</a>"), "check file ");
+    assert.equal(plain("check <b />bold"), "check bold");
+    assert.equal(plain("check </p >end"), "check end");
   });
 
   it("matches uppercase file codes in wrongReadingsIn", () => {

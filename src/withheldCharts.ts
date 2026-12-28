@@ -33,18 +33,46 @@ const MIXED_BOOKS: ReadonlyArray<readonly [upload: string, file: string, title: 
   ["3459672f92d7", "8220b5cc", "dsm-5 differentials"],
   ["6a1223b7a79d", "37509fb4", "medical approaches"],
 ];
-const BOOK_TITLES: ReadonlySet<string> = new Set(MIXED_BOOKS.map(([, , title]) => title));
+const CANONICAL_FULL_TITLES: readonly string[] = [
+  "stahl's essential psychopharmacology prescriber's guide",
+  "stahl's prescriber's guide",
+  "prescriber's guide",
+  "the maudsley prescribing guidelines in psychiatry",
+  "maudsley prescribing guidelines in psychiatry",
+  "maudsley prescribing guidelines",
+];
+const BOOK_TITLES: ReadonlySet<string> = new Set([
+  ...MIXED_BOOKS.map(([, , title]) => title),
+  ...CANONICAL_FULL_TITLES,
+]);
 /** A random id (UUID), which starts with eight hex characters like a stored file code. */
 const RANDOM_ID = /(?<![0-9a-z])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9a-z])/gi;
-/** A stored file's code, but not the one inside a book's own title or a random UUID. */
-const NAMES_A_FILE = /(?<![0-9a-z])(?!91fffc7e)[0-9a-f]{8}(?:[0-9a-f]{4})?(?![0-9a-z])/i;
+/**
+ * A stored file's code in a filename or storage path shape (never a UUID prefix or bare/unknown chunk ID),
+ * excluding the code inside a book's own title ("91fffc7e").
+ */
+const NAMES_A_FILE =
+  /(?:^|[/\\])(?:[a-z_]*library_+)?(?:b[123]_+)?(?!91fffc7e)[0-9a-f]{12}__(?!c_\d+)|_(?!91fffc7e)[0-9a-f]{8}(?=(?:__c_\d+|\.(?:md|pdf|html?|json|txt|docx?|csv|png|jpe?g)|[/\\]|$))/i;
 export const namesAFile = (name: unknown): boolean =>
-  typeof name === "string" && NAMES_A_FILE.test(decoded(name).replace(/_/g, " ").replace(RANDOM_ID, " "));
+  typeof name === "string" && NAMES_A_FILE.test(decoded(name).replace(RANDOM_ID, " "));
 /** The codes of every hidden document, for matching inside a longer name. */
 export const HIDDEN_CODES = [
   "fec425ba4140", "0e2b1bbaa72f", "1a4acec9fc53", "d2dfc4b3", "843248a0", "4be81a79", "f87d72d7201e", "59573548", "4169cf3fa2e1", "82e689bf",
   ...MIXED_BOOKS.flatMap(([upload, file]) => [upload, file]),
 ].join("|");
+/** Full list of hidden book & depression-chart origin identifiers for search exclusion filters. */
+export const HIDDEN_BOOK_ORIGINS: readonly string[] = [
+  "Depression_Algorithms_d2dfc4b3",
+  "Depression_Algorithm_843248a0",
+  "MDD_Episode_Algorithm_4be81a79",
+  "Stahls_59573548",
+  "Cambridge_82e689bf",
+  "Maudsley_3825450d",
+  "Medication_Factbook_e8d5a816",
+  "DSM-5_8408913d",
+  "Psychiatry_2b95ce70",
+  ...MIXED_BOOKS.flatMap(([upload, file]) => [upload, file]),
+];
 const DOCUMENT_CODES = new RegExp(`(?<![0-9a-z])(?:${HIDDEN_CODES})(?![0-9a-z])`, "i");
 const STEMS = ["depression_algorithm", "mdd_episode_algorithm", "stahls", "prescriber_s", "prescriber_’_s", "prescriber's", "prescriber’s", "cambridge"];
 const STORAGE_PREFIX = /^(?:\d{4}_?\d{2}_?\d{2}_+)?(?:(?:[a-z_]*library_+)?(?:b[123]_+|[0-9a-f]{12}_+)?)/;
@@ -86,7 +114,14 @@ export interface HiddenDocuments {
 }
 
 const isBookTitle = (name: string) =>
-  BOOK_TITLES.has(name.trim().toLowerCase().replace(/\.(?:md|pdf|html?|txt|docx?)$/, "").replace(/\s+/g, " "));
+  BOOK_TITLES.has(
+    name
+      .trim()
+      .toLowerCase()
+      .replace(/[’‘]/g, "'")
+      .replace(/\.(?:md|pdf|html?|txt|docx?)$/, "")
+      .replace(/\s+/g, " "),
+  );
 
 function namesHidden(value: string, more?: HiddenDocuments): boolean {
   return decoded(value).split(/[/\\]/).some((segment) => {
