@@ -278,6 +278,36 @@ describe("rule results, drift and report loading", () => {
     ], NOW + 7200000);
     assert.equal(ignored.differing, 0);
   });
+  it("skips reconcileRuleDrift without deleting rule_drift on null checkins, missing DB, or empty source, and fails closed when buildRulesReport has no entries", async () => {
+    const e = mkEnv({ GITHUB_RULES_READ_TOKEN: "tok" });
+    const f = (async (url: string) => String(url).includes("/commits/") ? new Response("1234567890abcdef1234567890abcdef12345678") : Response.json({ tree: [{ path: "core.md", type: "blob", sha: SHA_A }] })) as unknown as typeof fetch;
+    await refreshRulesSource(e, { fetchImpl: f, nowMs: NOW });
+    const differing = [view({ agent: "codex", rules: { "core.md": "1111111" } })];
+    const seeded = await reconcileRuleDrift(e, differing, NOW);
+    assert.deepEqual(seeded, { differing: 1 });
+
+    const skippedNull = await reconcileRuleDrift(e, null, NOW + 1000);
+    assert.deepEqual(skippedNull, { differing: 0, skipped: "checkins_unavailable" });
+    const rowsAfterNull = await (await rulesDb(e))!.prepare("SELECT agent, file FROM rule_drift").all();
+    assert.equal(rowsAfterNull.results.length, 1);
+
+    const noDb = { OAUTH_KV: kv() } as unknown as Env;
+    assert.deepEqual(await reconcileRuleDrift(noDb, [], NOW), { differing: 0, skipped: "db_unavailable" });
+
+    const emptySourceEnv = mkEnv();
+    assert.deepEqual(await reconcileRuleDrift(emptySourceEnv, differing, NOW), { differing: 0, skipped: "missing_source" });
+
+    const emptyReport = buildRulesReport({
+      checkins: [view({ agent: "codex", kind: "agent", rules: { "core.md": "aaaaaaa" } })],
+      source: { state: "ok", version: "abc1234", fetched_at: "2026-12-19T07:50:00Z", error: null, truncated: false },
+      entries: [],
+      results: [],
+      drift: [],
+      manual: [],
+      repairs: new Map(),
+    }, NOW);
+    assert.equal(emptyReport.ok, false);
+  });
   it("stores a manual tick", async () => {
     const e = mkEnv();
     await setManualTick(e, "claude-prefs", "Claude preferences", true, NOW);

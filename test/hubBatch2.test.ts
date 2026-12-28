@@ -102,6 +102,10 @@ describe("F72 acting buttons", () => {
     assert.match(t.title, /^Retry: Backup failed/);
     assert.doesNotMatch(t.title + t.description, /sk-abcdefghijklmnop/);
     assert.match(t.description, /Reason here/);
+    assert.doesNotMatch(t.description, /Do not change any system/i);
+    assert.match(t.description, /backup/i);
+    assert.match(t.description, /one-step undo/i);
+    assert.match(t.description, /owner's explicit approval/i);
   });
   it("findActionItem only resolves ids the hub itself holds", () => {
     assert.equal(findActionItem(summary, "backups")!.title, "No backup on record");

@@ -304,6 +304,8 @@ describe("directSearch & searchEverywhere hardening", () => {
     assert.equal(adapters.crosswalk, undefined);
     assert.match(unavailable.notes ?? "", /supermemory/i);
     assert.match(unavailable.crosswalk ?? "", /paperclip/i);
+    assert.doesNotMatch(unavailable.notes ?? "", /crosswalk/i);
+    assert.doesNotMatch(unavailable.crosswalk ?? "", /crosswalk/i);
     assert.ok(MAX_SEARCH_RESPONSE_BYTES >= 1024 * 1024);
   });
 
