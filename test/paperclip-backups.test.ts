@@ -525,19 +525,115 @@ describe("Edge Hub R2 head() verification and Hermes daily+weekly checks", () =>
       assert.match(sent[0], /No Hermes daily backup/);
     });
 
-    // Forward compatibility: hermes-full-*.enc is also classified as a weekly/full archive.
-    const { kv: kv3 } = memoryKV();
-    const fullArchive = bucket([
-      { key: "hermes/hermes-daily-20261227T192500Z.enc", hoursAgo: 4, size: 2_500_000 },
-      { key: "hermes/hermes-full-20261226T194501Z.enc", hoursAgo: 28, size: 1_530_000_000 },
+    // Forward compatibility: hermes-full-*.enc and hermes-weekly-*.enc are also classified as weekly/full archives.
+    for (const weeklyKey of [
+      "hermes/hermes-full-20261226T194501Z.enc",
+      "hermes/hermes-weekly-20261226T194501Z.enc",
+    ]) {
+      const { kv: kvVariant } = memoryKV();
+      const variantBucket = bucket([
+        { key: "hermes/hermes-daily-20261227T192500Z.enc", hoursAgo: 4, size: 2_500_000 },
+        { key: weeklyKey, hoursAgo: 28, size: 1_530_000_000 },
+      ]);
+      await withTelegram(async (sent) => {
+        const r = await checkHermesBackupFreshness(env(variantBucket.r2, kvVariant), { nowMs: NOW });
+        assert.equal(r.ok, true, weeklyKey);
+        assert.equal(r.problem, null, weeklyKey);
+        assert.equal(r.dailyNewestKey, "hermes/hermes-daily-20261227T192500Z.enc");
+        assert.equal(r.weeklyNewestKey, weeklyKey);
+        assert.equal(sent.length, 0);
+      });
+    }
+  });
+
+  it("ignores non-archive notes, temp/partial uploads, nested or traversal keys, and uppercase mismatches under hermes/", async () => {
+    // Scenario A: stray monthly-report.txt must NOT create a false-fresh weekly result.
+    const scenA = bucket([
+      { key: "hermes/hermes-daily-20261227T193102Z.enc", hoursAgo: 12, size: 5_000_000 },
+      { key: "hermes/monthly-report.txt", hoursAgo: 1, size: 2_048 },
+    ]);
+    await withTelegram(async () => {
+      const r = await checkHermesBackupFreshness(env(scenA.r2, memoryKV().kv), { nowMs: NOW, notify: false });
+      assert.equal(r.ok, false);
+      assert.equal(r.problem, "no_weekly_backups");
+      assert.equal(r.objectCount, 1);
+      assert.equal(r.weeklyNewestKey, null);
+    });
+
+    // Scenario B: tiny newer monthly-report.txt must NOT trigger a false weekly_too_small alarm over a healthy monthly archive.
+    const scenB = bucket([
+      { key: "hermes/hermes-daily-20261227T193102Z.enc", hoursAgo: 12, size: 5_000_000 },
+      { key: "hermes/hermes-monthly-20261226T194501Z.enc", hoursAgo: 36, size: 50_000_000 },
+      { key: "hermes/monthly-report.txt", hoursAgo: 0.5, size: 100 },
     ]);
     await withTelegram(async (sent) => {
-      const r = await checkHermesBackupFreshness(env(fullArchive.r2, kv3), { nowMs: NOW });
+      const r = await checkHermesBackupFreshness(env(scenB.r2, memoryKV().kv), { nowMs: NOW });
       assert.equal(r.ok, true);
       assert.equal(r.problem, null);
-      assert.equal(r.dailyNewestKey, "hermes/hermes-daily-20261227T192500Z.enc");
-      assert.equal(r.weeklyNewestKey, "hermes/hermes-full-20261226T194501Z.enc");
+      assert.equal(r.objectCount, 2);
+      assert.equal(r.weeklyNewestKey, "hermes/hermes-monthly-20261226T194501Z.enc");
       assert.equal(sent.length, 0);
     });
+
+    // Scenarios C & D: notes and temp/bak/partial uploads must NOT mask a 400h-stale monthly backup.
+    for (const strayKey of [
+      "hermes/full-notes.txt",
+      "hermes/hermes-monthly-20261228T060000Z.enc.tmp",
+      "hermes/hermes-monthly-20261226T194501Z.enc.bak",
+      "hermes/hermes-monthly-20261228T060000Z.enc.45520.partial",
+    ]) {
+      const staleMasked = bucket([
+        { key: "hermes/hermes-daily-20261227T193102Z.enc", hoursAgo: 12, size: 5_000_000 },
+        { key: "hermes/hermes-monthly-20261201T194501Z.enc", hoursAgo: 400, size: 50_000_000 },
+        { key: strayKey, hoursAgo: 1, size: 2_048 },
+      ]);
+      const r = await checkHermesBackupFreshness(env(staleMasked.r2, memoryKV().kv), { nowMs: NOW, notify: false });
+      assert.equal(r.ok, false, strayKey);
+      assert.equal(r.problem, "weekly_stale", strayKey);
+      assert.equal(r.objectCount, 2, strayKey);
+      assert.equal(r.weeklyNewestKey, "hermes/hermes-monthly-20261201T194501Z.enc", strayKey);
+    }
+
+    // Scenarios E, I, L: nested paths, traversal/dotfiles, uppercase mismatches, and daily-full must NOT satisfy weekly.
+    for (const rejectedWeekly of [
+      "hermes/sub/hermes-monthly-20261226T194501Z.enc",
+      "hermes/full/daily-20261227T193102Z.enc",
+      "hermes/../hermes-monthly-20261226T194501Z.enc",
+      "hermes/.hermes-monthly-20261226T194501Z.enc",
+      "hermes/HERMES-MONTHLY-20261226T194501Z.ENC",
+      "hermes/HERMES-MONTHLY-20261226T194501Z.enc",
+      "hermes/hermes-daily-full-20261227T193102Z.enc",
+    ]) {
+      const b = bucket([
+        { key: "hermes/hermes-daily-20261227T193102Z.enc", hoursAgo: 12, size: 5_000_000 },
+        { key: rejectedWeekly, hoursAgo: 1, size: 50_000_000 },
+      ]);
+      const r = await checkHermesBackupFreshness(env(b.r2, memoryKV().kv), { nowMs: NOW, notify: false });
+      assert.equal(r.ok, false, rejectedWeekly);
+      assert.equal(r.problem, "no_weekly_backups", rejectedWeekly);
+      assert.equal(r.weeklyNewestKey, null, rejectedWeekly);
+    }
+
+    // Uppercase HERMES-MONTHLY-*.enc must NOT fall through into daily either.
+    const uppercaseOnlyDaily = bucket([
+      { key: "hermes/HERMES-MONTHLY-20261226T194501Z.enc", hoursAgo: 1, size: 50_000_000 },
+      { key: "hermes/hermes-monthly-20261226T194501Z.enc", hoursAgo: 28, size: 50_000_000 },
+    ]);
+    const rUpper = await checkHermesBackupFreshness(env(uppercaseOnlyDaily.r2, memoryKV().kv), { nowMs: NOW, notify: false });
+    assert.equal(rUpper.ok, false);
+    assert.equal(rUpper.problem, "no_daily_backups");
+    assert.equal(rUpper.objectCount, 1);
+    assert.equal(rUpper.dailyNewestKey, null);
+
+    // Sidecars/notes only under hermes/ report no_backups (objectCount 0).
+    const sidecarsOnly = bucket([
+      { key: "hermes/hermes-monthly-20261226T194501Z.enc.sha256", hoursAgo: 1, size: 2_048 },
+      { key: "hermes/manifest.json", hoursAgo: 1, size: 2_048 },
+      { key: "hermes/monthly-report.txt", hoursAgo: 1, size: 2_048 },
+    ]);
+    const rNone = await checkHermesBackupFreshness(env(sidecarsOnly.r2, memoryKV().kv), { nowMs: NOW, notify: false });
+    assert.equal(rNone.ok, false);
+    assert.equal(rNone.problem, "no_backups");
+    assert.equal(rNone.objectCount, 0);
   });
 });
