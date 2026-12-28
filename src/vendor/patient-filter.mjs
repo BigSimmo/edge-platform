@@ -1990,19 +1990,19 @@ function colabNames(line) {
       }
       visited.push(labelEnd);
       let trimmed = labelEnd;
-      while (trimmed > 0 && (line[trimmed - 1] === ' ' || line[trimmed - 1] === '\t')) trimmed -= 1;
+      while (trimmed > 0 && !/\w/.test(line[trimmed - 1]) && line[trimmed - 1] !== ':' && line[trimmed - 1] !== ',' && line[trimmed - 1] !== '.') {
+        trimmed -= 1;
+      }
       const pStart = Math.max(0, trimmed - 80);
       const rawPrefix = line.slice(pStart, trimmed);
       const prefix = pStart > 0 && /\w/.test(line[pStart - 1]) ? rawPrefix.replace(/^\w+/, '') : rawPrefix;
       const pTrim = rawPrefix.length - prefix.length;
       const prevStaff = COLAB_STAFF_BEFORE_RE.exec(prefix);
       if (!prevStaff) {
-        labelEnd = trimmed;
         break;
       }
       const nextEnd = pStart + pTrim + prevStaff.index;
       if (nextEnd >= trimmed) {
-        labelEnd = trimmed;
         break;
       }
       labelEnd = nextEnd;
@@ -2039,32 +2039,19 @@ function colabNames(line) {
           if (cachedPatient !== undefined) {
             patientPrecedes = cachedPatient;
           } else {
-            // Allow horizontal padding before ":" / "=" and short non-word delimiters (e.g. "(", "-") after it.
+            // Allow horizontal padding, intervening non-word punctuation (e.g. "(", "-", "["), and repeated/spaced ":" / "=" delimiters.
             let kwEnd = labelEnd;
-            while (kwEnd > 0 && !/\w/.test(line[kwEnd - 1]) && line[kwEnd - 1] !== ':' && line[kwEnd - 1] !== '=') {
+            let delim = '';
+            while (kwEnd > 0 && !/\w/.test(line[kwEnd - 1])) {
+              if (!delim && (line[kwEnd - 1] === ':' || line[kwEnd - 1] === '=')) delim = line[kwEnd - 1];
               kwEnd -= 1;
             }
-            let delimSuffix = '';
-            if (kwEnd > 0 && (line[kwEnd - 1] === ':' || line[kwEnd - 1] === '=')) {
-              const delim = line[kwEnd - 1];
-              while (
-                kwEnd > 0 &&
-                (line[kwEnd - 1] === ':' || line[kwEnd - 1] === '=' || line[kwEnd - 1] === ' ' || line[kwEnd - 1] === '\t')
-              ) {
-                kwEnd -= 1;
-              }
-              if (kwEnd > 0 && (line[kwEnd - 1] === '"' || line[kwEnd - 1] === "'")) {
-                delimSuffix = line[kwEnd - 1] + delim;
-                kwEnd -= 1;
-              } else {
-                delimSuffix = delim;
-              }
-              while (kwEnd > 0 && (line[kwEnd - 1] === ' ' || line[kwEnd - 1] === '\t')) kwEnd -= 1;
+            if (delim) {
               const kwStart = Math.max(0, kwEnd - 40);
               const kwSlice = kwStart > 0 && /\w/.test(line[kwStart - 1])
                 ? line.slice(kwStart, kwEnd).replace(/^\w+/, '')
                 : line.slice(kwStart, kwEnd);
-              patientPrecedes = COLAB_PATIENT_LINE_TEST_RE.test(`${kwSlice}${delimSuffix} `);
+              patientPrecedes = COLAB_PATIENT_LINE_TEST_RE.test(`${kwSlice}${delim} `);
             } else {
               const labelStart = Math.max(0, labelEnd - 40);
               const labelLookback = labelStart > 0 && /\w/.test(line[labelStart - 1])

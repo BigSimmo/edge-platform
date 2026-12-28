@@ -323,6 +323,11 @@ describe("B3 shared case parity: hub core check and stricter store_send egress",
     assert.match(String(colabPatientNamed("Patient" + " ".repeat(100) + ":= (Dr." + " ".repeat(100) + "Jane Smith)\nUMRN: 1234567")), /line 2/);
     assert.match(String(colabPatientNamed("Patient" + " ".repeat(100) + ": = (Dr." + " ".repeat(100) + "Jane Smith)\nUMRN: 1234567")), /line 2/);
     assert.match(String(colabPatientNamed("Patient" + " ".repeat(100) + ": : (Dr." + " ".repeat(100) + "Jane Smith)\nUMRN: 1234567")), /line 2/);
+    assert.match(String(colabPatientNamed("Patient" + " ".repeat(100) + ":-: (Dr." + " ".repeat(100) + "Jane Smith)\nUMRN: 1234567")), /line 2/);
+    assert.match(String(colabPatientNamed("Patient" + " ".repeat(100) + ": - : (Dr." + " ".repeat(100) + "Jane Smith)\nUMRN: 1234567")), /line 2/);
+    assert.match(String(colabPatientNamed("Patient" + " ".repeat(100) + ": Author: (Dr." + " ".repeat(100) + "Jane Smith)\nUMRN: 1234567")), /line 2/);
+    assert.match(String(colabPatientNamed("Patient" + " ".repeat(100) + ": Author: - Dr." + " ".repeat(100) + "Jane Smith\nUMRN: 1234567")), /line 2/);
+    assert.match(String(colabPatientNamed("Patient" + " ".repeat(100) + ": Author: [Dr." + " ".repeat(100) + "Jane Smith]\nUMRN: 1234567")), /line 2/);
     const bigBy = "Dr. " + "By ".repeat(4_000) + " ".repeat(100) + "Jane Smith\nUMRN: 1234567";
     const dtBy = bestOf(3, () => { assert.equal(colabPatientNamed(bigBy), null); });
     assert.ok(dtBy < 100, `repeated staff-role colabPatientNamed took ${dtBy.toFixed(2)} ms on ${bigBy.length} chars`);
