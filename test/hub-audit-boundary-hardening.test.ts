@@ -234,18 +234,44 @@ describe("PR2 routing, ESTOP, queue DLQ guard, email, watchers, MCP, dashboard, 
     assert.equal(dlqAcked, 1);
     assert.equal(enqueued.length, 0);
 
+    const confirmedQueued: string[] = [];
+    const claimedTelegram: string[] = [];
+    const envWithGh = {
+      ...env,
+      HUB_STATE: {
+        idFromName: () => "primary",
+        get: () => ({
+          recentStop: async () => null,
+          enqueueItem: async (item: IntakeMessage) => {
+            enqueued.push(item);
+            return { ...item, status: "queued" };
+          },
+          confirmGithubWorkflowQueued: async (id: string) => { confirmedQueued.push(id); },
+          claimGithubWorkflowEffect: async (id: string, channel: string) => {
+            if (channel === "telegram") claimedTelegram.push(id);
+            return { token: null, status: "sent" };
+          },
+        }),
+      },
+    } as unknown as Env;
+
     let parkedAcked = 0;
     await worker.queue(
       {
         queue: "josh-edge-intake",
-        messages: [{ id: "m1", attempts: 3, body: { id: "p1", source: "api", title: "t", body: "b", priority: "normal", target: "paperclip" }, ack: () => { parkedAcked += 1; }, retry: () => { throw new Error("must not drain to DLQ"); } }],
+        messages: [
+          { id: "m1", attempts: 3, body: { id: "p1", source: "api", title: "t", body: "b", priority: "normal", target: "paperclip" }, ack: () => { parkedAcked += 1; }, retry: () => { throw new Error("must not drain to DLQ"); } },
+          { id: "m2", attempts: 3, body: { id: "wh_github_workflow_99", source: "github", title: "CI failed", body: "b", priority: "high", target: "paperclip", githubWorkflowCompletion: true, githubWorkflowAlert: "CI failed on repo" }, ack: () => { parkedAcked += 1; }, retry: () => { throw new Error("must not drain to DLQ"); } },
+        ],
       } as unknown as MessageBatch<IntakeMessage>,
-      env,
+      envWithGh,
       ctx,
     );
-    assert.equal(parkedAcked, 1);
-    assert.equal(enqueued.length, 1);
+    assert.equal(parkedAcked, 2);
+    assert.equal(enqueued.length, 2);
     assert.equal(enqueued[0].id, "p1");
+    assert.deepEqual(confirmedQueued, ["wh_github_workflow_99"]);
+    assert.deepEqual(claimedTelegram, ["wh_github_workflow_99"]);
   });
 
   it("decodes HTML entities, recurses 4+ MIME levels, and screens AI triage.summary in email.ts", async () => {

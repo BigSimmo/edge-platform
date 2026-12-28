@@ -1076,8 +1076,13 @@ export default {
       try {
         if ((estop.stopped || estop.corrupt) && !msg.body.dryRun) {
           // On final retry attempt before Cloudflare routes to the DLQ, park the item safely in DO inbox_items instead of draining into DLQ.
+          // Preserve deferred GitHub workflow queue confirmation and owner alert (Paperclip/PC delivery stays held until ESTOP lifts).
           if (typeof msg.attempts === "number" && msg.attempts >= 3) {
-            await state.enqueueItem(msg.body);
+            const item = await state.enqueueItem(msg.body);
+            if (msg.body.githubWorkflowCompletion) await state.confirmGithubWorkflowQueued(item.id);
+            if (msg.body.githubWorkflowCompletion && msg.body.githubWorkflowAlert) {
+              await notifyGithubWorkflow(env, item.id, msg.body.githubWorkflowAlert);
+            }
             msg.ack();
           } else {
             msg.retry();
