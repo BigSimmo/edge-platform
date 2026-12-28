@@ -313,7 +313,7 @@ export const HERMES_BACKUP_MAX_AGE_HOURS = 26;
 export const HERMES_WEEKLY_BACKUP_MAX_AGE_HOURS = 7 * 24 + 2;
 export const HERMES_BACKUP_MIN_BYTES = 1024;
 export const HERMES_BACKUP_STATE_KEY = "hermes_backup_freshness_v1";
-const WEEKLY_KEY_RE = /(?:^|\/|[_-])weekly(?:\/|[_.-]|$)/i;
+const WEEKLY_KEY_RE = /(?:^|\/|[_-])(?:weekly|monthly|full)(?:\/|[_.-]|$)/i;
 // Sidecar checksum/manifest files are not backup archives; ignore them so they never trigger false too_small alarms.
 const HERMES_SIDECAR_RE = /(?:\.sha256|\/manifest\.json)$/i;
 

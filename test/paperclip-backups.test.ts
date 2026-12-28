@@ -489,4 +489,55 @@ describe("Edge Hub R2 head() verification and Hermes daily+weekly checks", () =>
       assert.match(sent[0], /No Hermes daily backup/);
     });
   });
+
+  it("classifies live hermes-daily-*.enc and hermes-monthly-*.enc archives accurately and ignores .sha256 sidecars", async () => {
+    const { kv } = memoryKV();
+    const liveHermes = bucket([
+      { key: "hermes/hermes-daily-20261227T192500Z.enc", hoursAgo: 4, size: 2_500_000 },
+      { key: "hermes/hermes-daily-20261227T192500Z.enc.sha256", hoursAgo: 3.9, size: 99 },
+      { key: "hermes/hermes-monthly-20261226T194501Z.enc", hoursAgo: 28, size: 1_530_000_000 },
+      { key: "hermes/hermes-monthly-20261226T194501Z.enc.sha256", hoursAgo: 27.9, size: 101 },
+    ]);
+    await withTelegram(async (sent) => {
+      const r = await checkHermesBackupFreshness(env(liveHermes.r2, kv), { nowMs: NOW });
+      assert.equal(r.ok, true);
+      assert.equal(r.problem, null);
+      assert.equal(r.objectCount, 2);
+      assert.equal(r.dailyNewestKey, "hermes/hermes-daily-20261227T192500Z.enc");
+      assert.equal(r.weeklyNewestKey, "hermes/hermes-monthly-20261226T194501Z.enc");
+      assert.equal(sent.length, 0);
+    });
+
+    // When only a monthly full backup exists, report no_daily_backups rather than treating monthly as daily.
+    const { kv: kv2 } = memoryKV();
+    const monthlyOnly = bucket([
+      { key: "hermes/hermes-monthly-20261226T194501Z.enc", hoursAgo: 2, size: 1_530_000_000 },
+      { key: "hermes/hermes-monthly-20261226T194501Z.enc.sha256", hoursAgo: 1.9, size: 101 },
+    ]);
+    await withTelegram(async (sent) => {
+      const r = await checkHermesBackupFreshness(env(monthlyOnly.r2, kv2), { nowMs: NOW });
+      assert.equal(r.ok, false);
+      assert.equal(r.problem, "no_daily_backups");
+      assert.equal(r.dailyNewestKey, null);
+      assert.equal(r.weeklyNewestKey, "hermes/hermes-monthly-20261226T194501Z.enc");
+      assert.equal(r.alertSent, true);
+      assert.equal(sent.length, 1);
+      assert.match(sent[0], /No Hermes daily backup/);
+    });
+
+    // Forward compatibility: hermes-full-*.enc is also classified as a weekly/full archive.
+    const { kv: kv3 } = memoryKV();
+    const fullArchive = bucket([
+      { key: "hermes/hermes-daily-20261227T192500Z.enc", hoursAgo: 4, size: 2_500_000 },
+      { key: "hermes/hermes-full-20261226T194501Z.enc", hoursAgo: 28, size: 1_530_000_000 },
+    ]);
+    await withTelegram(async (sent) => {
+      const r = await checkHermesBackupFreshness(env(fullArchive.r2, kv3), { nowMs: NOW });
+      assert.equal(r.ok, true);
+      assert.equal(r.problem, null);
+      assert.equal(r.dailyNewestKey, "hermes/hermes-daily-20261227T192500Z.enc");
+      assert.equal(r.weeklyNewestKey, "hermes/hermes-full-20261226T194501Z.enc");
+      assert.equal(sent.length, 0);
+    });
+  });
 });
