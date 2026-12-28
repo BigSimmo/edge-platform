@@ -421,11 +421,15 @@ export interface Env {
   /** Read-only use: list nightly Paperclip VM dumps for the missed-backup alarm. */
   PAPERCLIP_BACKUPS_R2?: R2Bucket;
   PAPERCLIP_RUNTIME_PULSE?: string;
+  /** "false" | "0" | "off" silences Switchboard watchdog panel warnings when intentionally stopped. Unset = expected running. */
+  SWITCHBOARD_EXPECT_RUNNING?: string;
   /** "off" restores the single 6 h silent rule for every agent (Q44 off-switch). */
   HEALTH_AGENT_TIERS?: string;
   OPS_DB?: D1Database;
   AI?: Ai;
   PUBLIC_RAG_SEARCH?: PublicRagSearchBinding;
+  /** Active library index version. `library:corrected:v1` lifts hides only when its `version` matches this exact value. */
+  LIBRARY_INDEX_VERSION?: string;
   /** "off" makes /rag show library passages only, with no written answer. Unset = on. */
   RAG_WRITTEN_ANSWERS?: string;
   PAPERCLIP_SERVICE?: Fetcher;
@@ -521,6 +525,12 @@ export interface Env {
   MCP_GATEWAY_HEALTH_URL?: string;
   TELEGRAM_BOTS_HEALTH_URL?: string;
   APPROVAL_NOTARY_HEALTH_URL?: string;
+  MCP_BROKER_HEALTH_URL?: string;
+  MCP_COMMS_HEALTH_URL?: string;
+  MCP_CONTROL_HEALTH_URL?: string;
+  MCP_PORTAL_HEALTH_URL?: string;
+  /** Optional public HTTPS URL for the daily zero-cost page-fetch probe (defaults to https://psychiatry.tools). */
+  PAGE_FETCH_PROBE_URL?: string;
   GROK_BOX_ROUTE_URL?: string;
   ENABLE_READONLY_PC_CMD?: string;
   ENABLE_GROK_BOX_ROUTE?: string;

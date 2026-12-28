@@ -6,7 +6,18 @@ const SHA256 = /^[a-f0-9]{64}(?![\s\S])/i;
 const COMMIT = /^[a-f0-9]{40}(?![\s\S])/i;
 const TIMESTAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/;
 const HEALTHY = new Set(["installed", "unchanged"]);
-const STATUSES = new Set([...HEALTHY, "refused", "fetch-failed", "held", "undone", "rolled-back", "waiting-canary"]);
+const STATUSES = new Set([
+  ...HEALTHY,
+  "refused",
+  "fetch-failed",
+  "held",
+  "undone",
+  "rolled-back",
+  "waiting-canary",
+  "waiting-canary-overdue",
+  "config-error",
+  "rollback-failed",
+]);
 const MAX_FUTURE_MS = 5 * 60_000;
 const STREAK_GAP_MIN = 45;
 const FINGERPRINT_FIELDS = ["source", "manifest_sha256", "commit", "reported_utc", "hold"];
@@ -108,8 +119,9 @@ export async function readCanaryReceipt(db: D1Database, host: string, nowMs = Da
   return { status, manifest_sha256, installed_utc: source === "session" ? row.first_seen_at : null, checked_utc: row.last_seen_at, hold, source };
 }
 
-/** Returns null when the status is definitively absent or unsuccessful; throws on transient upstream errors. */
-/** Upstream refused the credential (401/403/404 on a private repo): a definitive answer, not a transient fault. */
+const MAX_STATUS_PAGES = 10;
+
+/** Upstream refused the credential (401/403 when not rate-limited): a definitive answer, not a transient fault. */
 export class RulesManifestRejectedError extends Error {
   readonly status: number;
   constructor(status: number) {
@@ -118,23 +130,40 @@ export class RulesManifestRejectedError extends Error {
   }
 }
 
+/** Returns null when the status is definitively absent or unsuccessful; throws on transient upstream errors. */
 export async function fetchExpectedRulesManifest(token = "", fetchImpl: typeof fetch = fetch): Promise<string | null> {
   // The combined status endpoint omits the creator. The list supplies it in the same request.
-  // ai-rules is private: an unauthenticated read gets 404, so the read-only rules token is required.
-  const response = await fetchImpl("https://api.github.com/repos/BigSimmo/ai-rules/commits/main/statuses?per_page=100", {
-    headers: { Accept: "application/vnd.github+json", "User-Agent": "josh-edge-hub", ...(token ? { Authorization: "Bearer " + token } : {}) },
-    redirect: "error",
-    signal: AbortSignal.timeout(5000),
-  });
-  // GitHub also answers 403 (and 429) for primary/secondary rate limits: those stay transient.
-  const rateLimited = response.status === 429 || response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after");
-  if (!rateLimited && (response.status === 401 || response.status === 403 || response.status === 404)) throw new RulesManifestRejectedError(response.status);
-  if (!response.ok) throw new Error("rules_manifest_upstream_" + response.status);
-  const statuses = await response.json() as Array<{
-    context: string; state: string; creator?: { login: string }; description?: string;
-  }>;
-  const latest = statuses.find((status) => status.context === "cloud-rules/manifest");
-  if (latest?.state !== "success" || latest.creator?.login !== "github-actions[bot]") return null;
-  const sha = /^manifest ([a-f0-9]{64})$/i.exec(latest.description ?? "")?.[1];
-  return sha?.toLowerCase() ?? null;
+  // BigSimmo/ai-rules is PUBLIC: HTTP 404 is not a credential rejection (the optional token only raises rate limits).
+  for (let page = 1; page <= MAX_STATUS_PAGES; page++) {
+    const query = page === 1 ? "per_page=100" : `per_page=100&page=${page}`;
+    const response = await fetchImpl(`https://api.github.com/repos/BigSimmo/ai-rules/commits/main/statuses?${query}`, {
+      headers: { Accept: "application/vnd.github+json", "User-Agent": "josh-edge-hub", ...(token ? { Authorization: "Bearer " + token } : {}) },
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    // GitHub also answers 403 (and 429) for primary/secondary rate limits: those stay transient.
+    const rateLimited = response.status === 429 || response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after");
+    if (!rateLimited && (response.status === 401 || response.status === 403)) {
+      await response.body?.cancel?.().catch(() => {});
+      throw new RulesManifestRejectedError(response.status);
+    }
+    if (!response.ok) {
+      await response.body?.cancel?.().catch(() => {});
+      throw new Error("rules_manifest_upstream_" + response.status);
+    }
+    const statuses = await response.json();
+    if (!Array.isArray(statuses)) throw new Error("rules_manifest_upstream_bad_shape");
+    const latest = (statuses as Array<{
+      context: string; state: string; creator?: { login: string }; description?: string;
+    }>).find((status) => status.context === "cloud-rules/manifest");
+    if (latest) {
+      if (latest.state !== "success" || latest.creator?.login !== "github-actions[bot]") return null;
+      const sha = /^manifest ([a-f0-9]{64})$/i.exec(latest.description ?? "")?.[1];
+      return sha?.toLowerCase() ?? null;
+    }
+    if (statuses.length < 100) return null;
+    const link = response.headers.get("link");
+    if (link !== null && !/;\s*rel="next"/i.test(link)) return null;
+  }
+  return null;
 }

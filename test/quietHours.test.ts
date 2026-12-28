@@ -190,3 +190,67 @@ describe("flushAlertDigest quiet-hours guard", () => {
     assert.equal(dbTouched, false);
   });
 });
+
+describe("shouldHold clinical shift windows", () => {
+  it("holds routine categories during ISO shift windows and recurring AWST shifts, including overnight shifts", () => {
+    const absCfg = {
+      tz: "AWST",
+      start: "21:00",
+      end: "07:00",
+      shifts: [{ start: "2026-12-27T08:00:00+08:00", end: "2026-12-27T18:00:00+08:00" }],
+    };
+    assert.equal(shouldHold("routine_notice", awst("2026-12-27", "10:00"), absCfg), true);
+    assert.equal(shouldHold("routine_notice", awst("2026-12-27", "18:00"), absCfg), false);
+    assert.equal(shouldHold("routine_notice", awst("2026-12-28", "10:00"), absCfg), false);
+
+    // 2026-12-28 is Monday (day 1). 13:00-17:00 AWST recurring Mon shift.
+    const recCfg = {
+      tz: "AWST",
+      start: "21:00",
+      end: "07:00",
+      shifts: [{ days: ["mon"], start: "13:00", end: "17:00" }],
+    };
+    assert.equal(shouldHold("guideline_update", awst("2026-12-28", "14:00"), recCfg), true);
+    assert.equal(shouldHold("guideline_update", awst("2026-12-29", "14:00"), recCfg), false);
+
+    // Overnight shift starting Sunday (0) 20:00 to Monday 08:00 AWST holds at Mon 07:30 AWST (past normal quiet hours).
+    const nightCfg = {
+      tz: "AWST",
+      start: "21:00",
+      end: "07:00",
+      shifts: [{ days: [0], start: "20:00", end: "08:00" }],
+    };
+    assert.equal(shouldHold("routine_notice", awst("2026-12-28", "07:30"), nightCfg), true);
+    assert.equal(shouldHold("routine_notice", awst("2026-12-29", "07:30"), nightCfg), false);
+  });
+
+  it("never holds NEVER_HOLD_CATEGORIES during an active clinical shift and ignores malformed shift entries", () => {
+    const cfg = {
+      tz: "AWST",
+      start: "21:00",
+      end: "07:00",
+      shifts: [
+        { start: "2026-12-27T08:00:00+08:00", end: "2026-12-27T18:00:00+08:00" },
+        { start: "bad", end: "also-bad" },
+        { days: ["nope"], start: "10:00", end: "12:00" },
+      ],
+    };
+    const duringShift = awst("2026-12-27", "12:00");
+    assert.equal(shouldHold("routine_notice", duringShift, cfg), true);
+    for (const cat of ["estop", "safety", "critical", "security", "owner_reply", "outage", "phi_stop", "secret_leak", "failed_backup", "failed_restore", "unknown"]) {
+      assert.equal(shouldHold(cat, duringShift, cfg), false, `${cat} must stay instant during clinical shift`);
+    }
+    const onlyBad = {
+      tz: "AWST",
+      start: "21:00",
+      end: "07:00",
+      shifts: [
+        { start: "10:00", end: "10:00" },
+        { start: "2026-02-31T08:00:00+08:00", end: "2026-03-04T18:00:00+08:00" },
+        null,
+      ],
+    };
+    assert.equal(shouldHold("routine_notice", duringShift, onlyBad), false);
+    assert.equal(shouldHold("routine_notice", awst("2026-03-03", "12:00"), onlyBad), false);
+  });
+});

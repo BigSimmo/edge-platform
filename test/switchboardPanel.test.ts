@@ -3,7 +3,7 @@ import test from "node:test";
 import { handleHubRoute } from "../src/hub.ts";
 import { HUB_LOGIC_JS } from "../src/hubPage.ts";
 import type { Env } from "../src/types.ts";
-import { switchboardPanel, switchboardWatchdogPanel } from "../src/hubPanels.ts";
+import { isSwitchboardExpectedRunning, switchboardPanel, switchboardWatchdogPanel } from "../src/hubPanels.ts";
 
 const START = Date.UTC(2026, 11, 22);
 const QUIET = 5 * 60_000;
@@ -68,4 +68,33 @@ test("the summary route shows the unreadable warning under an R2 error", async (
   assert.deepEqual(switchboard_watchdog, {
     title: "Switchboard monitor unreadable", detail: "Its stored state could not be checked",
   });
+});
+
+test("SWITCHBOARD_EXPECT_RUNNING=false silences warnings while unset/true keeps monitoring", () => {
+  assert.equal(isSwitchboardExpectedRunning(undefined), true);
+  assert.equal(isSwitchboardExpectedRunning("true"), true);
+  assert.equal(isSwitchboardExpectedRunning("false"), false);
+  assert.equal(isSwitchboardExpectedRunning("0"), false);
+  assert.equal(isSwitchboardExpectedRunning("off"), false);
+  assert.equal(switchboardPanel(null, START, { expectRunning: false }), null);
+  assert.equal(
+    switchboardPanel({ heartbeat: { lastHeartbeatAt: iso(START) }, backupOverdue: true }, START + QUIET, { expectRunning: false }),
+    null,
+  );
+  assert.equal(switchboardPanel(null, START, { expectRunning: true })?.title, "Switchboard monitor unreadable");
+});
+
+test("the summary route suppresses switchboard_watchdog when SWITCHBOARD_EXPECT_RUNNING=false", async () => {
+  const env = {
+    SWITCHBOARD_EXPECT_RUNNING: "false",
+    BACKUPS_R2: {
+      get: async () => { throw new Error("synthetic R2 failure"); },
+      head: async () => { throw new Error("synthetic R2 failure"); },
+      list: async () => { throw new Error("synthetic R2 failure"); },
+    },
+  } as unknown as Env;
+  const url = new URL("https://hub.joshsimpson.me/hub-api/summary");
+  const res = await handleHubRoute(new Request(url), env, url, {} as Parameters<typeof handleHubRoute>[3]);
+  const { switchboard_watchdog } = await res.json() as { switchboard_watchdog: unknown };
+  assert.equal(switchboard_watchdog, null);
 });

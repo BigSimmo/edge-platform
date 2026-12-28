@@ -217,10 +217,11 @@ describe("B3 shared case parity: hub core check and stricter store_send egress",
 
   it("vendors canonical patient-filter.mjs with source sha and runs Worker-safe without Node builtins", () => {
     const filterPath = fileURLToPath(new URL("../src/vendor/patient-filter.mjs", import.meta.url));
+    const dtsPath = fileURLToPath(new URL("../src/vendor/patient-filter.d.mts", import.meta.url));
     const patternsPath = fileURLToPath(new URL("../src/vendor/sensitive-patterns.json", import.meta.url));
-    const header = readFileSync(filterPath, "utf8").slice(0, 600);
-    assert.match(header, /BigSimmo\/ai-rules/i, "vendored patient-filter.mjs must record source repo");
-    assert.match(header, /[0-9a-f]{7,40}/i, "vendored patient-filter.mjs must record source sha");
+    const header = readFileSync(dtsPath, "utf8").slice(0, 600);
+    assert.match(header, /BigSimmo\/ai-rules/i, "vendored patient-filter.d.mts must record source repo");
+    assert.match(header, /[0-9a-f]{7,40}/i, "vendored patient-filter.d.mts must record source sha");
 
     const script = `
       import assert from 'node:assert/strict';

@@ -29,6 +29,8 @@ export const IMPACTS: Readonly<Record<string, string>> = Object.freeze({
   hermes: "Hermes cloud coordination and phone messaging stop",
   "hermes-cloud": "Hermes cloud coordination and phone messaging stop",
   "edge-hub": "This hub, check-ins and ESTOP stop being recorded",
+  "cloudflare-edge": "This hub, check-ins and ESTOP stop being recorded",
+  "page-fetch": "Daily read-only public page fetching stops",
   cloudflare: "Edge hub changes and deploy checks can't be seen",
   "outlook-local": "Agents can't read or draft Outlook mail",
   notion: "Notion pages and docs can't be read or updated by agents",

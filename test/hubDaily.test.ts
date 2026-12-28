@@ -253,5 +253,106 @@ describe("Hub daily checks switched on (A11-24, A27-5)", () => {
     ]);
     assert.equal(JSON.stringify(report).includes(secretToken), false);
     assert.equal(seenUrls.length, 6);
+    assert.equal(report.checked_at, new Date(now).toISOString());
+  });
+
+  it("runs optional A13 worker probes and daily page-fetch probe while blocking prescribing.tools", async (t) => {
+    const stored = new Map<string, string>();
+    const seen: string[] = [];
+    t.mock.method(globalThis, "fetch", async (input: string | URL, init?: RequestInit) => {
+      const u = String(input);
+      seen.push(u);
+      assert.equal(init?.method, "GET");
+      assert.equal(init?.redirect, "manual");
+      if (u.startsWith("https://mcp-")) {
+        assert.equal(new Headers(init?.headers).get("CF-Access-Client-Id"), "cid");
+        assert.equal(new Headers(init?.headers).get("CF-Access-Client-Secret"), "csec");
+        return Response.json({ ok: true });
+      }
+      if (u === "https://psychiatry.tools/" || u === "https://psychiatry.tools") return new Response("<html>ok</html>", { status: 200 });
+      return new Response("unexpected", { status: 404 });
+    });
+    const env = {
+      HUB_REGISTRY_CHECKS: JSON.stringify({
+        agents: [],
+        connections: ["josh-mcp-broker", "josh-mcp-comms", "josh-mcp-control", "josh-estate-mcp-portal", "page-fetch"],
+        expiries: [],
+      }),
+      OAUTH_KV: {
+        get(key: string, type?: string) { const v = stored.get(key); return v && type === "json" ? JSON.parse(v) : v ?? null; },
+        put(key: string, value: string) { stored.set(key, value); },
+        delete(key: string) { stored.delete(key); },
+      },
+      HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null }) },
+      CF_ACCESS_CLIENT_ID: "cid",
+      CF_ACCESS_CLIENT_SECRET: "csec",
+      MCP_BROKER_HEALTH_URL: "https://mcp-broker.joshsimpson.me/health",
+      MCP_COMMS_HEALTH_URL: "https://mcp-comms.joshsimpson.me/health",
+      MCP_CONTROL_HEALTH_URL: "https://mcp-control.joshsimpson.me/health",
+      MCP_PORTAL_HEALTH_URL: "https://mcp-portal.joshsimpson.me/health",
+    } as unknown as Env;
+    await runHubDailyChecks(env, async () => [], now);
+    const report = JSON.parse(stored.get("hub-daily:report")!);
+    assert.deepEqual(report.connections, [
+      { id: "josh-mcp-broker", state: "ok" },
+      { id: "josh-mcp-comms", state: "ok" },
+      { id: "josh-mcp-control", state: "ok" },
+      { id: "josh-estate-mcp-portal", state: "ok" },
+      { id: "page-fetch", state: "ok" },
+    ]);
+    assert.equal(seen.length, 5);
+
+    // Blocked prescribing.tools host must never be fetched
+    const blockedEnv = {
+      ...env,
+      PAGE_FETCH_PROBE_URL: "https://prescribing.tools",
+    } as unknown as Env;
+    await runHubDailyChecks(blockedEnv, async () => [], now + 86_400_000);
+    assert.equal(seen.some((u) => u.includes("prescribing.tools")), false);
+    const blockedReport = JSON.parse(stored.get("hub-daily:report")!);
+    assert.equal(blockedReport.connections.find((c: { id: string }) => c.id === "page-fetch")?.state, "unconfigured");
+  });
+
+  it("uses MCP_GATEWAY_HEALTH_URL when set and rejects oversized outlook/paperclip probe bodies", async (t) => {
+    const stored = new Map<string, string>();
+    const seenUrls: string[] = [];
+    const oversized = JSON.stringify({ pad: "x".repeat(70 * 1024) });
+    t.mock.method(globalThis, "fetch", async (input: string | URL) => {
+      const u = String(input);
+      seenUrls.push(u);
+      if (u === "https://gateway-override.example.test/health") return Response.json({ ok: true });
+      if (u === "https://mail.example.test/mcp") return new Response(oversized, { status: 200 });
+      return new Response("unexpected", { status: 404 });
+    });
+    const env = {
+      HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null }) },
+      HUB_REGISTRY_CHECKS: JSON.stringify({ agents: [], connections: ["josh-gateway", "outlook-local", "paperclip"], expiries: [] }),
+      OAUTH_KV: {
+        get(key: string, type?: string) { const v = stored.get(key); return v && type === "json" ? JSON.parse(v) : v ?? null; },
+        put(key: string, value: string) { stored.set(key, value); },
+        delete(key: string) { stored.delete(key); },
+      },
+      MCP_GATEWAY_HEALTH_URL: "https://gateway-override.example.test/health",
+      MAIL_MCP_URL: "https://mail.example.test",
+      MAIL_MCP_TOKEN: "fixture",
+      CF_ACCESS_CLIENT_ID: "cid",
+      CF_ACCESS_CLIENT_SECRET: "csec",
+      PAPERCLIP_API_KEY: "shared-fixture",
+      PAPERCLIP_ALERTS_API_KEY: "dedicated-fixture",
+      PAPERCLIP_PUBLIC_URL: "https://paperclip.example.test",
+      PAPERCLIP_COMPANY_ID: "company",
+      PAPERCLIP_SERVICE: { async fetch(_url: string, init?: RequestInit) {
+        if (init?.method === "POST") return Response.json({ id: "t1" });
+        return new Response(oversized, { status: 200 });
+      } },
+    } as unknown as Env;
+    await runHubDailyChecks(env, async () => [], now);
+    const report = JSON.parse(stored.get("hub-daily:report")!);
+    assert.deepEqual(seenUrls.sort(), ["https://gateway-override.example.test/health", "https://mail.example.test/mcp"]);
+    assert.deepEqual(report.connections, [
+      { id: "josh-gateway", state: "ok" },
+      { id: "outlook-local", state: "failed" },
+      { id: "paperclip", state: "failed" },
+    ]);
   });
 });

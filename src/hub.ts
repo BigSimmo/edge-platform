@@ -60,8 +60,8 @@ import { buildDocsRegisterView, isDocsRegisterCheckin } from "./docsRegister";
 import { readBackupsOpen, readRealDrill } from "./backupGate";
 import { readPaperclipBackupView } from "./paperclipBackups";
 import { readRegistryStatus } from "./registryStatus";
-import { decisionBatch, pcHealth, systemMap, withReasons } from "./hubInsights";
-import { BACKUP_MAX_AGE_H, backupKindOf, backupKinds, backupMaxAgeHours, buildOpenWork, collectNeedsYou, NEEDS_YOU_MAX_AGE_MS, needsSnapshot, newestRegular, truncateNeedsYou, expiryRadar, mergeRegistryExpiry, pendingPrompts, rulesNeeds, switchboardPanel, WEEKLY_BACKUP_MAX_AGE_H } from "./hubPanels";
+import { decisionBatch, pcHealth, systemMap, withReasons, type DailyChecksLite } from "./hubInsights";
+import { BACKUP_MAX_AGE_H, backupKindOf, backupKinds, backupMaxAgeHours, buildOpenWork, collectNeedsYou, isSwitchboardExpectedRunning, NEEDS_YOU_MAX_AGE_MS, needsSnapshot, newestRegular, truncateNeedsYou, expiryRadar, mergeRegistryExpiry, pendingPrompts, rulesNeeds, switchboardPanel, WEEKLY_BACKUP_MAX_AGE_H } from "./hubPanels";
 import { readSwitchboardAgents } from "./switchboardAgents";
 import { readSwitchboardWatch } from "./switchboardMonitor";
 import { parseMetrics, storeMetrics, validateMetrics, type PcMetrics } from "./pcMetrics";
@@ -563,7 +563,11 @@ export async function buildHubSummary(env: Env, nowMs = Date.now(), owner = fals
     owner_tasks: owner ? needs_full.owner_tasks : { known: false, items: [] },
     agent_work,
     pc_health: pcHealth(allCheckins, nowMs),
-    system_map: systemMap(registry as unknown as Record<string, unknown>, allCheckins, monitorItems),
+    system_map: systemMap(registry as unknown as Record<string, unknown>, allCheckins, monitorItems, {
+      dailyChecks: daily.value as DailyChecksLite | null,
+      agentWork: agent_work,
+      nowMs,
+    }),
     open_work: buildOpenWork(cache.value, nowMs, owner),
     prompts,
     incidents: incidentList.value ?? { open: [], ...(incidentList.error ? { error: incidentList.error } : {}) },
@@ -729,6 +733,30 @@ export async function publishPulledSourceCheckin(env: Env, source: { state: stri
   return true;
 }
 
+/** Zero-cost D1 self-check-in for the Edge Hub worker itself, called from the 5-min cron. Respects the 200-ID cap. */
+export async function recordEdgeSelfCheckins(env: Env, nowMs = Date.now()): Promise<{ recorded: string[]; skipped: string[] }> {
+  const entries = [
+    { agent: "edge-hub", kind: "connection", host: "cloudflare-edge", status: "ok", interval_min: 10, lane: "system", note: "Edge Hub 5-min cron active" },
+    { agent: "cloudflare-edge", kind: "service", host: "cloudflare-edge", status: "ok", interval_min: 10, lane: "system", note: "Cloudflare Edge Hub worker active" },
+  ] as const;
+  const recorded: string[] = [];
+  const skipped: string[] = [];
+  for (const entry of entries) {
+    try {
+      await recordCheckin(env, validateCheckin(entry as unknown as Record<string, unknown>), nowMs);
+      recorded.push(entry.agent);
+    } catch (err) {
+      const code = err instanceof Error ? err.message : String(err);
+      if (code === "too_many_agents" || code === "ops_db_unavailable") {
+        skipped.push(entry.agent);
+        continue;
+      }
+      throw err;
+    }
+  }
+  return { recorded, skipped };
+}
+
 export async function hubV3Cycle(env: Env, opts: { hourly: boolean; onHourlyFailure?: () => void }, nowMs = Date.now()) {
   const source = await refreshRulesSource(env, { nowMs });
   await publishPulledSourceCheckin(env, source, nowMs).catch(() => false);
@@ -867,7 +895,13 @@ export async function handleHubRoute(request: Request, env: Env, url: URL, auth:
     const [summary, watch, talkers] = await Promise.all([
       buildHubSummary(env, nowMs, owner), safe(() => readSwitchboardWatch(env, nowMs)), safe(() => readSwitchboardAgents(env, nowMs)),
     ]);
-    return jsonResponse({ ...summary, switchboard_watchdog: switchboardPanel(watch.value, nowMs), switchboard_agents: { known: talkers.error === undefined, report: talkers.value } }, 200, { "cache-control": "no-store" });
+    return jsonResponse({
+      ...summary,
+      switchboard_watchdog: switchboardPanel(watch.value, nowMs, {
+        expectRunning: isSwitchboardExpectedRunning(env.SWITCHBOARD_EXPECT_RUNNING),
+      }),
+      switchboard_agents: { known: talkers.error === undefined, report: talkers.value },
+    }, 200, { "cache-control": "no-store" });
   }
   if (url.pathname === "/hub-api/v3") return jsonResponse(await buildHubV3(env));
   if (url.pathname === "/hub-api/ledger") return jsonResponse(await loadLedger(env), 200, { "cache-control": "no-store" });

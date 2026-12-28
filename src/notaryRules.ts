@@ -44,6 +44,10 @@ export function ownerOnly(texts: unknown[], idents: unknown[] = []): boolean {
 
 const BARE_YES_RE = /^(?:yes|yep|yeah|y|ok|okay|sure)$/;
 const YES_RE = /^(?:(?:i )?approve[ds]?|yes|yep|yeah|y|ok|okay|go ahead|go|do it|proceed|confirmed?|sure|please do|please (?:merge|approve|go ahead|proceed))\b/;
+// Josh, 27 Dec 2026: his own typed permission counts even when he does not say "approve" or "override".
+// Still only a grant he writes himself: quoted or relayed wording stays refused by QUOTE_RE and the event checks.
+const EXPLICIT_GRANT_RE = /\b(?:i (?:hereby )?give(?: you)?(?: my)? explicit permission|you have my (?:explicit )?permission|i grant(?: you)?(?: my)? explicit permission|explicit permission(?: to)?|override (?:the |this |that )?blockers?)\b/;
+const EXPLICIT_GRANT_STRIP_RE = /\b(?:i (?:hereby )?give(?: you)?(?: my)? explicit permission|you have my (?:explicit )?permission|i grant(?: you)?(?: my)? explicit permission|explicit permission(?: to)?|override(?: the| this| that)? blockers?)\b/giu;
 const SAFE_IDIOM_RE = /\bno need to ask(?: me)? again\b|\bdon t need to ask(?: me)? again\b/g;
 const NO_RE = /\b(no|nope|nah|not|dont|wont|cant|[0-9a-z_]+n t|do not|never|stop|wait|hold|cancel|decline|reject|later|maybe|unsure|undo)\b/;
 // Words that turn a yes into its opposite ("yes, keep the backup bucket" answering "delete it?"). One counts as plain
@@ -122,7 +126,8 @@ export function affirmative(text: string, action = ""): boolean {
   if (mixedScript(t) || NEG_EMOJI_RE.test(t) || SARCASM_RE.test(t)) return false;
   const cleaned = n.replace(SAFE_IDIOM_RE, " ").replace(/\s+/g, " ").trim();
   const asked = new Set(norm(action).split(" "));
-  return cleaned.length > 0 && YES_RE.test(cleaned) && !NO_RE.test(cleaned) && !CONDITIONAL_RE.test(cleaned) &&
+  const granted = YES_RE.test(cleaned) || EXPLICIT_GRANT_RE.test(cleaned);
+  return cleaned.length > 0 && granted && !NO_RE.test(cleaned) && !CONDITIONAL_RE.test(cleaned) &&
     (n.match(CONTRARY_RE) ?? []).every((w) => asked.has(w));
 }
 
@@ -131,7 +136,7 @@ const MEANT_YES_RE = /^(i (do )?(approve|agree|confirm)|absolutely|definitely|yu
 /** He meant yes, whether or not it counts: wider than affirmative(), and used only to tell him when it did not count. */
 export function meantYes(text: string): boolean {
   const n = norm(text);
-  return YES_RE.test(n) || MEANT_YES_RE.test(n) || /^\s*(\u{1F44D}|\u{1F44C}|\u2705|\u2714)/u.test(text || "");
+  return YES_RE.test(n) || MEANT_YES_RE.test(n) || EXPLICIT_GRANT_RE.test(n) || /^\s*(\u{1F44D}|\u{1F44C}|\u2705|\u2714)/u.test(text || "");
 }
 
 const HARD_HINTS: [string, RegExp][] = [
@@ -187,6 +192,13 @@ export interface OwnerEvent {
   edited: boolean;
   inbound?: boolean;
   replyTo?: string;
+}
+
+function dangerousGitAsk(ask: Pick<Ask, "target" | "step" | "question">, text: string): boolean {
+  const asked = `${ask.step} ${ask.target} ${ask.question}`;
+  const blob = `${asked} ${text}`;
+  if (/\bforce[\s._-]?push\b/i.test(blob) || /\badmin[\s._-]?merge\b/i.test(blob)) return true;
+  return /\bpush\b/i.test(asked) && /\bmain\b/i.test(asked);
 }
 
 export function hardLineOf(ask: Pick<Ask, "hardLine" | "target" | "step" | "question">): string | null {
@@ -411,7 +423,9 @@ export function isPlainApproval(text: string, ask: Pick<Ask, "target" | "step" |
   ) {
     return false;
   }
-  let rest = cleanRefText(text).replace(NO_ASK_AGAIN_RE, " ").toLowerCase();
+  const granted = EXPLICIT_GRANT_RE.test(norm(text));
+  let rest = cleanRefText(text).replace(NO_ASK_AGAIN_RE, " ").replace(EXPLICIT_GRANT_STRIP_RE, " ").toLowerCase();
+  if (granted) rest = rest.replace(/\band\b/g, " ");
   const target = String(ask.target ?? "").trim();
   const known = new Set(prRefs(target).refs.map((r) => r.num));
   let named = Boolean(target) && exactTargetRe(target).test(rest);
@@ -582,11 +596,24 @@ const NOT_STOP_RE = new RegExp(String.raw`^(?:no+ (?:worries|worry|problem|probl
 // "cancel the meeting" or "pause the music" is an errand; "cancel the merge" is a stop.
 const ERRAND_RE = /^(?:cancel|pause|stop|hold|halt) the (?!merge|deploy|deployment|release|push|pr\b|build|rollout|change|upgrade|restart|delete|send|approval|job|run\b)\w+/;
 // A go-ahead he negates ("don't merge it", "not fine") is no go-ahead.
-const GO_AHEAD_RE = /(?<!\b(?:\w+ t|dont|didnt|isnt|havent|wasnt|not|never)(?: \w+)? )\b(?:yes|yeah|yep|go ahead|proceed|ship it|merge it|fine|all good|approved?|approve|lgtm|looks good|that s ok)\b/g;
+const GO_AHEAD_RE = /(?<!\b(?:\w+ t|dont|didnt|isnt|havent|wasnt|not|never)(?: \w+)? )\b(?:yes|yeah|yep|go ahead|proceed|ship it|merge it|fine|all good|approved?|approve|lgtm|looks good|that s ok|i (?:hereby )?give(?: you)?(?: my)? explicit permission|you have my (?:explicit )?permission|i grant(?: you)?(?: my)? explicit permission|override (?:the |this |that )?blockers?)\b/g;
+const CONDITIONAL_GO_AHEAD_RE = /\b(?:until|unless|when|if|once|after|will|later)\b/;
 
 function lastIndex(re: RegExp, text: string): number {
   let last = -1;
   for (const m of text.matchAll(re)) last = m.index ?? last;
+  return last;
+}
+
+/** A later go-ahead only wins when it is a current yes, not a future or conditional mention of permission. */
+function lastGoAheadIndex(text: string): number {
+  let last = -1;
+  for (const m of text.matchAll(GO_AHEAD_RE)) {
+    const at = m.index ?? 0;
+    const window = text.slice(Math.max(0, at - 48), at + m[0].length + 24);
+    if (CONDITIONAL_GO_AHEAD_RE.test(window) && /\b(?:permission|blockers?)\b/.test(m[0])) continue;
+    last = at;
+  }
   return last;
 }
 
@@ -611,7 +638,7 @@ export function meansStop(text: string): boolean {
   }
   if (!STRONG_STOP_RE.test(n) && !STOP_LEAD_RE.test(n) && !/\b(?:wait|stop)\b/.test(n)) return false;
   // The later of a stop and a go-ahead is what he means.
-  return lastIndex(STOP_WORD_RE, n) >= lastIndex(GO_AHEAD_RE, n);
+  return lastIndex(STOP_WORD_RE, n) >= lastGoAheadIndex(n);
 }
 
 export class Declined extends Error {
@@ -643,6 +670,8 @@ export function checkTelegramEvent(ev: OwnerEvent, ask: Ask, ownerIds: Set<strin
   }
   if (ESTOP_RE.test(ev.text) || ask.step === "estop-release" ||
       ownerOnly([ev.text, ask.question], [ask.target, ask.step])) throw new Declined("estop-josh-only");
+  // Typed permission is not a skeleton key for force-push, admin merge, or a push straight to main.
+  if (EXPLICIT_GRANT_RE.test(norm(ev.text)) && dangerousGitAsk(ask, ev.text)) throw new Declined("not-affirmative");
   const hard = hardLineOf(ask);
   if (hard && !HARD_LINES.has(hard)) throw new Declined("unknown-hard-line");
   const directReply = Boolean(ev.replyTo && ev.replyTo === ask.requestId);

@@ -6,7 +6,7 @@ import { isRetiredMonitorTarget, observedMonitorStatus } from "./monitorStatus";
 import { checkPaperclipBackupFreshness } from "./paperclipBackups";
 import { AgentCredits, type CreditsLogLine, type OutOfCredits } from "./agentCredits";
 import { listPaperclipAgents, paperclipRunReader } from "./alertBridge";
-import { failuresBeforeAlert, pcLinkDown } from "./pcLink";
+import { failuresBeforeAlert, PC_LINK_TARGETS, pcLinkDown } from "./pcLink";
 import { lastChangeLine } from "./lastChange";
 import { PAPERCLIP_CACHE_MAX_AGE_MS, readPaperclipIssueCache, type PaperclipIssueCache } from "./paperclipIssueCache";
 import { buildStalledInboxAlert, INBOX_STALLED_MINUTES, isHealthOnly, isAlertsToPaperclipEnabled, type AlertEventInput } from "./alertEvents";
@@ -230,8 +230,39 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
   const summary = summaryRes.ok ? summaryRes.v : { monitors: [] as Array<{ target: string; last_ok: number; consecutive_failures: number; last_checked_at: string; last_code: number | null }>, inboxQueued: 0 };
   if (!summaryRes.ok) problems.push("hub state unavailable (health_state_unavailable)");
 
-  const pcRow = summary.monitors.find((m) => /^pc[-_]/i.test(m.target));
-  const pcObservation = pcRow ? observedMonitorStatus(pcRow, nowMs) : null;
+  const pcLinkRows = summary.monitors.filter((m) => PC_LINK_TARGETS.has(m.target));
+  let pcRow: (typeof summary.monitors)[number] | undefined;
+  let pcObservation: ReturnType<typeof observedMonitorStatus> | null = null;
+  if (pcLinkRows.length > 0) {
+    const observed = pcLinkRows.map((row) => ({ row, status: observedMonitorStatus(row, nowMs) }));
+    const up = observed.find((o) => o.status === "up");
+    const freshRows = observed
+      .filter((o) => o.status !== "stale" && o.status !== "unknown")
+      .map((o) => o.row);
+    const linkDown = pcLinkDown(
+      freshRows.map((m) => ({
+        target: m.target,
+        ok: Boolean(m.last_ok) || m.consecutive_failures < failuresBeforeAlert(m.target),
+        code: m.last_code,
+      })),
+    );
+    if (up) {
+      pcRow = up.row;
+      pcObservation = "up";
+    } else if (linkDown.length > 0) {
+      pcRow = observed.find((o) => linkDown.includes(o.row.target))?.row;
+      pcObservation = "down";
+    } else {
+      const stale = observed.find((o) => o.status === "stale");
+      if (stale) {
+        pcRow = stale.row;
+        pcObservation = "stale";
+      }
+    }
+  } else {
+    pcRow = summary.monitors.find((m) => /^pc[-_]/i.test(m.target));
+    pcObservation = pcRow ? observedMonitorStatus(pcRow, nowMs) : null;
+  }
   // A PC agent is only "asleep" when the PC is not seen awake: if the PC monitor reports it up, or hermes-local
   // (the PC's own heartbeat, the same fallback the PC row below uses) beat in the last 15 minutes, a quiet PC agent is red.
   const localBeat = agentRes.ok

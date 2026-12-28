@@ -16,7 +16,7 @@ Structure shows the generated estate inventory inside the existing authenticated
 Agent records join check-ins by ID; entries without a check-in show that explicitly.
 
 The snapshot in `src/estate-registry.generated.json` was built from agent-estate
-revision `876e86d77754775827fe52185d99a2927c3b9afc`. To refresh it, use a clean
+revision `6e8e850f08b356b86346812830c9612701a96842`. To refresh it, use a clean
 checkout of the reviewed registry revision and run:
 
 ```sh
@@ -38,7 +38,7 @@ Record the new revision here and include the generated change in the same PR.
 3. If it shows signed out later, open it and sign in again; the page and icon are cached, status data is always fetched live (never cached).
 
 ## Check-ins
-`POST /api/checkin` (Bearer `EDGE_HUB_TOKEN`) or MCP tool `edge_checkin`. One row per id in D1 `agent_checkins`, overwritten each time (no growth; max 200 ids).
+`POST /api/checkin` (Bearer `EDGE_HUB_TOKEN` or per-agent `HUB_CHECKIN_KEYS`) or MCP tool `edge_checkin` (per-agent `HUB_CHECKIN_KEYS` bearer bound to a heartbeat-allowlisted profile; shared `EDGE_HUB_TOKEN` cannot call `edge_checkin` on `/mcp`). One row per id in D1 `agent_checkins`, overwritten each time (no growth; max 200 ids).
 
 ```json
 {"agent":"hermes-cloud","kind":"agent","lane":"system","status":"ok","interval_min":15,

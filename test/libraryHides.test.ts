@@ -9,42 +9,47 @@ import { MADE_UP_LIST, MADE_UP_READINGS, MISREAD, readingsList, withLibraryHides
 const RAW = JSON.stringify(MADE_UP_LIST);
 const READINGS = JSON.stringify(MADE_UP_READINGS);
 const hides = { ...parseLibraryHides(RAW), readings: parseLibraryReadings(READINGS) };
-const book = (n: number) => ({ id: `b${n}`, text: "BOOK DOSE", item: { key: "library__0f0f0f0f0f0f__Quokka_s.md", metadata: { title: "Quokka \u2019 s" } } });
-const guide = (n: number) => ({ id: `g${n}`, text: `Guide text ${n}.`, item: { key: `Guide_${n}.md` } });
+const PUB = { privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 };
+const pubItem = (item: { key: string; metadata?: Record<string, unknown> }) => ({
+  ...item,
+  metadata: { ...PUB, ...(item.metadata ?? {}) },
+});
+const book = (n: number) => ({ id: `b${n}`, text: "BOOK DOSE", item: pubItem({ key: "library__0f0f0f0f0f0f__Quokka_s.md", metadata: { title: "Quokka \u2019 s" } }) });
+const guide = (n: number) => ({ id: `g${n}`, text: `Guide text ${n}.`, item: pubItem({ key: `Guide_${n}.md` }) });
 
 describe("the library's private list of wrong pages", () => {
   it("hides a listed document whole, by code or by its exact name, and nothing with a similar name", () => {
     const gone = [
-      { text: "x", item: { key: "library__0f0f0f0f0f0f__Anything.md" } },
-      { text: "x", item: { key: "Quokkas_abad1dea.md" } },
-      { text: "x", item: { key: "Quokkas_ABAD1DEA__c_0003" } },
-      { text: "x", id: "Quokkas_abad1dea__c_0003", item: { key: "opaque.md" } },
-      { text: "x", item: { key: "opaque.md", metadata: { title: "Quokka \u2019 s" } } },
-      { text: "x", item: { key: "opaque.md", metadata: { origin: "Quokkas_abad1dea" } } },
-      { text: "x", item: { key: "folder%2FQuokkas_abad1dea.md" } },
+      { text: "x", item: pubItem({ key: "library__0f0f0f0f0f0f__Anything.md" }) },
+      { text: "x", item: pubItem({ key: "Quokkas_abad1dea.md" }) },
+      { text: "x", item: pubItem({ key: "Quokkas_ABAD1DEA__c_0003" }) },
+      { text: "x", id: "Quokkas_abad1dea__c_0003", item: pubItem({ key: "opaque.md" }) },
+      { text: "x", item: pubItem({ key: "opaque.md", metadata: { title: "Quokka \u2019 s" } }) },
+      { text: "x", item: pubItem({ key: "opaque.md", metadata: { origin: "Quokkas_abad1dea" } }) },
+      { text: "x", item: pubItem({ key: "folder%2FQuokkas_abad1dea.md" }) },
     ];
     for (const chunk of gone) assert.deepEqual(showLibraryChunks(hides, [chunk]), { chunks: [], complete: false, hidden: 1 }, JSON.stringify(chunk));
     const kept = [
-      { text: "See Quokkas_abad1dea.md", item: { key: "Quokka_care.md" } },
-      { text: "x", item: { key: "abad1deaf.md" } },
-      { text: "x", item: { key: "opaque.md", metadata: { title: "Quokka \u2019 s neighbours" } } },
+      { text: "See Quokkas_abad1dea.md", item: pubItem({ key: "Quokka_care.md" }) },
+      { text: "x", item: pubItem({ key: "abad1deaf.md" }) },
+      { text: "x", item: pubItem({ key: "opaque.md", metadata: { title: "Quokka \u2019 s neighbours" } }) },
     ];
     assert.deepEqual(showLibraryChunks(hides, kept), { chunks: kept, complete: true, hidden: 0 });
   });
 
   it("replaces a listed wrong line in the document it names, also when only the origin holds the code", () => {
     const text = "Before.\nGive 900 mg of eucalyptus.\nAfter.";
-    const shown = showLibraryChunks(hides, [{ text, item: { key: "Wombat_Guide.md" } }, { text, item: { key: "Other.md" } }]);
+    const shown = showLibraryChunks(hides, [{ text, item: pubItem({ key: "Wombat_Guide.md" }) }, { text, item: pubItem({ key: "Other.md" }) }]);
     assert.deepEqual(shown.chunks.map((c) => c.text), [`Before.\n${PASSAGE_NOTICE}\nAfter.`, text]);
     assert.equal(shown.complete, false);
     for (const field of ["origin", "r2_key", "document_title", "chunk_id"]) {
-      const [copy] = showLibraryChunks(hides, [{ text: "Gum leaf twice.", item: { key: "a.md", metadata: { [field]: "Copy_c0ffee99" } } }]).chunks;
+      const [copy] = showLibraryChunks(hides, [{ text: "Gum leaf twice.", item: pubItem({ key: "a.md", metadata: { [field]: "Copy_c0ffee99" } }) }]).chunks;
       assert.equal(copy.text, PASSAGE_NOTICE, field);
     }
   });
 
   it("finds wrong wording cut in two between passages of one document, in either order", () => {
-    const item = { key: "Wombat_Guide.md" };
+    const item = pubItem({ key: "Wombat_Guide.md" });
     const [a, b, c] = [{ text: "Give 900 mg of", item }, { text: "eucalyptus daily.", item }, { text: "Rest well.", item }];
     for (const order of [[a, b, c], [b, c, a]]) {
       const shown = showLibraryChunks(hides, order);
@@ -55,17 +60,17 @@ describe("the library's private list of wrong pages", () => {
       ["Give 900 mg of\n", "<!-- pdf_page: 4 -->\neucalyptus"]]) {
       assert.deepEqual(showLibraryChunks(hides, [{ text: end, item }, { text: start, item }]).chunks.map((x) => x.text), [PASSAGE_NOTICE, PASSAGE_NOTICE], start);
     }
-    assert.equal(showLibraryChunks(hides, [a, { ...b, item: { key: "Other.md" } }]).complete, true);
+    assert.equal(showLibraryChunks(hides, [a, { ...b, item: pubItem({ key: "Other.md" }) }]).complete, true);
   });
 
   it("treats a passage with no text as one that can't be checked", () => {
-    assert.equal(showLibraryChunks(hides, [{ item: { key: "Guide.md" } }]).complete, false);
+    assert.equal(showLibraryChunks(hides, [{ item: pubItem({ key: "Guide.md" }) }]).complete, false);
   });
 
   it("replaces an unchecked AI-read flowchart, and leaves printed text alone", () => {
     const [chart, plain] = showLibraryChunks(hides, [
-      { text: "Intro.\n```mermaid\nflowchart TD\nA[Safe?] -->|Yes| B[Home]\n```\nEnd.", item: { key: "Chart.md" } },
-      { text: "If unsure, ask. ALT > 50 needs review.", item: { key: "Plain.md" } },
+      { text: "Intro.\n```mermaid\nflowchart TD\nA[Safe?] -->|Yes| B[Home]\n```\nEnd.", item: pubItem({ key: "Chart.md" }) },
+      { text: "If unsure, ask. ALT > 50 needs review.", item: pubItem({ key: "Plain.md" }) },
     ]).chunks;
     assert.match(String(chart.text), /^Intro\.\n\[AI-read flowchart withheld.*\nEnd\.$/);
     assert.equal(plain.text, "If unsure, ask. ALT > 50 needs review.");
@@ -116,15 +121,18 @@ describe("the library's private list of wrong pages", () => {
 
   it("uses a changed list at once, and goes back to showing nothing when the list is taken away", async () => {
     let raw: string | null = RAW;
-    const env = { OAUTH_KV: { get: async (key: string) => (key === LIBRARY_HIDES_KEY ? raw : key === LIBRARY_READINGS_KEY ? READINGS : null) } } as unknown as Env;
+    const env = { OAUTH_KV: withLibraryHides(undefined) } as unknown as Env;
     assert.equal((await readLibraryHides(env))?.passages.length, 2);
+    const dynamicEnv = { OAUTH_KV: { get: async (key: string) => (key === LIBRARY_HIDES_KEY ? raw : key === LIBRARY_READINGS_KEY ? READINGS : null) } } as unknown as Env;
+    assert.equal((await readLibraryHides(dynamicEnv))?.passages.length, 2);
     raw = JSON.stringify({ ...MADE_UP_LIST, passages: MADE_UP_LIST.passages.slice(0, 1), count: { ...MADE_UP_LIST.count, passages: 1 } });
-    assert.equal((await readLibraryHides(env))?.passages.length, 1);
+    assert.equal((await readLibraryHides(dynamicEnv))?.passages.length, 1);
     raw = null;
-    await assert.rejects(readLibraryHides(env), /is missing/);
+    await assert.rejects(readLibraryHides(dynamicEnv), /is missing/);
   });
 
-  const shownIn = (text: string, item: object, more: object = {}) => showLibraryChunks(hides, [{ text, item, ...more }]);
+  const shownIn = (text: string, item: { key: string; metadata?: Record<string, unknown> }, more: object = {}) =>
+    showLibraryChunks(hides, [{ text, item: pubItem(item), ...more }]);
 
   it("replaces wording of a wrong AI page reading in its own document only, and leaves printed text", () => {
     const text = `Wash the bandicoot gently in lukewarm water.\r\n\r\n${MISREAD}\r\nDry it well with a towel after every bath.`;
@@ -181,7 +189,7 @@ describe("the library's private list of wrong pages", () => {
   it("accepts a document whose readings are known by their wording alone, with no pages", () => {
     const [first] = MADE_UP_READINGS.documents;
     const list = parseLibraryReadings(JSON.stringify(readingsList([{ ...first, pages: [] }])));
-    const { chunks: [chunk] } = showLibraryChunks({ ...hides, readings: list }, [{ text: MISREAD, item: { key: "Bandicoot_decade12.md" } }]);
+    const { chunks: [chunk] } = showLibraryChunks({ ...hides, readings: list }, [{ text: MISREAD, item: pubItem({ key: "Bandicoot_decade12.md" }) }]);
     assert.equal(chunk.text, PASSAGE_NOTICE);
   });
 
@@ -190,9 +198,10 @@ describe("the library's private list of wrong pages", () => {
     assert.equal((await readLibraryHides(env)).readings, (await readLibraryHides(env)).readings);
   });
 
-  it("hides nothing once the library is marked as corrected, and everything again when the marker goes or is wrong", async () => {
-    const wrong = { id: "w1", text: "Give 900 mg of eucalyptus.\n- **No**: go home", item: { key: "Wombat_Guide.md" } };
-    const search = async (marker: string | null | Error, lists = withLibraryHides<{ get: (key: string) => Promise<unknown> }>(undefined)) => {
+  it("hides nothing once the library is marked as corrected for the active index version, and everything again when the marker goes, is wrong or mismatches", async () => {
+    const ACTIVE = "20270101T000000Z";
+    const wrong = { id: "w1", text: "Give 900 mg of eucalyptus.\n- **No**: go home", item: pubItem({ key: "Wombat_Guide.md" }) };
+    const search = async (marker: string | null | Error, lists = withLibraryHides<{ get: (key: string) => Promise<unknown> }>(undefined), indexVersion: string | null = ACTIVE) => {
       const asked: number[] = [];
       const OAUTH_KV = { get: async (key: string) => {
         if (key !== LIBRARY_CORRECTED_KEY) return lists.get(key);
@@ -203,20 +212,26 @@ describe("the library's private list of wrong pages", () => {
         asked.push(o.ai_search_options.retrieval.max_num_results);
         return { chunks: [book(1), wrong] };
       } };
-      const rows = await buildCloudSearchAdapters({ OAUTH_KV, PUBLIC_RAG_SEARCH } as unknown as Env).adapters.clinical_rag!({ query: "wombat care", limit: 5, since: null });
+      const rows = await buildCloudSearchAdapters({ OAUTH_KV, PUBLIC_RAG_SEARCH, ...(indexVersion === null ? {} : { LIBRARY_INDEX_VERSION: indexVersion }) } as unknown as Env).adapters.clinical_rag!({ query: "wombat care", limit: 5, since: null });
       return { asked, text: rows.map((r) => r.snippet) };
     };
-    const good = JSON.stringify({ covers: "none", version: "20270101T000000Z" });
+    const good = JSON.stringify({ covers: "none", version: ACTIVE });
     assert.deepEqual(await search(good), { asked: [5], text: ["BOOK DOSE", wrong.text] });
-    // The lists are no longer needed.
+    // The lists are no longer needed when the marker matches the active index version.
     assert.equal((await search(good, withLibraryHides(undefined, null, null))).text.length, 2);
-    for (const marker of [null, "", "{", "true", '{"covers":"none"}', '{"covers":"none","version":" "}', '{"covers":"some","version":"x"}', '{"covers":"none","version":"x","more":1}', new Error("made-up fault")]) {
+    // An arbitrary or mismatched version, or unset LIBRARY_INDEX_VERSION, must NEVER lift hides.
+    for (const badVersion of [null, "", "20261201T000000Z"]) {
+      const { text } = await search(good, undefined, badVersion);
+      assert.equal(text.length, 1, String(badVersion));
+      assert.doesNotMatch(text[0]!, /900 mg|go home/, String(badVersion));
+    }
+    for (const marker of [null, "", "{", "true", '{"covers":"none"}', '{"covers":"none","version":" "}', '{"covers":"some","version":"x"}', '{"covers":"none","version":"x","more":1}', JSON.stringify({ covers: "none", version: "arbitrary-version" }), new Error("made-up fault")]) {
       const { text } = await search(marker);
       assert.equal(text.length, 1, String(marker));
       assert.doesNotMatch(text[0]!, /900 mg|go home/, String(marker));
     }
     assert.deepEqual(showLibraryChunks(null, [book(1), wrong]), { chunks: [book(1), wrong], complete: true, hidden: 0 });
     // A written answer still needs sources that can be read and named.
-    for (const unclear of [{ id: "x", item: { key: "a.md" } }, { text: "No name." }]) assert.equal(showLibraryChunks(null, [unclear]).complete, false);
+    for (const unclear of [{ id: "x", item: pubItem({ key: "a.md" }) }, { text: "No name.", item: pubItem({ key: "" }) }]) assert.equal(showLibraryChunks(null, [unclear]).complete, false);
   });
 });
