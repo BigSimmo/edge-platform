@@ -22,11 +22,11 @@ const kv = (seed: Record<string, string> = {}) => {
   const m = new Map(Object.entries(seed));
   return { get: async (k: string) => m.get(k) ?? null, put: async (k: string, v: string) => void m.set(k, v), delete: async (k: string) => void m.delete(k), list: async () => ({ keys: [], list_complete: true, cursor: "" }) };
 };
-const env = (seed?: Record<string, string>) => ({ OAUTH_KV: withLibraryHides(kv(seed)), HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null }) }, MAIL_MCP_URL: "https://pc.example.test", MAIL_MCP_TOKEN: "pc-test", NOTION_SEARCH_TOKEN: "notion-test", DRIVE_SEARCH_SA_KEY: SA_KEY }) as unknown as Env;
+const env = (seed?: Record<string, string>, indexVersion?: string) => ({ OAUTH_KV: withLibraryHides(kv(seed)), ...(indexVersion ? { LIBRARY_INDEX_VERSION: indexVersion } : {}), HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null }) }, MAIL_MCP_URL: "https://pc.example.test", MAIL_MCP_TOKEN: "pc-test", NOTION_SEARCH_TOKEN: "notion-test", DRIVE_SEARCH_SA_KEY: SA_KEY }) as unknown as Env;
 const file = (name: string, extra: object = {}) => ({ id: `id-${name.length}`, name, parents: [ROOT], modifiedTime: "2026-12-20T00:00:00Z", webViewLink: "https://drive.google.com/file/d/x/view", mimeType: "text/plain", ...extra });
 
 type Reply = () => Response | Promise<Response>;
-async function search(w: { pc?: Reply; files?: Array<Record<string, any>>; page?: (token: string | null) => object; kv?: Record<string, string> }, sources = ["drive"]) {
+async function search(w: { pc?: Reply; files?: Array<Record<string, any>>; page?: (token: string | null) => object; kv?: Record<string, string>; indexVersion?: string }, sources = ["drive"]) {
   const direct: string[] = [];
   const real = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -42,7 +42,8 @@ async function search(w: { pc?: Reply; files?: Array<Record<string, any>>; page?
     return Response.json({ files: (w.files ?? []).filter((f) => !q.includes(`mimeType != '${f.mimeType}'`)) });
   }) as typeof fetch;
   try {
-    const out = await runSearchEverywhere(env(w.kv), { query: "lithium", sources }, { client: "dot-search", audit: () => {}, ...buildCloudSearchAdapters(env(w.kv)) });
+    const e = env(w.kv, w.indexVersion);
+    const out = await runSearchEverywhere(e, { query: "lithium", sources }, { client: "dot-search", audit: () => {}, ...buildCloudSearchAdapters(e) });
     return { out, direct, titles: out.results.map((r) => r.title) };
   } finally { globalThis.fetch = real; }
 }
@@ -69,7 +70,7 @@ const libraryEnv = (searchFn: (p: any) => Promise<unknown>) => {
     env: { OPS_DB: { prepare: (s: string) => stmt(s), batch: async () => [], exec: async () => {} }, OAUTH_KV: withLibraryHides({ ...store, get: async (k: string) => (k === LIBRARY_DAILY_KEY ? { query: "quokka garden", title: "Quokka Guide" } : null) }), HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null }) }, PUBLIC_RAG_SEARCH: { search: searchFn } } as unknown as Env,
   };
 };
-const hit = { chunks: [{ text: "x", item: { key: "k", metadata: { title: "Quokka Guide" } } }] };
+const hit = { chunks: [{ text: "x", item: { key: "k", metadata: { title: "Quokka Guide", privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 } } }] };
 
 describe("hub search, Needs-you and library: main faults", () => {
   it("a Drive shortcut does not show a file from outside the allowed folder", async () => {
@@ -117,11 +118,12 @@ describe("hub search, Needs-you and library: smaller faults", () => {
     const made = ["document_reader.pdf", "document_editable.docx"].map((title) => ({ source: "drive", title, path: `library/Depression_Algorithm/${title}`, snippet: "made-up preview" }));
     const pc = () => Response.json({ results: [...made, ...names.map((title) => ({ source: "drive", title, snippet: "made-up preview" }))], sources: { drive: { status: "ok" } } });
     const marked = { [LIBRARY_CORRECTED_KEY]: JSON.stringify({ covers: "none", version: "v" }) };
-    const shown = await search({ pc, kv: marked });
+    const shown = await search({ pc, kv: marked, indexVersion: "v" });
     assert.deepEqual(shown.titles, [names[0]]);
     assert.equal(shown.out.results[0]!.snippet, "");
-    assert.deepEqual((await search({ files: names.map((name) => file(name)), kv: marked })).titles, [names[0]]);
-    assert.deepEqual((await search({ pc, kv: { [LIBRARY_CORRECTED_KEY]: "{" } })).titles, []);
+    assert.deepEqual((await search({ files: names.map((name) => file(name)), kv: marked, indexVersion: "v" })).titles, [names[0]]);
+    assert.deepEqual((await search({ pc, kv: marked })).titles, []);
+    assert.deepEqual((await search({ pc, kv: { [LIBRARY_CORRECTED_KEY]: "{" }, indexVersion: "v" })).titles, []);
   });
   it("one failed library search is tried again before it pages", async () => {
     let calls = 0;

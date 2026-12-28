@@ -337,14 +337,18 @@ const UUID_SRC = "[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0
 const UUID_TAIL_SRC = "-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\\b";
 const ID_START_SRC = `(?:\\b|(?<=${UUID_SRC}))`;
 const ID_END_SRC = `(?:\\b|(?=${UUID_SRC}))`;
+const ID_SEP_SRC = "[ \\t\\u00a0\\u2000-\\u200a\\u202f\\u2010-\\u2013-]";
 // `(?=[A-Z])` only skips the UUID lookbehind where no UMRN can start; it does not change what matches.
-const WEBPAS_UMRN_SRC = `(?=[A-Z])${ID_START_SRC}(?:[G-Z]\\d{7}${ID_END_SRC}|[A-F]\\d{7}${ID_END_SRC}(?!${UUID_TAIL_SRC}))`;
+const WEBPAS_UMRN_SRC =
+  `(?=[A-Z])${ID_START_SRC}(?!S-1-\\d{1,2}-)` +
+  `(?:[G-Z](?:\\d{7}|${ID_SEP_SRC}{0,3}\\d(?:${ID_SEP_SRC}?\\d){6})${ID_END_SRC}` +
+  `|[A-F](?:\\d{7}|${ID_SEP_SRC}{0,3}\\d(?:${ID_SEP_SRC}?\\d){6})${ID_END_SRC}(?!${UUID_TAIL_SRC}))`;
 // The label may also sit glued straight after a complete UUID (`<uuid>MRN 1234567`). The `(?=[MU])` guard
-// keeps the UUID lookbehind to label starts only. Each whitespace run is followed by a required token, so the
-// optional parts cannot share whitespace and the match stays linear (no `\s*` runs back to back).
+// keeps the UUID lookbehind to label starts only. Each whitespace run is followed by a required token, and
+// ID_SEP_SRC is disjoint from `\d`, so the match stays linear (no backtracking across optional whitespace).
 const LABELLED_UMRN_MRN_SRC =
   `(?=[MU])${ID_START_SRC}(?:(?:UMRN|MRN|URN)\\s*(?:(?:no\\.?|number|#)\\s*)?|medical\\s+record\\s+number\\b\\s*)` +
-  `(?:[:#-]\\s*)?[A-Z]?\\d{5,10}${ID_END_SRC}`;
+  `(?:[:#-]\\s*)?(?:[A-Z]${ID_SEP_SRC}{0,3})?\\d(?:${ID_SEP_SRC}{0,3}\\d){4,9}${ID_END_SRC}`;
 const ANY_UMRN_FOR_PROXIMITY_RE = new RegExp(`(?:${LABELLED_UMRN_MRN_SRC}|${WEBPAS_UMRN_SRC})`, "gi");
 // Hub stricter rule: separate a UMRN glued directly onto a complete UUID so the canonical filter sees it too.
 // Works even when underscores/zero-width chars were normalised to spaces or two UUIDs sit back to back.

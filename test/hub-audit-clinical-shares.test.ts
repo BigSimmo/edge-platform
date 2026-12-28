@@ -116,7 +116,7 @@ describe("PR2 clinical safety hides, passages, readings, and RAG fail-closed", (
     const otherBookChunk = {
       id: "1234abcd-0000-4000-8000-0123456789ab",
       text: "Synthetic unrelated text",
-      item: { key: "abcd1234_other_book.md", metadata: { title: "Medicine" } },
+      item: { key: "abcd1234_other_book.md", metadata: { title: "Medicine", privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 } },
     };
     assert.equal(isWithheldChunk(otherBookChunk, hides.documents), false);
     const shownOther = showLibraryChunks(hides, [otherBookChunk]);
@@ -276,7 +276,7 @@ describe("PR2 clinical safety hides, passages, readings, and RAG fail-closed", (
           },
           async search() {
             searchCalls += 1;
-            return { chunks: [{ text: "Safe passage.", item: { key: "Safe.md" } }] };
+            return { chunks: [{ text: "Safe passage.", item: { key: "Safe.md", metadata: { privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 } } }] };
           },
         },
       } as unknown as Env;

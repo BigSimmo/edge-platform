@@ -704,6 +704,37 @@ test('owner override: the quoted words must name this PR and be newer than the l
   const later = [verdict('CHANGES', OLD, 1), words('override review on PR 7', 2), verdict('APPROVE', THIRD, 3), self];
   assert.equal(go2({ comments: later }).state, 'failure', 'posted before the last verdict');
 });
+test('owner override: Josh typed explicit permission naming this PR counts, quoted or unnamed wording does not', () => {
+  const self = { ...SELF, ...at(5) };
+  const two = [verdict('CHANGES', OLD, 1), verdict('CHANGES', THIRD, 2)];
+  for (const text of ['I give explicit permission to merge PR 7', 'you have my explicit permission to merge PR 7',
+    'override the blocker and merge PR 7', 'I approve merge of PR 7',
+    'I give explicit permission to override the review on PR 7', 'I give explicit permission to merge #7',
+    'I give explicit permission to merge PRs 6 and 7', 'approve PR 7', 'I approve PR 7', 'yes, merge PR 7',
+    'please merge PR 7', 'merge PR 7', 'I approve merging PR 7',
+    'permission granted for PR 7', 'permission granted to merge PR 7', 'explicit permission for PR 7',
+    'go ahead and merge PR 7']) {
+    assert.equal(go2({ comments: [...two, self, said(text, 3)] }).state, 'success', text);
+  }
+  for (const text of ['you have my explicit permission', 'I approve', 'I give explicit permission to merge PR 9', 'Josh said: approve PR 7',
+    'Josh said: I give explicit permission to merge PR 7', 'I give explicit permission to merge PR 7 if tests pass',
+    'I give explicit permission to force-push PR 7', 'I give explicit permission to admin merge PR 7',
+    'I give explicit permission to push PR 7 to main', 'I give explicit permission to review PR 7',
+    'I give explicit permission to test PR 7', 'I approve review of PR 7',
+    'I give explicit permission to merge PR 9, skip PR 7', 'I approve merge of PR 9, close PR 7',
+    'I give explicit permission to merge PR 9 instead of PR 7', 'I give explicit permission to merge PR 9, leave PR 7 open',
+    'I give explicit permission to merge PR 9, except PR 7', '> I give explicit permission to merge PR 7',
+    'PR 7 has a merge conflict', 'checking merge status of PR 7', 'merging PR 7 broke CI',
+    'Approve PR 9; PR 7 is broken', 'Approve PR 9, fixes #7', 'merge PR 7 is broken', 'merge PR 7 later maybe',
+    'permission granted', 'explicit permission', 'permission granted for PR 9', 'go ahead and merge PR 9',
+    'permission granted to review PR 7', 'explicit permission to test PR 7', 'go ahead and review PR 7',
+    'permission granted for PR 9; PR 7 is broken', 'explicit permission for PR 9, fixes #7',
+    'go ahead and merge PR 7 is broken', 'go ahead and merge PR 7 later maybe']) {
+    assert.equal(go2({ comments: [...two, self, said(text, 3)] }).state, 'failure', text);
+  }
+  const ownerWordsPr = { files: ['src/notaryRules.ts'], comments: [...two, self, said('I give explicit permission to merge PR 7', 3)] };
+  assert.equal(go2(ownerWordsPr).state, 'failure', 'hard-safety still needs a human OWNER JOSH-WORDS, not OWNER-OVERRIDE');
+});
 test('a PR of documents only: an approval survives an edit, and an edit is no proof that reviewed code changed', async () => {
   const doc = (line) => [{ filename: 'docs/estop.md', status: 'modified', patch: `@@ -5 +5 @@\n-x\n+${line}` }];
   const files = { [HEAD]: doc('new'), [OLD]: doc('old'), [THIRD]: [...doc('old'), { filename: 'a.mjs', status: 'added', patch: '@@ -0,0 +1 @@\n+x' }] };

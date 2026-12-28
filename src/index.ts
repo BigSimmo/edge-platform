@@ -64,7 +64,7 @@ import { handleHubLiveRead, isLiveReadPath } from "./hubLiveReads";
 import { handleVoiceNote } from "./voice";
 import { checkWatchers, listWatchers } from "./watchers";
 import { pruneOpsDb } from "./opsDb";
-import { checkHubSnapshotFreshness, checkPaperclipBackupFreshness } from "./paperclipBackups";
+import { checkHermesBackupFreshness, checkHubSnapshotFreshness, checkPaperclipBackupFreshness } from "./paperclipBackups";
 import { refreshPaperclipIssueCacheIfDue } from "./paperclipIssueCache";
 import { refreshMoneyIfDue } from "./hubMoney";
 import { runDependencyWatchIfDue } from "./dependencyWatch";
@@ -947,6 +947,14 @@ export default {
           checkHubSnapshotFreshness(env).catch(async (err) => {
             await reportWorkerCrash(env, "josh-edge-hub", err, {
               path: "scheduled:hub_snapshot_check",
+              status: 500,
+              outcome: "exception",
+            });
+            throw err;
+          }),
+          checkHermesBackupFreshness(env, { notify: true }).catch(async (err) => {
+            await reportWorkerCrash(env, "josh-edge-hub", err, {
+              path: "scheduled:hermes_backup_check",
               status: 500,
               outcome: "exception",
             });
