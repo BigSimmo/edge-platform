@@ -44,7 +44,7 @@ import { readAgentTalk } from "./agentTalk";
 import { PAPERCLIP_AUTH_ERROR, PAPERCLIP_KEY_REJECTED, PaperclipKeyRejected } from "./paperclipAuth";
 import registry from "./estate-registry.generated.json" with { type: "json" };
 import { servePwaAsset } from "./hubPwa";
-import { readRulesToken, loadRulesReport, recordRuleResults, reconcileRuleDrift, refreshRulesSource, repairsFromIssues, rulesDb, sameFingerprint, setManualTick, validateRuleResults } from "./hubRules";
+import { isRulesTrackedAgent, readRulesToken, loadRulesReport, recordRuleResults, reconcileRuleDrift, refreshRulesSource, repairsFromIssues, rulesDb, sameFingerprint, setManualTick, validateRuleResults } from "./hubRules";
 import { checkDocsOverdue, loadDocsReport, upsertDoc, validateDoc } from "./hubDocs";
 import { IMPACTS, impactFor } from "./impacts";
 import { moneyForHub } from "./hubMoney";
@@ -610,7 +610,7 @@ export function compareRules(rows: CheckinView[], nowIso: string) {
   };
   const source = rows.find((r) => r.agent === RULES_SOURCE_ID && r.kind === "source") ?? null;
   const canonical = source ? parse(source.rules_json) : null;
-  const reports = rows.filter((r) => r.kind !== "source" && r.kind !== "connection" && r.kind !== "service");
+  const reports = rows.filter((r) => isRulesTrackedAgent(r));
   const items = reports.map((r) => {
     const mine = parse(r.rules_json);
     if (!mine) return { agent: r.agent, state: "unreported" as const, drift: [] as string[], missing: [] as string[], rules_version: r.rules_version };

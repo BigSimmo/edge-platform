@@ -84,6 +84,8 @@ export default defineConfig({
       CLINICAL_RAG_TOKEN: bindings.secret(),
       ZOTERO_MCP_TOKEN: bindings.secret(),
       HEALTHCHECKS_HUB_PING_URL: bindings.secret(),
+      NOTION_SEARCH_TOKEN: bindings.secret(),
+      HUB_REGISTRY_CHECKS: bindings.secret(),
       SS_EDGE_HUB_TOKEN: bindings.secretsStoreSecret({
         storeId: "9b61e2a4c79046099a180290bca6dfcb",
         secretName: "EDGE_HUB_TOKEN",

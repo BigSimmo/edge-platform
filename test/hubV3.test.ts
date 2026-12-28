@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { observeCheckin, validateCheckin, buildHubV3, handleDocPost, handleRuleResultsPost, hubHostRouteAllowed, renderHubHtml } from "../src/hub.ts";
 import {
-  buildRulesReport, entriesFromTree, familyForPath, familyForReportedKey, loadRulesReport, reconcileRuleDrift, recordRuleResults,
+  buildRulesReport, entriesFromTree, familyForPath, familyForReportedKey, isRulesTrackedAgent, loadRulesReport, reconcileRuleDrift, recordRuleResults,
   refreshRulesSource, repairsFromIssues, sameFingerprint, setManualTick, validateRuleResults, readSourceMeta, rulesDb,
 } from "../src/hubRules.ts";
 import { buildDocsReport, checkDocsOverdue, hasOpenOverdueTask, upsertDoc, validateDoc, DOCS_TASK_KV_KEY } from "../src/hubDocs.ts";
@@ -155,6 +155,55 @@ describe("rules report: four checks", () => {
     assert.equal(m.get("codex"), "JOSA-5");
     assert.equal(m.has("hermes"), false);
   });
+  it("excludes timers, hosts, parked agents, and joshmail in buildRulesReport while enforcing active coding agents", () => {
+    assert.equal(isRulesTrackedAgent(view({ agent: "codex", kind: "agent" })), true);
+    assert.equal(isRulesTrackedAgent(view({ agent: "dot", kind: "agent" })), true);
+    assert.equal(isRulesTrackedAgent(view({ agent: "antigravity", kind: "agent" })), false);
+    assert.equal(isRulesTrackedAgent(view({ agent: "grokbot", kind: "agent" })), false);
+    assert.equal(isRulesTrackedAgent(view({ agent: "joshmail", kind: "agent" })), false);
+    assert.equal(isRulesTrackedAgent(view({ agent: "b2-gate", kind: "timer" })), false);
+    assert.equal(isRulesTrackedAgent(view({ agent: "pc-health-metrics", kind: "host" })), false);
+
+    const alignedRules = { "core.md": "aaaaaaa" };
+    const clean = buildRulesReport({
+      checkins: [
+        view({ agent: "codex", kind: "agent", rules: alignedRules }),
+        view({ agent: "claude-cli", kind: "agent", rules: alignedRules }),
+        view({ agent: "dot", kind: "agent", rules: alignedRules }),
+        view({ agent: "antigravity", kind: "agent" }),
+        view({ agent: "grokbot", kind: "agent" }),
+        view({ agent: "joshmail", kind: "agent" }),
+        view({ agent: "b2-gate", kind: "timer" }),
+        view({ agent: "library-cloud-sync", kind: "timer" }),
+        view({ agent: "pc-health-metrics", kind: "host" }),
+        view({ agent: "windows-pc", kind: "host" }),
+      ],
+      source,
+      entries: [{ path: "core.md", sha: SHA_A, family: "core" as const }],
+      results: [],
+      drift: [],
+      manual: [],
+      repairs: new Map(),
+    }, NOW);
+    assert.equal(clean.ok, true);
+    assert.equal(clean.totals.agents, 3);
+    assert.deepEqual(clean.families.find((f) => f.id === "core")!.files[0].agents.map((a) => a.agent), ["codex", "claude-cli", "dot"]);
+
+    const broken = buildRulesReport({
+      checkins: [
+        view({ agent: "codex", kind: "agent", rules: { "core.md": "1111111" } }),
+        view({ agent: "antigravity", kind: "agent" }),
+      ],
+      source,
+      entries: [{ path: "core.md", sha: SHA_A, family: "core" as const }],
+      results: [],
+      drift: [],
+      manual: [],
+      repairs: new Map(),
+    }, NOW);
+    assert.equal(broken.ok, false);
+    assert.equal(broken.totals.problems, 1);
+  });
 });
 
 describe("GitHub source pull", () => {
@@ -217,6 +266,17 @@ describe("rule results, drift and report loading", () => {
     await reconcileRuleDrift(e, [view({ agent: "codex", rules: { "core.md": "aaaaaaa" } })], NOW + 7200000);
     const rep2 = await loadRulesReport(e, [view({ agent: "codex", rules: { "core.md": "aaaaaaa" } })], new Map(), NOW + 7200000);
     assert.equal(rep2.families.find((x) => x.id === "core")!.files[0].agents[0].differs_since, null);
+
+    // Non-agent kinds, parked agents, and joshmail never enter rule_drift even with empty/differing rules_json
+    const ignored = await reconcileRuleDrift(e, [
+      view({ agent: "codex", rules: { "core.md": "aaaaaaa" } }),
+      view({ agent: "antigravity", rules: { "core.md": "1111111" } }),
+      view({ agent: "grokbot", rules: { "core.md": "1111111" } }),
+      view({ agent: "joshmail", rules: { "core.md": "1111111" } }),
+      view({ agent: "b2-gate", kind: "timer", rules: { "core.md": "1111111" } }),
+      view({ agent: "pc-health-metrics", kind: "host", rules: { "core.md": "1111111" } }),
+    ], NOW + 7200000);
+    assert.equal(ignored.differing, 0);
   });
   it("stores a manual tick", async () => {
     const e = mkEnv();
