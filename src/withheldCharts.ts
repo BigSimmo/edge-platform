@@ -39,6 +39,7 @@ const CANONICAL_FULL_TITLES: readonly string[] = [
   "prescriber's guide",
   "the maudsley prescribing guidelines in psychiatry",
   "maudsley prescribing guidelines in psychiatry",
+  "the maudsley prescribing guidelines",
   "maudsley prescribing guidelines",
 ];
 const BOOK_TITLES: ReadonlySet<string> = new Set([
@@ -52,7 +53,7 @@ const RANDOM_ID = /(?<![0-9a-z])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0
  * excluding the code inside a book's own title ("91fffc7e").
  */
 const NAMES_A_FILE =
-  /(?:^|[/\\])(?:[a-z_]*library_+)?(?:b[123]_+)?(?!91fffc7e)[0-9a-f]{12}__(?!c_\d+)|_(?!91fffc7e)[0-9a-f]{8}(?=(?:__c_\d+|\.(?:md|pdf|html?|json|txt|docx?|csv|png|jpe?g)|[/\\]|$))/i;
+  /(?:^|[/\\])(?:[a-z_]*library_+)?(?:b[123]_+)?(?!91fffc7e)[0-9a-f]{12}__(?!c_\d+(?:$|[^0-9a-z]))|_(?!91fffc7e)(?!20[0-3]\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?:__c_\d+|\.|[/\\]|$))[0-9a-f]{8}(?=(?:__c_\d+|\.(?:md|pdf|html?|json|txt|docx?|csv|png|jpe?g)(?:$|[/\\])|[/\\]|$))/i;
 export const namesAFile = (name: unknown): boolean =>
   typeof name === "string" && NAMES_A_FILE.test(decoded(name).replace(RANDOM_ID, " "));
 /** The codes of every hidden document, for matching inside a longer name. */
@@ -86,12 +87,29 @@ const FILE_PROVENANCE_FIELDS: ReadonlySet<string> = new Set([
   "key", "r2_key", "source_key", "file", "filename", "file_name", "source_file", "source_path", "path", "file_path", "original_path", "drive_path",
 ]);
 
-function decoded(value: string): string {
+function decodeOnce(value: string): string {
   try {
     return decodeURIComponent(value);
   } catch {
-    return value;
+    // Decode valid percent-encoded runs even when a stray literal "%" or invalid byte appears elsewhere.
+    return value.replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => {
+      try {
+        return decodeURIComponent(run);
+      } catch {
+        return run.replace(/%[0-7][0-9a-fA-F]/g, (byte) => decodeURIComponent(byte));
+      }
+    });
   }
+}
+
+function decoded(value: string): string {
+  let current = value;
+  for (let pass = 0; pass < 3 && current.includes("%"); pass += 1) {
+    const next = decodeOnce(current);
+    if (next === current) break;
+    current = next;
+  }
+  return current;
 }
 
 /** One part of a path or name, without its folder labels, file ending, copy number or code. */
@@ -113,15 +131,26 @@ export interface HiddenDocuments {
   names: ReadonlySet<string>;
 }
 
-const isBookTitle = (name: string) =>
+const isBookTitlePart = (part: string) =>
   BOOK_TITLES.has(
-    name
+    part
+      .normalize("NFD")
+      .replace(/\p{M}+/gu, "")
       .trim()
       .toLowerCase()
-      .replace(/[’‘]/g, "'")
-      .replace(/\.(?:md|pdf|html?|txt|docx?)$/, "")
-      .replace(/\s+/g, " "),
+      .replace(/[’‘ʼ]/g, "'")
+      .replace(/\s+/g, " ")
+      .replace(/[.\s]+$/, "")
+      .replace(/(?:\s*\.(?:md|pdf|html?|json|txt|docx?))+$/, "")
+      .replace(/[.\s]+$/, "")
+      .replace(/(?:\s*(?:\(\s*\d+(?:st|nd|rd|th)?\s+ed(?:ition|\.)?\s*\)|,\s*\d+(?:st|nd|rd|th)?\s+ed(?:ition|\.)?))+$/, "")
+      .replace(/[.\s]+$/, ""),
   );
+
+const isBookTitle = (name: string) => {
+  const full = decoded(name);
+  return isBookTitlePart(full) || full.split(/[/\\]/).some((part) => part.trim() !== "" && isBookTitlePart(part));
+};
 
 function namesHidden(value: string, more?: HiddenDocuments): boolean {
   return decoded(value).split(/[/\\]/).some((segment) => {

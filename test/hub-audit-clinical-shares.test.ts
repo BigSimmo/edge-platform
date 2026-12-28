@@ -159,6 +159,62 @@ describe("PR2 clinical safety hides, passages, readings, and RAG fail-closed", (
     assert.equal(shownOther.complete, true);
   });
 
+  it("blocks encoded, path-prefixed, accented, and edition-suffixed book titles and tightens NAMES_A_FILE (M1c)", () => {
+    // Percent-encoded and path-prefixed withheld book keys/titles.
+    for (const key of [
+      "Stahl%E2%80%99s%20Prescriber%E2%80%99s%20Guide.pdf",
+      "maudsley%20prescribing%20guidelines.pdf",
+      "the%20maudsley%20prescribing%20guidelines%20in%20psychiatry.pdf",
+      "library/Stahl's Prescriber's Guide.pdf",
+      "ok\\../Maudsley.pdf",
+      "maudsley%255F3825450d.md",
+      "depression%255Falgorithms.md",
+      "dir%252Fdepression_algorithm.md",
+      "100%%20depression%5Falgorithms.md",
+      "100%%2Fdepression%5Falgorithm.md",
+      "depression%5Falgorithm%20100%.md",
+      "100%%20maudsley%5F3825450d.md",
+      "%FF%2Fmaudsley.pdf",
+      "%FF%20maudsley_3825450d.md",
+      "Stahl\u02bcs Prescriber\u02bcs Guide.pdf",
+      "the maudsley pre\u0301scribing guidelines.pdf",
+      "Maudsley Prescribing Guidelines (14th ed)",
+      "Stahl's Essential Psychopharmacology Prescriber's Guide, 7th Edition.pdf",
+      "Maudsley Prescribing Guidelines.",
+      "maudsley.pdf.md",
+      "maudsley .pdf",
+    ]) {
+      assert.equal(isWithheldChunk({ item: { key } }), true, `Expected withheld chunk key: ${key}`);
+    }
+    assert.equal(isWithheldChart(["medication%20fact%20book.pdf"]), true);
+    assert.equal(isWithheldChart(["dir/maudsley.pdf"]), true);
+    assert.equal(isWithheldChart(["dir/medication fact book.pdf"]), true);
+    // Keep stem.startsWith anchored so unrelated docs mentioning a withheld chart are not falsely hidden.
+    assert.equal(isWithheldChunk({ item: { key: "audit_of_depression_algorithm.md" } }), false);
+    // Malformed percent bytes must not throw or falsely match.
+    assert.equal(isWithheldChunk({ item: { key: "safe_doc_%25FF_abcd1234.md" } }), false);
+
+    // NAMES_A_FILE rejects plausible YYYYMMDD date suffixes, trailing whitespace/newlines, and extra extensions.
+    for (const nonCode of [
+      "maudsley_20250101.pdf",
+      "psychiatry_20250101.pdf",
+      "maudsley_20250101__c_0001",
+      "other_book_abcd1234.md ",
+      "other_book_abcd1234.md\n",
+      "other_book_abcd1234.md%20",
+      "other_book_abcd1234.md%0A",
+      "other_book_abcd1234.pdf.bak",
+    ]) {
+      assert.equal(namesAFile(nonCode), false, `Expected namesAFile false: ${JSON.stringify(nonCode)}`);
+    }
+    assert.equal(isWithheldChunk({ item: { key: "ok/maudsley_20250101.pdf", metadata: { title: "Maudsley" } } }), true);
+    assert.equal(isWithheldChunk({ item: { key: "psychiatry_20250101.pdf", metadata: { title: "Psychiatry" } } }), true);
+    assert.equal(isWithheldChunk({ item: { key: "other_book_abcd1234.md ", metadata: { title: "Maudsley" } } }), true);
+    assert.equal(namesAFile("0123456789ab__c_12abc"), true);
+    assert.equal(namesAFile("other_book_20251301.md"), true);
+    assert.equal(namesAFile("other_book_20250101_abcd1234.md"), true);
+  });
+
   it("matches numeric page ranges via safe-integer intervals without looping and fails closed on malformed bounds (Codex P2 #5066277530)", () => {
     const rule: PassageRule = {
       about: "synthetic range test",
@@ -234,6 +290,34 @@ describe("PR2 clinical safety hides, passages, readings, and RAG fail-closed", (
     );
     assert.equal(cleanedTag.changed, true);
     assert.equal(cleanedTag.chunks[0].text.includes("beta"), false);
+  });
+
+  it("handles branch-3 attribute tags in linear time and strips data-*/popover/tabindex single-letter tags (M1c)", () => {
+    assert.equal(plain("alpha <b data-x>beta</b> gamma"), "alpha beta gamma");
+    assert.equal(plain("alpha <b popover>beta</b> gamma"), "alpha beta gamma");
+    assert.equal(plain("alpha <b tabindex>beta</b> gamma"), "alpha beta gamma");
+    assert.equal(plain("alpha <b hidden popover>beta</b> gamma"), "alpha beta gamma");
+    assert.equal(plain("check <p hidden and q > 5"), "check <p hidden and q > 5");
+    assert.equal(plain("check <p data and q > 5"), "check <p data and q > 5");
+    assert.equal(plain('check <b a="x=y">ok</b>'), "check ok ");
+    assert.equal(plain("check <b id=1>ok</b>"), "check ok ");
+    assert.equal(plain("check <b =1>ok</b>"), "check ok ");
+    assert.equal(plain('check <B CLASS="x" />ok'), "check ok");
+    assert.equal(plain("check <a   />ok"), "check ok");
+
+    // Warm up JIT, then verify hostile inputs stay strictly fast (< 100 ms each).
+    plain("<p  a=b");
+    for (const [label, input] of [
+      ["spaces_50k", "<p" + " ".repeat(50_000)],
+      ["eq_no_close_50k", "<p a=" + " ".repeat(50_000)],
+      ["a_eq_repeat_30k", "<p " + "a=".repeat(15_000)],
+      ["many_spaces_eq_50k", "<p" + " ".repeat(25_000) + "a=" + " ".repeat(25_000)],
+    ] as const) {
+      const t0 = performance.now();
+      plain(input);
+      const elapsedMs = performance.now() - t0;
+      assert.ok(elapsedMs < 100, `${label} took ${elapsedMs.toFixed(2)} ms (expected < 100 ms)`);
+    }
   });
 
   it("matches uppercase file codes in wrongReadingsIn", () => {
