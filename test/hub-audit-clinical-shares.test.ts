@@ -216,6 +216,24 @@ describe("PR2 clinical safety hides, passages, readings, and RAG fail-closed", (
     assert.equal(plain("check <a download>file</a>"), "check file ");
     assert.equal(plain("check <b />bold"), "check bold");
     assert.equal(plain("check </p >end"), "check end");
+    assert.equal(plain("check <b >bold</b>"), "check bold ");
+    assert.equal(plain("check <p\t>para</p>"), "check para ");
+    assert.equal(plain("check <i  >ital</i>"), "check ital ");
+    assert.equal(plain("check <a\n>link</a>"), "check link ");
+    assert.equal(plain("check <b \n/>bold"), "check bold");
+    assert.equal(plain("check <p < q> ok"), "check <p < q> ok");
+    const tagRule: PassageRule = {
+      about: "synthetic whitespace tag test",
+      document: /handbook/,
+      wrong: [/alpha beta gamma/],
+      hide: "line",
+    };
+    const cleanedTag = cleanChunks(
+      [{ id: "tag-1", filename: "handbook_alpha.md", text: "alpha <b >beta</b> gamma" }],
+      [tagRule],
+    );
+    assert.equal(cleanedTag.changed, true);
+    assert.equal(cleanedTag.chunks[0].text.includes("beta"), false);
   });
 
   it("matches uppercase file codes in wrongReadingsIn", () => {
