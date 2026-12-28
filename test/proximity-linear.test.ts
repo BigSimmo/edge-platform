@@ -152,22 +152,26 @@ describe("proximity checks stay fast on large adversarial input", () => {
     { id: "name + DOB", left: "CITIZEN, Jane ", right: "DOB 01/02/1980 ", nearTail: "DOE, Sam DOB 03/04/1990", reason: "name_plus_dob" },
     { id: "name + clinical detail", left: "CITIZEN, Jane ", right: "admitted ", nearTail: "DOE, Sam discharged", reason: "name_plus_clinical_detail" },
   ];
+  const cpuMs = () => {
+    const u = process.threadCpuUsage();
+    return (u.user + u.system) / 1000;
+  };
   for (const c of adversarial) {
-    it(`${c.id}: 1 MB finishes well under 1 s and still blocks a near pair`, () => {
+    it(`${c.id}: 1 MB finishes well under 1 s CPU and still blocks a near pair`, () => {
       const far = `${fill(c.left, MB / 2)}\n${"x".repeat(300)}\n${fill(c.right, MB / 2 - 302)}`;
       assert.ok(far.length >= MB - 2);
-      const t0 = performance.now();
+      const t0 = cpuMs();
       const farResult = checkStoreSendPatientData(far);
-      const farMs = performance.now() - t0;
+      const farMs = cpuMs() - t0;
       assert.equal(farResult.reasons.includes(c.reason), false, `${c.id}: far apart must not match: [${farResult.reasons.join(", ")}]`);
 
       const near = `${far}\n${"x".repeat(300)}\n${c.nearTail}`;
-      const t1 = performance.now();
+      const t1 = cpuMs();
       const nearResult = checkStoreSendPatientData(near);
-      const nearMs = performance.now() - t1;
+      const nearMs = cpuMs() - t1;
       assert.ok(nearResult.reasons.includes(c.reason), `${c.id}: near pair must block: [${nearResult.reasons.join(", ")}]`);
 
-      assert.ok(farMs < 1000 && nearMs < 1000, `${c.id}: took ${farMs.toFixed(0)} ms / ${nearMs.toFixed(0)} ms`);
+      assert.ok(farMs < 1000 && nearMs < 1000, `${c.id}: took ${farMs.toFixed(0)} ms / ${nearMs.toFixed(0)} ms CPU`);
     });
   }
 });
