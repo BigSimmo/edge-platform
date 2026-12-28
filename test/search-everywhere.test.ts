@@ -203,7 +203,7 @@ describe("search_everywhere: filtering", () => {
       PUBLIC_RAG_SEARCH: {
         search: async (req: { query: string }) => {
           queries.push(req.query);
-          return { chunks: [{ text: "Lithium levels every 3 months", item: { key: "guides/lithium.pdf" } }] };
+          return { chunks: [{ text: "Lithium levels every 3 months", item: { key: "guides/lithium.pdf", metadata: { privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 } } }] };
         },
       },
     } as unknown as Env;
@@ -227,7 +227,7 @@ describe("search_everywhere: filtering", () => {
   it("replaces a wrong library passage with a pointer to the original, and keeps the text around it", async () => {
     const { env } = createEnv();
     const text = "Lithium intro.\nFor atrial fibrillation: ≥50 mL/min - 150mg twice daily, <75 years & ≤49 mL/min - 110mg twice daily.\nLithium end.";
-    const fakeEnv = { ...env, OAUTH_KV: withLibraryHides(env.OAUTH_KV), PUBLIC_RAG_SEARCH: { search: async () => ({ chunks: [{ text, item: { key: "DOAC_Algorithm.md" } }] }) } } as unknown as Env;
+    const fakeEnv = { ...env, OAUTH_KV: withLibraryHides(env.OAUTH_KV), PUBLIC_RAG_SEARCH: { search: async () => ({ chunks: [{ text, item: { key: "DOAC_Algorithm.md", metadata: { privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 } } }] }) } } as unknown as Env;
     const { adapters } = buildCloudSearchAdapters(fakeEnv);
     const out = JSON.stringify(await runSearchEverywhere(
       fakeEnv,
@@ -241,20 +241,21 @@ describe("search_everywhere: filtering", () => {
   it("never returns the hidden depression flowcharts from Public RAG, by any identifier", async () => {
     const { env } = createEnv();
     const text = "No: address the illness.";
+    const pub = { privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 };
     const fakeEnv = {
       ...env,
       OAUTH_KV: withLibraryHides(env.OAUTH_KV),
       PUBLIC_RAG_SEARCH: {
         search: async () => ({
           chunks: [
-            { text, item: { key: "library__b1__Depression_Algorithm.md" } },
-            { text, filename: "MDD_Episode_Algorithm.md", item: { key: "opaque.md" } },
-            { text, item: { key: "opaque2.md", metadata: { title: "Depression Algorithms" } } },
-            { text, item: { key: "Depression Algorithm v2.pdf" } },
-            { text, item: { key: "guides/Depression Algorithm_final.pdf" } },
-            { text, item: { key: "opaque3.md", metadata: { title: "Depression Algorithm (RANZCP)" } } },
-            { text, item: { key: "opaque4.md", metadata: { title: "MDD Episode Algorithm - 2026" } } },
-            { text: "Lithium levels every 3 months. See Depression_Algorithm.md", item: { key: "guides/lithium.pdf" } },
+            { text, item: { key: "library__b1__Depression_Algorithm.md", metadata: pub } },
+            { text, filename: "MDD_Episode_Algorithm.md", item: { key: "opaque.md", metadata: pub } },
+            { text, item: { key: "opaque2.md", metadata: { ...pub, title: "Depression Algorithms" } } },
+            { text, item: { key: "Depression Algorithm v2.pdf", metadata: pub } },
+            { text, item: { key: "guides/Depression Algorithm_final.pdf", metadata: pub } },
+            { text, item: { key: "opaque3.md", metadata: { ...pub, title: "Depression Algorithm (RANZCP)" } } },
+            { text, item: { key: "opaque4.md", metadata: { ...pub, title: "MDD Episode Algorithm - 2026" } } },
+            { text: "Lithium levels every 3 months. See Depression_Algorithm.md", item: { key: "guides/lithium.pdf", metadata: pub } },
           ],
         }),
       },
@@ -453,6 +454,7 @@ describe("search_everywhere: MCP wiring and client allow-list", () => {
 
   it("end to end: mail split by mailbox, patient record dropped, excluded sources never fetched", async () => {
     const { env } = createEnv();
+    env.OAUTH_KV = withLibraryHides(env.OAUTH_KV);
     const fetched: string[] = [];
     const realFetch = globalThis.fetch;
     const pcBodies: Array<{ sources: string[] }> = [];
@@ -689,6 +691,7 @@ describe("search_everywhere: cached Paperclip issue search (Josh, 14 Dec 2026, r
 describe("Hub search", () => {
   it("requires owner Access, screens result data, and calls only selected PC sources", async () => {
     const { env } = createEnv();
+    env.OAUTH_KV = withLibraryHides(env.OAUTH_KV);
     const request = (query: string) => new Request("https://hub.example.test/hub-api/search", {
       method: "POST",
       headers: { "content-type": "application/json" },

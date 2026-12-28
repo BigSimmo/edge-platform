@@ -7,6 +7,7 @@
 import type { Env } from "./types";
 import { checkStoreSendPatientData, redactSecrets, resolveSecret } from "./security";
 import { ensureOpsSchema } from "./opsDb";
+import { readStopGate } from "./estop";
 import { fetchTarget } from "./monitor";
 import type { CachedIssue } from "./paperclipIssueCache";
 
@@ -193,30 +194,57 @@ export function overdueTaskBody(overdue: DocView[]): { title: string; descriptio
   };
 }
 
-export type OverdueOutcome = "none_overdue" | "task_already_open" | "recently_opened" | "not_configured" | "created" | "failed";
+export type OverdueOutcome = "none_overdue" | "task_already_open" | "recently_opened" | "not_configured" | "held_by_stop" | "created" | "failed";
+
+async function resolveDocsAlertApiKey(env: Env): Promise<string> {
+  const dedicated = (env.PAPERCLIP_ALERTS_API_KEY || "").trim();
+  const shared = await resolveSecret(env.PAPERCLIP_API_KEY, env.SS_PAPERCLIP_API_KEY);
+  // Dedicated alerts credential only (mirrors hubDaily.ts): never share the general Paperclip bearer.
+  if (!dedicated || (shared && dedicated === shared.trim())) return "";
+  return dedicated;
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
 
 /** Cron entry. Opens at most one Paperclip task; never retries into a duplicate. */
 export async function checkDocsOverdue(env: Env, openIssues: CachedIssue[] | null, nowMs = Date.now()): Promise<{ outcome: OverdueOutcome; detail?: string }> {
   const report = await loadDocsReport(env, new Map(), nowMs);
   const overdue = report.shelves.flatMap((s) => s.docs).filter((d) => d.state === "overdue");
   if (overdue.length === 0) return { outcome: "none_overdue" };
+  const stop = await readStopGate(env, nowMs);
+  if (stop.stopped || stop.corrupt) {
+    return { outcome: "held_by_stop", detail: stop.corrupt ? "estop_corrupt" : (stop.reason || "estop_active") };
+  }
   if (openIssues && hasOpenOverdueTask(openIssues)) return { outcome: "task_already_open" };
   const marker = await env.OAUTH_KV?.get(DOCS_TASK_KV_KEY);
   if (marker && nowMs - Number(marker) < DOCS_TASK_MARKER_MS) return { outcome: "recently_opened" };
-  const apiKey = await resolveSecret(env.PAPERCLIP_API_KEY, env.SS_PAPERCLIP_API_KEY);
+  const apiKey = await resolveDocsAlertApiKey(env);
   const companyId = (env.PAPERCLIP_COMPANY_ID || "").trim();
   if (!apiKey || !companyId || !env.PAPERCLIP_PUBLIC_URL) return { outcome: "not_configured" };
   // Write the marker BEFORE the create so a retry after a slow success cannot open a second task.
   await env.OAUTH_KV?.put(DOCS_TASK_KV_KEY, String(nowMs), { expirationTtl: 2 * 24 * 3600 });
   const { title, description } = overdueTaskBody(overdue);
+  const day = new Date(nowMs).toISOString().slice(0, 10);
+  const idsHash = await sha256Hex(overdue.map((d) => d.id).sort().join("|"));
+  const idempotencyKey = `docs-overdue:${day}:${idsHash.slice(0, 16)}`;
   try {
     const resp = await fetchTarget(
       "paperclip-hub",
       `${env.PAPERCLIP_PUBLIC_URL.replace(/\/+$/, "")}/api/companies/${encodeURIComponent(companyId)}/issues`,
-      { method: "POST", headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json; charset=utf-8" }, body: JSON.stringify({ title, description, priority: "medium", status: "todo" }) },
+      {
+        method: "POST",
+        redirect: "manual",
+        signal: AbortSignal.timeout(20_000),
+        headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json; charset=utf-8" },
+        body: JSON.stringify({ title, description, priority: "medium", status: "todo", idempotencyKey }),
+      },
       env,
     );
     if (!resp.ok) {
+      await resp.body?.cancel?.().catch(() => {});
       await env.OAUTH_KV?.delete(DOCS_TASK_KV_KEY);
       return { outcome: "failed", detail: `HTTP ${resp.status}` };
     }

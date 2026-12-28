@@ -20,8 +20,9 @@ const DAY_MS = 86400000;
 const ID_RE = /^[a-z0-9][a-z0-9._:-]{0,99}$/i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const COUNT_KEYS = ["total", "expiring30", "expiring14", "expired", "retired", "stale"] as const;
+const OPTIONAL_COUNT_KEYS = ["renewOverdue", "renewDue14", "renewDue30"] as const;
 
-export type RegistryCounts = Record<(typeof COUNT_KEYS)[number], number>;
+export type RegistryCounts = Record<(typeof COUNT_KEYS)[number], number> & Partial<Record<(typeof OPTIONAL_COUNT_KEYS)[number], number>>;
 export type RegistryExpiringItem = { id: string; kind: string; owner: string; expiresOn: string };
 export type RegistryStatusStored = { generatedAt: string; counts: RegistryCounts; items: RegistryExpiringItem[] };
 
@@ -61,6 +62,7 @@ export function validateRegistryStatus(body: unknown, nowMs = Date.now()): Regis
   if (!isObj(body.counts)) throw new Error("invalid_counts");
   const counts = {} as RegistryCounts;
   for (const k of COUNT_KEYS) counts[k] = count(body.counts[k], `counts_${k}`);
+  for (const k of OPTIONAL_COUNT_KEYS) if (body.counts[k] !== undefined) counts[k] = count(body.counts[k], `counts_${k}`);
   if (!Array.isArray(body.items) || body.items.length > REGISTRY_STATUS_MAX_ITEMS) throw new Error("invalid_items");
   const cutoff = Math.floor(at / DAY_MS) * DAY_MS + REGISTRY_STATUS_WINDOW_DAYS * DAY_MS;
   const kept: RegistryExpiringItem[] = [];

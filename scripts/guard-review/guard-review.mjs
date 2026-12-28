@@ -47,37 +47,75 @@ const spokenAt = (m) => {
   const at = Date.UTC(Number(year), MONTHS.indexOf(month), Number(day), Number(hour) - 8, Number(minute));
   return new Date(at + 8 * 3_600_000).getUTCDate() === Number(day) ? at : NaN;
 };
-// His words must be a plain instruction to override, naming the PR, and nothing else: "Yes, override and merge PR 7" or
-// "override the review on PRs 7 and 9". A question, a refusal, a condition or any other wording doesn't count.
+// His words must be an affirmative grant naming this PR: "Yes, override and merge PR 7",
+// "approve PR 7", "yes, merge PR 7", or "I give explicit permission to merge PR 7".
+// The wording need not say "override". A question, a refusal, a condition, a quote, unnamed wording,
+// or permission for a different step such as review or test doesn't count.
 const GRANT_RE = new RegExp('^(?:(?:yes|ok|okay)[,.!:]? )?(?:please |i )?override '
   + '(?:(?:the|my|agent|guard|outside|independent|reviews?|checks?|and|merge|on|for|of|prs?|pull requests?) )*'
   + '(#?\\d+(?:(?:, and|,| and)(?: prs?| pull requests?)? #?\\d+)*)(?: and merge(?: it| them| both)?)?(?:,? (?:please|now))?[.!]?$', 'i');
-const grantsOverride = (words, number) => (GRANT_RE.exec(words.trim().replace(/\s+/g, ' '))?.[1].match(/\d+/g) || [])
-  .some((n) => Number(n) === Number(number));
-const RELAYED_GRANT_RE = /^\s*(?:>|['"\u2018\u201c])|\b(?:josh|he|she|they|owner|agent|user)\s+(?:said|wrote|replied|approved|quoted)\b|"[^"]{2,}"|\u201c[^\u201d]{2,}\u201d/i;
-const EXCLUSION_OR_CAVEAT_RE = /\b(?:skip|close|closing|leave|ignore|instead|except|apart from|excluding|without)\b|\bbut\s+(?:not|check|wait|hold|first|leave|skip|don'?t)\b/i;
-const DANGEROUS_GIT_GRANT_RE = /\bforce[\s._-]?push\b|\badmin[\s._-]?merge\b/i;
-const OWNER_GRANT_VERB_RE = /\b(?:i (?:hereby )?give(?: you)?(?: my)? explicit permission|you have my (?:explicit )?permission|i grant(?: you)?(?: my)? explicit permission|explicit permission(?: to)?|override(?: (?:the|this|that|my|agent|guard|outside|independent))? (?:reviews?|checks?|blockers?)|approve[ds]?|merge|go ahead|proceed|ship|apply|land)\b/i;
-// Extract PR numbers from "PR 7", "PR #7", "#7", "PRs 6 and 7", "pull requests #6, #7 and #9" (avoids `\b#` failure after whitespace).
-const PR_LIST_RE = /(?:(?:\b(?:prs?|pull requests?)\s*#?|(?:^|(?<!\w))#)(\d+(?:(?:\s*,\s*and|\s*,\s*|\s+and\s+)(?:(?:prs?|pull requests?)\s*)?#?\d+)*))\b/gi;
-const extractPrNumbers = (text) => {
-  const nums = [];
-  for (const m of text.matchAll(PR_LIST_RE)) {
-    for (const d of m[1].match(/\d+/g) || []) nums.push(Number(d));
+const RELAYED_GRANT_RE = /^\s*(?:>|'|\u2018)|\b(?:josh|he|she|they|owner|agent|user)\s+(?:said|wrote|replied|approved|quoted)\b|"[^"]{2,}"|\u201c[^\u201d]{2,}\u201d/i;
+const GRANT_CONDITION_RE = /\b(?:if|once|when|unless|assuming|provided|pending|after|until|but not|not yet|tomorrow)\b/i;
+const GRANT_EXCLUSION_RE = /\b(?:skip|close|leave|ignore|instead|except|only|apart from|excluding|without)\b/i;
+const PR_LIST = String.raw`(?:(?:prs?|pull requests?)\s*)?#?\d+(?:\s*(?:,|and|&)\s*(?:(?:prs?|pull requests?)\s*)?#?\d+)*`;
+// The whole sentence must be the grant. A later clause such as "PR 7 is broken" or "fixes #7" is not permission for that PR.
+const WHOLE_GRANT_RE = new RegExp(
+  String.raw`^(?:(?:yes|yep|yeah|ok|okay|sure|go ahead)[,.!:]?\s+(?:and\s+|to\s+)?)?(?:please\s+)?(?:` +
+  String.raw`i (?:hereby )?give(?: you)?(?: my)?(?: explicit| full)? permission(?: to)?(?: merge| override)?|` +
+  String.raw`you have my(?: explicit| full)? permission(?: to)?(?: merge| override)?|` +
+  String.raw`i grant(?: you)?(?: my)?(?: explicit| full)? permission(?: to)?(?: merge| override)?|` +
+  String.raw`permission granted(?: to)?(?: merge| override)?|` +
+  String.raw`explicit permission(?: to)?(?: merge| override)?|` +
+  String.raw`(?:i )?approve[ds]?(?: merging| merge(?: of)?)?|` +
+  String.raw`override(?: the| this| that)?(?: blockers?| review)?(?: and merge)?|` +
+  String.raw`merge)` +
+  String.raw`(?:\s+(?:to|for|on|of|the|this|that|and|merge|override|review|blockers?))*` +
+  String.raw`\s+` + PR_LIST +
+  String.raw`(?:\s+(?:please|now))?[.!]?$`,
+  'i',
+);
+const prNumbersIn = (text) => {
+  const nums = new Set();
+  for (const m of String(text ?? '').matchAll(/(?:^|[^\w])#(\d+)\b/g)) nums.add(Number(m[1]));
+  for (const m of String(text ?? '').matchAll(/\b(?:prs?|pull requests?)\s*#?(\d+(?:\s*(?:,|and|&)\s*#?\d+)*)/gi)) {
+    for (const d of m[1].match(/\d+/g) || []) nums.add(Number(d));
   }
   return nums;
 };
-// On owner-words hard-safety paths, Josh's words must explicitly grant approval, override, or permission for this PR number
-// (supporting his natural typed explicit permission while refusing unnamed, wrong-PR, relayed, conditional, or exclusion text).
+const grantsOverride = (words, number) => {
+  const text = String(words ?? '').trim().replace(/\s+/g, ' ');
+  const named = (GRANT_RE.exec(text)?.[1].match(/\d+/g) || []).some((n) => Number(n) === Number(number));
+  if (named) return true;
+  if (!text || text.includes('?') || RELAYED_GRANT_RE.test(text) || REFUSAL_RE.test(plainQuotes(text)) || GRANT_CONDITION_RE.test(text) || GRANT_EXCLUSION_RE.test(text)) {
+    return false;
+  }
+  if (!WHOLE_GRANT_RE.test(text)) return false;
+  // Permission to review or test the PR is a different step from overriding the review gate.
+  if (/\b(?:review|test|comment|read)\b/i.test(text) && !/\b(?:merge|override|overriding)\b/i.test(text)) return false;
+  // Typed permission can settle a review blocker. It cannot authorise a force-push, an admin merge, or a push to main.
+  if (/\bforce[\s._-]?push\b/i.test(text) || /\badmin[\s._-]?merge\b/i.test(text) || (/\bpush\b/i.test(text) && /\bmain\b/i.test(text))) {
+    return false;
+  }
+  return prNumbersIn(text).has(Number(number));
+};
+const OWNER_APPROVAL_EXCLUSION_RE = /\b(?:skip|close|closing|leave|ignore|instead|except|apart from|excluding|without)\b|\bbut\s+(?:not|check|wait|hold|first|leave|skip|don'?t)\b/i;
+const OWNER_APPROVAL_GRANT_RE = /^(?:(?:yes|yep|yeah|ok|okay|sure)[,.!:]?\s+)?(?:please\s+)?(?:go ahead|merge|proceed|ship|apply|land)\b|\b(?:i\s+)?approve[ds]?\b/i;
+// On owner-words hard-safety paths, accept any valid grantsOverride wording (preserving #233) or an explicit
+// affirmative/approval sentence naming this PR (e.g. "Yes, merge PR 7 only" or "I approve the clinical filter update on PR 7").
 const grantsOwnerWords = (words, number) => {
   if (!number) return false;
-  const clean = String(words ?? '').trim().replace(/\s+/g, ' ');
-  if (!clean) return false;
-  if (RELAYED_GRANT_RE.test(clean) || EXCLUSION_OR_CAVEAT_RE.test(plainQuotes(clean))) return false;
-  if (DANGEROUS_GIT_GRANT_RE.test(clean) || (/\bpush\b/i.test(clean) && /\bmain\b/i.test(clean))) return false;
-  if (grantsOverride(clean, number)) return true;
-  if (!OWNER_GRANT_VERB_RE.test(clean)) return false;
-  return extractPrNumbers(clean).includes(Number(number));
+  const text = String(words ?? '').trim().replace(/\s+/g, ' ');
+  if (!text) return false;
+  if (grantsOverride(text, number)) return true;
+  if (text.includes('?') || RELAYED_GRANT_RE.test(text) || REFUSAL_RE.test(plainQuotes(text))
+      || GRANT_CONDITION_RE.test(text) || OWNER_APPROVAL_EXCLUSION_RE.test(plainQuotes(text))) {
+    return false;
+  }
+  if (/\bforce[\s._-]?push\b/i.test(text) || /\badmin[\s._-]?merge\b/i.test(text) || (/\bpush\b/i.test(text) && /\bmain\b/i.test(text))) {
+    return false;
+  }
+  if (!OWNER_APPROVAL_GRANT_RE.test(text)) return false;
+  return prNumbersIn(text).has(Number(number));
 };
 // Two rounds at most (Josh, 22 Dec 2026 22:36 AWST). Once two commits have had an independent verdict and the last one
 // was CHANGES, the author fixes each must-fix, proves it with a test, and posts these column-0 lines in one comment:

@@ -124,13 +124,24 @@ describe("computeDeployGap: deploy-event targets (time-based, never up to date)"
   });
   it("no deploy-event target is ever up to date", () => {
     const out = computeDeployGap([], build).filter((r) => r.target !== "edge-platform");
-    assert.ok(out.length === 4 && out.every((r) => r.status !== "up_to_date"));
+    assert.ok(out.length === 9 && out.every((r) => r.status !== "up_to_date"));
   });
 });
 
 describe("computeDeployGap: targets", () => {
   it("covers every target in the constant", () => {
-    assert.deepEqual(computeDeployGap([], build).map((r) => r.target), ["edge-platform", "agent-estate", "clinical-rag-mcp", "josh-mcp-gateway", "ai-rules"]);
+    assert.deepEqual(computeDeployGap([], build).map((r) => r.target), [
+      "edge-platform",
+      "agent-estate",
+      "clinical-rag-mcp",
+      "josh-mcp-gateway",
+      "ai-rules",
+      "hermes-agent",
+      "mcp-servers",
+      "cloud-docling-mcp",
+      "outlook-local-mcp",
+      "zotero-local-mcp",
+    ]);
   });
 });
 

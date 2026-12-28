@@ -14,7 +14,13 @@ const now = Date.parse("2026-12-19T01:00:00Z");
 const QUERY = "how often to water a quokka garden";
 const TITLE = "Made Up Quokka Garden Guide";
 const BODY = "SNIPPET-MUST-NOT-APPEAR";
-const chunk = (title: string) => ({ text: BODY, item: { key: `k/${title}`, metadata: { title } } });
+const chunk = (title: string) => ({
+  text: BODY,
+  item: {
+    key: `k/${title}`,
+    metadata: { title, privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 },
+  },
+});
 
 function d1(db = new DatabaseSync(":memory:")) {
   const stmt = (sql: string, args: any[] = []) => ({

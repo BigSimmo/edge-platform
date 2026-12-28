@@ -121,6 +121,36 @@ describe("hub connections and UI audit fixes", () => {
     assert.equal(invBadges.length, 1);
     assert.equal(invBadges[0].className, "sg ok");
 
+    // Verify expanded CONN_ALIAS mappings in classic Hub estateInventory
+    const uiAlias = loadUi();
+    uiAlias.load({
+      generated_at: new Date(NOW).toISOString(),
+      tiles: {
+        agents: { items: [] },
+        connections: {
+          items: [
+            { name: "mail-mcp", source: "monitor", via: "edge monitor", status: "ok", as_of: new Date(NOW).toISOString(), heartbeat_expires_at: NOW + 60_000 },
+            { name: "paperclip-hub", source: "monitor", via: "edge monitor", status: "ok", as_of: new Date(NOW).toISOString(), heartbeat_expires_at: NOW + 60_000 },
+            { name: "josh-mcp-gateway", source: "monitor", via: "edge monitor", status: "ok", as_of: new Date(NOW).toISOString(), heartbeat_expires_at: NOW + 60_000 },
+            { name: "pc-health-metrics", source: "checkin", via: "windows-pc", status: "ok", as_of: new Date(NOW).toISOString(), heartbeat_expires_at: NOW + 60_000 },
+          ],
+        },
+      },
+      registry: {
+        connections: [
+          { id: "outlook-local", name: "outlook-local" },
+          { id: "josh-gateway", name: "josh-gateway" },
+        ],
+        servers: [
+          { id: "paperclip-cloud", name: "Paperclip Cloud VM" },
+          { id: "windows-pc", name: "Windows PC" },
+        ],
+      },
+    });
+    const aliasBadges = uiAlias.estateInventory(["connections", "servers"]).flatMap(elements).filter((e: Element) => e.className.startsWith("sg "));
+    assert.equal(aliasBadges.length, 4);
+    for (const b of aliasBadges) assert.equal(b.className, "sg ok");
+
     ui.build3({ review: { as_of: new Date(NOW).toISOString(), headline: "ok", lines: [] }, not_connected: NOT_CONNECTED });
     const reviewText = ui.review().map(textOf).join(" ");
     assert.match(reviewText, /Hermes Cloud is waiting for your approval/);

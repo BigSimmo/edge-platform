@@ -30,6 +30,11 @@ export const DEPLOY_TARGETS: DeployTarget[] = [
   { name: "clinical-rag-mcp", repo: "BigSimmo/clinical-rag-mcp", branch: "main", live: "deploy_event" },
   { name: "josh-mcp-gateway", repo: "BigSimmo/josh-mcp-gateway", branch: "main", live: "deploy_event" },
   { name: "ai-rules", repo: "BigSimmo/ai-rules", branch: "main", live: "deploy_event" },
+  { name: "hermes-agent", repo: "BigSimmo/hermes-agent", branch: "main", live: "deploy_event" },
+  { name: "mcp-servers", repo: "BigSimmo/mcp-servers", branch: "main", live: "deploy_event" },
+  { name: "cloud-docling-mcp", repo: "BigSimmo/cloud-docling-mcp", branch: "main", live: "deploy_event" },
+  { name: "outlook-local-mcp", repo: "BigSimmo/outlook-local-mcp", branch: "main", live: "deploy_event" },
+  { name: "zotero-local-mcp", repo: "BigSimmo/zotero-local-mcp", branch: "main", live: "deploy_event" },
 ];
 
 const MAX_LISTED = 5;

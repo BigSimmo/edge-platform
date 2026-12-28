@@ -2,8 +2,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
+import { sanitiseGithubQuery } from "../src/directSearch.ts";
 import { setGlobalEstop } from "../src/estop.ts";
 import { buildCloudSearchAdapters, runSearchEverywhere } from "../src/searchEverywhere.ts";
+import { withLibraryHides } from "./libraryHidesFixture.ts";
 import type { Env } from "../src/types.ts";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -18,12 +20,12 @@ const KEYS = { NOTION_SEARCH_TOKEN: "notion-test", DRIVE_SEARCH_SA_KEY: SA_KEY }
 function makeEnv(overrides: Record<string, unknown> = {}): Env {
   const store = new Map<string, string>();
   return {
-    OAUTH_KV: {
+    OAUTH_KV: withLibraryHides({
       get: async (k: string) => store.get(k) ?? null,
       put: async (k: string, v: string) => void store.set(k, v),
       delete: async (k: string) => void store.delete(k),
       list: async () => ({ keys: [], list_complete: true, cursor: "" }),
-    },
+    }),
     MAIL_MCP_URL: "https://pc.example.test",
     MAIL_MCP_TOKEN: "pc-test",
     ...KEYS,
@@ -321,5 +323,30 @@ describe("search_everywhere direct routes: safeguards", () => {
     const { calls } = await search(makeEnv(), {}, { query: "x' or name contains 'y \\", sources: ["drive"] });
     const q = calls.map((c) => new URL(c.url).searchParams.get("q") ?? "").find((v) => v.startsWith("name"))!;
     assert.equal(q.replace(/'(?:[^'\\]|\\.)*'/g, "S"), "name contains S and name contains S and name contains S and name contains S and name contains S and name contains S and trashed = false and mimeType != S and mimeType != S");
+  });
+});
+
+describe("sanitiseGithubQuery", () => {
+  it("preserves allowed positive repo:BigSimmo/<repo> qualifiers", () => {
+    assert.equal(sanitiseGithubQuery("repo:BigSimmo/edge-platform cache"), "repo:BigSimmo/edge-platform cache");
+    assert.equal(sanitiseGithubQuery('repo:"bigsimmo/Ward-Flow" bug'), "repo:BigSimmo/Ward-Flow bug");
+    assert.equal(sanitiseGithubQuery("(repo:BigSimmo/edge-platform OR repo:BigSimmo/ai-rules)"), "(repo:BigSimmo/edge-platform OR repo:BigSimmo/ai-rules)");
+  });
+
+  it("strips excluded repos, -repo:, org:, user:, non-BigSimmo repos, and tricky edge cases", () => {
+    assert.equal(sanitiseGithubQuery("repo:BigSimmo/PsychSift cache"), "cache");
+    assert.equal(sanitiseGithubQuery("repo:bigsimmo/psychsift cache"), "cache");
+    assert.equal(sanitiseGithubQuery('repo:"BigSimmo/PsychSift" cache'), "cache");
+    assert.equal(sanitiseGithubQuery("repo:BigSimmo/PsychSift.git cache"), "cache");
+    assert.equal(sanitiseGithubQuery("repo:BigSimmo/Psych%53ift cache"), "cache");
+    assert.equal(sanitiseGithubQuery("-repo:BigSimmo/edge-platform cache"), "cache");
+    assert.equal(sanitiseGithubQuery("--repo:BigSimmo/PsychSift cache"), "cache");
+    assert.equal(sanitiseGithubQuery("org:OtherOrg user:BigSimmo repo:OtherOrg/edge-platform cache"), "cache");
+    assert.equal(sanitiseGithubQuery('repo:"BigSimmo/edge-platform cache'), "cache");
+    assert.equal(sanitiseGithubQuery("repo:BigSimmo/edge-platform,BigSimmo/PsychSift cache"), "cache");
+    assert.equal(sanitiseGithubQuery("repo:BigSimmo/.. cache"), "cache");
+    assert.equal(sanitiseGithubQuery('+repo:BigSimmo/edge-platform cache'), "+ cache");
+    assert.equal(sanitiseGithubQuery('repo:"BigSimmo/edge-platform"extra cache'), "extra cache");
+    assert.equal(sanitiseGithubQuery("repo:BigSimmo/PsychSift"), "");
   });
 });

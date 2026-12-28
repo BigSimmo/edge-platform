@@ -399,7 +399,7 @@ async function handleRagCommand(env: Env, question: string): Promise<{ blocked?:
   try {
     const hides = await readLibraryHides(env);
     const places = 5;
-    const retrieval = { max_num_results: places, return_on_failure: true };
+    const retrieval = { max_num_results: places, return_on_failure: false };
     const answersOff = (env.RAG_WRITTEN_ANSWERS ?? "").trim().toLowerCase() === "off";
     const passagesOnly = async (): Promise<Record<string, unknown>> => ({
       chunks: await searchLibrary(hides, places, (max_num_results) =>
