@@ -313,9 +313,9 @@ export const HERMES_BACKUP_MAX_AGE_HOURS = 26;
 export const HERMES_WEEKLY_BACKUP_MAX_AGE_HOURS = 7 * 24 + 2;
 export const HERMES_BACKUP_MIN_BYTES = 1024;
 export const HERMES_BACKUP_STATE_KEY = "hermes_backup_freshness_v1";
-const WEEKLY_KEY_RE = /(?:^|\/|[_-])(?:weekly|monthly|full)(?:\/|[_.-]|$)/i;
-// Sidecar checksum/manifest files are not backup archives; ignore them so they never trigger false too_small alarms.
-const HERMES_SIDECAR_RE = /(?:\.sha256|\/manifest\.json)$/i;
+const WEEKLY_KEY_RE = /^hermes\/(?:hermes[-_])?(?:weekly|monthly|full)[_.-]/;
+// Only direct encrypted archive files under hermes/ count as backups; ignore sidecars, notes, temp uploads, and nested paths.
+const HERMES_ARCHIVE_RE = /^hermes\/[a-z0-9][a-z0-9._-]*(?:T\d{6}Z)?\.(?:enc|tar\.gz\.age)$/;
 
 export type HermesBackupProblem =
   | "binding_missing"
@@ -434,7 +434,7 @@ export async function checkHermesBackupFreshness(
   if (!bucket || typeof bucket.list !== "function") {
     result.problem = "binding_missing";
   } else {
-    const objects = (await listAllPrefix(bucket, HERMES_BACKUP_PREFIX)).filter((o) => !HERMES_SIDECAR_RE.test(o.key));
+    const objects = (await listAllPrefix(bucket, HERMES_BACKUP_PREFIX)).filter((o) => HERMES_ARCHIVE_RE.test(o.key));
     result.objectCount = objects.length;
     if (objects.length === 0) {
       result.problem = "no_backups";
