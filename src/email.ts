@@ -343,13 +343,16 @@ function unfoldHeaders(headers: string): string {
   return headers.replace(/\r?\n[ \t]+/g, " ");
 }
 
-const MAX_BOUNDARY_SPLITS = 8;
-const MAX_TOTAL_SPLITS_BUDGET = 32;
+const MAX_RAW_EMAIL_BYTES = 65536;
+const MAX_TOTAL_SPLIT_BYTES_BUDGET = 8 * MAX_RAW_EMAIL_BYTES;
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: false, ignoreBOM: false });
 
 interface MimeSplitResult {
   preamble: string;
   parts: string[];
   epilogue: string;
+  outerSegments?: string[];
 }
 
 interface MultipartHeaderInfo {
@@ -357,41 +360,96 @@ interface MultipartHeaderInfo {
   boundaries: string[];
 }
 
-function decodeRfc2231Value(raw: string, stripCharsetLang: boolean): string {
+function hexVal(code: number): number {
+  if (code >= 48 && code <= 57) return code - 48;
+  if (code >= 65 && code <= 70) return code - 55;
+  if (code >= 97 && code <= 102) return code - 87;
+  return -1;
+}
+
+function appendRfc2231Chunks(chunks: Uint8Array[], raw: string, stripCharsetLang: boolean): number {
   let payload = raw;
   if (stripCharsetLang) {
     const q1 = raw.indexOf("'");
     const q2 = q1 >= 0 ? raw.indexOf("'", q1 + 1) : -1;
     if (q2 >= 0) payload = raw.slice(q2 + 1);
   }
-  const bytes: number[] = [];
-  const enc = new TextEncoder();
+  if (!payload) return 0;
+  if (!payload.includes("%")) {
+    const encoded = UTF8_ENCODER.encode(payload);
+    chunks.push(encoded);
+    return encoded.length;
+  }
+  let total = 0;
+  let runStart = 0;
+  let hexBytes: number[] = [];
+  const flushHex = () => {
+    if (hexBytes.length === 0) return;
+    const arr = Uint8Array.from(hexBytes);
+    chunks.push(arr);
+    total += arr.length;
+    hexBytes = [];
+  };
+  const flushRun = (end: number) => {
+    if (end <= runStart) return;
+    flushHex();
+    const encoded = UTF8_ENCODER.encode(payload.slice(runStart, end));
+    chunks.push(encoded);
+    total += encoded.length;
+  };
   for (let i = 0; i < payload.length; i++) {
-    if (payload[i] === "%" && i + 2 < payload.length) {
-      const hex = payload.slice(i + 1, i + 3);
-      if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
-        bytes.push(Number.parseInt(hex, 16));
+    if (payload.charCodeAt(i) === 37 && i + 2 < payload.length) {
+      const v1 = hexVal(payload.charCodeAt(i + 1));
+      const v2 = hexVal(payload.charCodeAt(i + 2));
+      if (v1 >= 0 && v2 >= 0) {
+        flushRun(i);
+        hexBytes.push((v1 << 4) | v2);
         i += 2;
-        continue;
+        runStart = i + 1;
       }
     }
-    const ch = payload.charCodeAt(i);
-    if (ch < 128) bytes.push(ch);
-    else for (const b of enc.encode(payload[i])) bytes.push(b);
   }
-  return new TextDecoder("utf-8", { fatal: false, ignoreBOM: false }).decode(new Uint8Array(bytes));
+  flushRun(payload.length);
+  flushHex();
+  return total;
 }
 
-function addBoundaryCandidate(out: string[], seen: Set<string>, raw: string): void {
-  const cleaned = raw.trim();
-  if (!cleaned || cleaned.includes("\r") || cleaned.includes("\n")) return;
-  if (!seen.has(cleaned)) {
-    seen.add(cleaned);
-    out.push(cleaned);
+function decodeByteChunks(chunks: Uint8Array[], totalBytes: number): string {
+  if (chunks.length === 0 || totalBytes === 0) return "";
+  if (chunks.length === 1) return UTF8_DECODER.decode(chunks[0]);
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    combined.set(chunks[i], offset);
+    offset += chunks[i].length;
+  }
+  return UTF8_DECODER.decode(combined);
+}
+
+function decodeRfc2231Value(raw: string, stripCharsetLang: boolean): string {
+  const chunks: Uint8Array[] = [];
+  const totalBytes = appendRfc2231Chunks(chunks, raw, stripCharsetLang);
+  return decodeByteChunks(chunks, totalBytes);
+}
+
+function addBoundaryCandidate(out: string[], seen: Set<string>, raw: string, preserveWhitespace = false): void {
+  if (!raw || raw.includes("\r") || raw.includes("\n")) return;
+  const trimmed = raw.trim();
+  if (!trimmed) return;
+  if (preserveWhitespace && raw !== trimmed && !seen.has(raw)) {
+    seen.add(raw);
+    out.push(raw);
+  }
+  if (!seen.has(trimmed)) {
+    seen.add(trimmed);
+    out.push(trimmed);
   }
 }
 
-function readQuotedParamValue(s: string, start: number): { value: string; closed: boolean; nextIndex: number } {
+function readQuotedParamValue(
+  s: string,
+  start: number,
+): { value: string; closed: boolean; hasTrailingGarbage: boolean; nextIndex: number } {
   let i = start + 1;
   let segStart = i;
   let value = "";
@@ -412,8 +470,13 @@ function readQuotedParamValue(s: string, start: number): { value: string; closed
     }
   }
   if (!closed) value += s.slice(segStart, i);
-  while (i < s.length && s.charCodeAt(i) !== 59) i++;
-  return { value, closed, nextIndex: i };
+  let hasTrailingGarbage = false;
+  while (i < s.length && s.charCodeAt(i) !== 59) {
+    const ch = s.charCodeAt(i);
+    if (ch !== 32 && ch !== 9) hasTrailingGarbage = true;
+    i++;
+  }
+  return { value, closed, hasTrailingGarbage, nextIndex: i };
 }
 
 function parseBoundaryParams(paramStr: string, out: string[], seen: Set<string>): void {
@@ -435,31 +498,40 @@ function parseBoundaryParams(paramStr: string, out: string[], seen: Set<string>)
     let value = "";
     let wasQuoted = false;
     let closedQuote = true;
+    let hasTrailingGarbage = false;
+    let valQuoteStart = -1;
+    let rawSpanEnd = i;
     if (i < len && paramStr[i] === '"') {
       wasQuoted = true;
+      valQuoteStart = i;
       const q = readQuotedParamValue(paramStr, i);
       value = q.value;
       closedQuote = q.closed;
+      hasTrailingGarbage = q.hasTrailingGarbage;
+      rawSpanEnd = q.nextIndex;
       i = q.nextIndex;
     } else {
       const valStart = i;
       while (i < len && paramStr[i] !== ";") i++;
       value = paramStr.slice(valStart, i);
+      rawSpanEnd = i;
     }
     if (i < len && paramStr[i] === ";") i++;
 
+    const malformedQuote = wasQuoted && (!closedQuote || hasTrailingGarbage);
     if (name === "boundary") {
-      addBoundaryCandidate(out, seen, value);
-      if (wasQuoted && !closedQuote) {
+      addBoundaryCandidate(out, seen, value, wasQuoted);
+      if (malformedQuote) {
         const semiIdx = value.indexOf(";");
-        if (semiIdx > 0) addBoundaryCandidate(out, seen, value.slice(0, semiIdx));
+        if (semiIdx > 0) addBoundaryCandidate(out, seen, value.slice(0, semiIdx), wasQuoted);
       } else if (!wasQuoted) {
         const trimmed = value.trim();
         const parenIdx = trimmed.indexOf("(");
         if (parenIdx > 0) addBoundaryCandidate(out, seen, trimmed.slice(0, parenIdx));
       }
     } else if (name === "boundary*") {
-      addBoundaryCandidate(out, seen, decodeRfc2231Value(value.trim(), true));
+      const rawVal = malformedQuote && value.includes(";") ? value.slice(0, value.indexOf(";")) : value;
+      addBoundaryCandidate(out, seen, decodeRfc2231Value(rawVal.trim(), true), true);
     } else if (name.startsWith("boundary*")) {
       const suffix = name.slice(9);
       const isEncoded = suffix.endsWith("*");
@@ -467,19 +539,34 @@ function parseBoundaryParams(paramStr: string, out: string[], seen: Set<string>)
       if (digits.length > 0 && /^\d+$/.test(digits)) {
         const idx = Number.parseInt(digits, 10);
         if (Number.isSafeInteger(idx) && !continuations.has(idx)) {
-          continuations.set(idx, { value: wasQuoted ? value : value.trim(), encoded: isEncoded });
+          const segVal = malformedQuote && value.includes(";") ? value.slice(0, value.indexOf(";")) : value;
+          continuations.set(idx, { value: wasQuoted ? segVal : segVal.trim(), encoded: isEncoded });
         }
+      }
+    }
+
+    if (malformedQuote && valQuoteStart >= 0) {
+      const semiInSpan = paramStr.indexOf(";", valQuoteStart + 1);
+      if (semiInSpan >= 0 && semiInSpan < rawSpanEnd) {
+        i = semiInSpan + 1;
       }
     }
   }
   if (continuations.size > 0) {
     const indices = Array.from(continuations.keys()).sort((a, b) => a - b);
-    let combined = "";
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
     for (let k = 0; k < indices.length; k++) {
       const seg = continuations.get(indices[k])!;
-      combined += seg.encoded ? decodeRfc2231Value(seg.value, k === 0 && indices[k] === 0) : seg.value;
+      if (seg.encoded) {
+        totalBytes += appendRfc2231Chunks(chunks, seg.value, k === 0 && indices[k] === 0);
+      } else {
+        const encoded = UTF8_ENCODER.encode(seg.value);
+        chunks.push(encoded);
+        totalBytes += encoded.length;
+      }
     }
-    addBoundaryCandidate(out, seen, combined);
+    addBoundaryCandidate(out, seen, decodeByteChunks(chunks, totalBytes), true);
   }
 }
 
@@ -494,7 +581,7 @@ function extractMultipartInfo(unfoldedHeaders: string): MultipartHeaderInfo {
     const lineEnd = rawLineEnd > lineStart && unfoldedHeaders.charCodeAt(rawLineEnd - 1) === 13 ? rawLineEnd - 1 : rawLineEnd;
     const line = unfoldedHeaders.slice(lineStart, lineEnd);
     const colonIdx = line.indexOf(":");
-    if (colonIdx > 0 && line.slice(0, colonIdx).toLowerCase() === "content-type") {
+    if (colonIdx > 0 && line.slice(0, colonIdx).trimEnd().toLowerCase() === "content-type") {
       const ctVal = line.slice(colonIdx + 1);
       const semiIdx = ctVal.indexOf(";");
       const mediaType = (semiIdx >= 0 ? ctVal.slice(0, semiIdx) : ctVal).trim().toLowerCase();
@@ -560,6 +647,52 @@ function splitMimeParts(body: string, boundary: string): MimeSplitResult | null 
   return parts.length > 0 ? { preamble, parts, epilogue } : null;
 }
 
+function scanBoundaryLine(
+  body: string,
+  lineStart: number,
+  lineEnd: number,
+  boundarySet: Set<string>,
+  outMatched?: string[],
+  outSeen?: Set<string>,
+): { opening: boolean; closing: boolean } | null {
+  if (lineEnd - lineStart < 3 || body.charCodeAt(lineStart) !== 45 || body.charCodeAt(lineStart + 1) !== 45) {
+    return null;
+  }
+  let trimmedEnd = lineEnd;
+  while (trimmedEnd > lineStart + 2 && (body.charCodeAt(trimmedEnd - 1) === 32 || body.charCodeAt(trimmedEnd - 1) === 9)) {
+    trimmedEnd--;
+  }
+  const rawFull = body.slice(lineStart + 2, lineEnd);
+  const rawTrimmed = trimmedEnd === lineEnd ? rawFull : body.slice(lineStart + 2, trimmedEnd);
+  let opening = false;
+  let closing = false;
+  if (boundarySet.has(rawFull)) {
+    opening = true;
+    if (outMatched && outSeen && !outSeen.has(rawFull)) {
+      outSeen.add(rawFull);
+      outMatched.push(rawFull);
+    }
+  }
+  if (rawTrimmed !== rawFull && boundarySet.has(rawTrimmed)) {
+    opening = true;
+    if (outMatched && outSeen && !outSeen.has(rawTrimmed)) {
+      outSeen.add(rawTrimmed);
+      outMatched.push(rawTrimmed);
+    }
+  }
+  if (rawTrimmed.length > 2 && rawTrimmed.endsWith("--")) {
+    const base = rawTrimmed.slice(0, -2);
+    if (boundarySet.has(base)) {
+      closing = true;
+      if (outMatched && outSeen && !outSeen.has(base)) {
+        outSeen.add(base);
+        outMatched.push(base);
+      }
+    }
+  }
+  return opening || closing ? { opening, closing } : null;
+}
+
 function findMatchingBoundaries(body: string, boundaries: string[]): string[] {
   const boundarySet = new Set(boundaries);
   const matched: string[] = [];
@@ -568,24 +701,8 @@ function findMatchingBoundaries(body: string, boundaries: string[]): string[] {
   while (lineStart < body.length) {
     const nlIdx = body.indexOf("\n", lineStart);
     const rawLineEnd = nlIdx === -1 ? body.length : nlIdx;
-    let lineEnd = rawLineEnd > lineStart && body.charCodeAt(rawLineEnd - 1) === 13 ? rawLineEnd - 1 : rawLineEnd;
-    if (lineEnd - lineStart >= 3 && body.charCodeAt(lineStart) === 45 && body.charCodeAt(lineStart + 1) === 45) {
-      while (lineEnd > lineStart + 2 && (body.charCodeAt(lineEnd - 1) === 32 || body.charCodeAt(lineEnd - 1) === 9)) {
-        lineEnd--;
-      }
-      const rawCandidate = body.slice(lineStart + 2, lineEnd);
-      if (boundarySet.has(rawCandidate) && !matchedSet.has(rawCandidate)) {
-        matchedSet.add(rawCandidate);
-        matched.push(rawCandidate);
-      }
-      if (rawCandidate.length > 2 && rawCandidate.endsWith("--")) {
-        const base = rawCandidate.slice(0, -2);
-        if (boundarySet.has(base) && !matchedSet.has(base)) {
-          matchedSet.add(base);
-          matched.push(base);
-        }
-      }
-    }
+    const lineEnd = rawLineEnd > lineStart && body.charCodeAt(rawLineEnd - 1) === 13 ? rawLineEnd - 1 : rawLineEnd;
+    scanBoundaryLine(body, lineStart, lineEnd, boundarySet, matched, matchedSet);
     if (nlIdx === -1) break;
     lineStart = nlIdx + 1;
   }
@@ -594,35 +711,49 @@ function findMatchingBoundaries(body: string, boundaries: string[]): string[] {
 
 function splitOnAnyBoundary(body: string, boundarySet: Set<string>): MimeSplitResult | null {
   const parts: string[] = [];
+  const outerSegments: string[] = [];
   let preamble = "";
   let lastEnd = -1;
+  let state: "none" | "part" | "outer" | "ambiguous" = "none";
   let lineStart = 0;
   while (lineStart < body.length) {
     const nlIdx = body.indexOf("\n", lineStart);
     const rawLineEnd = nlIdx === -1 ? body.length : nlIdx;
-    let trimmedEnd = rawLineEnd > lineStart && body.charCodeAt(rawLineEnd - 1) === 13 ? rawLineEnd - 1 : rawLineEnd;
-    if (trimmedEnd - lineStart >= 3 && body.charCodeAt(lineStart) === 45 && body.charCodeAt(lineStart + 1) === 45) {
-      while (trimmedEnd > lineStart + 2 && (body.charCodeAt(trimmedEnd - 1) === 32 || body.charCodeAt(trimmedEnd - 1) === 9)) {
-        trimmedEnd--;
+    const lineEnd = rawLineEnd > lineStart && body.charCodeAt(rawLineEnd - 1) === 13 ? rawLineEnd - 1 : rawLineEnd;
+    const hit = scanBoundaryLine(body, lineStart, lineEnd, boundarySet);
+    if (hit) {
+      const partEnd =
+        lineStart === 0 ? 0 : lineStart >= 2 && body.charCodeAt(lineStart - 2) === 13 ? lineStart - 2 : lineStart - 1;
+      if (state === "none") {
+        preamble = partEnd > 0 ? body.slice(0, partEnd) : "";
+      } else if (partEnd > lastEnd) {
+        const seg = body.slice(lastEnd, partEnd);
+        if (state === "part") parts.push(seg);
+        else if (state === "outer") outerSegments.push(seg);
+        else {
+          parts.push(seg);
+          outerSegments.push(seg);
+        }
       }
-      const rawCandidate = body.slice(lineStart + 2, trimmedEnd);
-      const isHit =
-        boundarySet.has(rawCandidate) ||
-        (rawCandidate.length > 2 && rawCandidate.endsWith("--") && boundarySet.has(rawCandidate.slice(0, -2)));
-      if (isHit) {
-        const partEnd =
-          lineStart === 0 ? 0 : lineStart >= 2 && body.charCodeAt(lineStart - 2) === 13 ? lineStart - 2 : lineStart - 1;
-        if (lastEnd < 0) preamble = partEnd > 0 ? body.slice(0, partEnd) : "";
-        else if (partEnd > lastEnd) parts.push(body.slice(lastEnd, partEnd));
-        lastEnd = nlIdx === -1 ? body.length : nlIdx + 1;
-      }
+      lastEnd = nlIdx === -1 ? body.length : nlIdx + 1;
+      state = hit.opening && hit.closing ? "ambiguous" : hit.opening ? "part" : "outer";
     }
     if (nlIdx === -1) break;
     lineStart = nlIdx + 1;
   }
   if (lastEnd < 0) return null;
-  if (lastEnd < body.length) parts.push(body.slice(lastEnd));
-  return parts.length > 0 ? { preamble, parts, epilogue: "" } : null;
+  if (lastEnd < body.length) {
+    const tail = body.slice(lastEnd);
+    if (state === "part") parts.push(tail);
+    else if (state === "outer") outerSegments.push(tail);
+    else if (state === "ambiguous") {
+      parts.push(tail);
+      outerSegments.push(tail);
+    }
+  }
+  return parts.length > 0 || outerSegments.length > 0
+    ? { preamble, parts, epilogue: outerSegments.join("\n"), outerSegments }
+    : null;
 }
 
 function parseMimePart(rawPart: string): { pHeaders: string; pBody: string } {
@@ -643,17 +774,17 @@ function decodePartContent(
   partHeaders: string,
   partBody: string,
   depth: number,
-  budget: { splits: number },
+  budget: { bytesRemaining: number },
   allowMultipart = true,
 ): string {
   const unfolded = unfoldHeaders(partHeaders);
-  const cteMatch = /^content-transfer-encoding:\s*([^\r\n;]+)/im.exec(unfolded);
+  const cteMatch = /^content-transfer-encoding[ \t]*:\s*([^\r\n;]+)/im.exec(unfolded);
   const cte = cteMatch ? cteMatch[1].trim().toLowerCase() : "";
-  const ctMatch = /^content-type:\s*([^\r\n;]+)/im.exec(unfolded);
+  const ctMatch = /^content-type[ \t]*:\s*([^\r\n;]+)/im.exec(unfolded);
   const ct = ctMatch ? ctMatch[1].trim().toLowerCase() : "text/plain";
   const mp = extractMultipartInfo(unfolded);
   if (mp.hasMultipart || ct.startsWith("multipart/")) {
-    if (allowMultipart && depth < 3 && mp.boundaries.length > 0 && budget.splits > 0) {
+    if (allowMultipart && depth < 3 && mp.boundaries.length > 0 && budget.bytesRemaining > 0) {
       const matched = findMatchingBoundaries(partBody, mp.boundaries);
       if (matched.length > 0) {
         return extractPlainTextInternal(`${partHeaders}\r\n\r\n${partBody}`, depth + 1, budget);
@@ -673,32 +804,26 @@ function decodePartContent(
   return ct === "text/html" ? stripHtml(decoded) : decoded;
 }
 
-function extractPlainTextInternal(rawEmail: string, depth: number, budget: { splits: number }): string {
+function extractPlainTextInternal(rawEmail: string, depth: number, budget: { bytesRemaining: number }): string {
   const splitIdx = rawEmail.search(/\r?\n\r?\n/);
   const topHeaders = splitIdx >= 0 ? rawEmail.slice(0, splitIdx) : "";
   const unfoldedTopHeaders = unfoldHeaders(topHeaders);
   const body = splitIdx >= 0 ? rawEmail.slice(splitIdx).replace(/^\r?\n\r?\n/, "") : rawEmail;
 
   const { boundaries } = extractMultipartInfo(unfoldedTopHeaders);
-  if (boundaries.length > 0 && depth < 3) {
+  if (boundaries.length > 0 && depth < 3 && budget.bytesRemaining > 0) {
     const matched = boundaries.length === 1 ? boundaries : findMatchingBoundaries(body, boundaries);
-    const splits: MimeSplitResult[] = [];
-    if (matched.length === 1 && budget.splits > 0) {
-      budget.splits--;
-      const s = splitMimeParts(body, matched[0]);
-      if (s) splits.push(s);
-    } else if (matched.length > 1 && matched.length <= MAX_BOUNDARY_SPLITS && budget.splits >= matched.length) {
-      for (const b of matched) {
-        budget.splits--;
-        const s = splitMimeParts(body, b);
-        if (s) splits.push(s);
-      }
+    let split: MimeSplitResult | null = null;
+    let usedMultiSplit = false;
+    if (matched.length === 1) {
+      budget.bytesRemaining -= body.length;
+      split = splitMimeParts(body, matched[0]);
     } else if (matched.length > 1) {
-      if (budget.splits > 0) budget.splits--;
-      const s = splitOnAnyBoundary(body, new Set(matched));
-      if (s) splits.push(s);
+      usedMultiSplit = true;
+      budget.bytesRemaining -= body.length;
+      split = splitOnAnyBoundary(body, new Set(matched));
     }
-    if (splits.length > 0) {
+    if (split) {
       const seen = new Set<string>();
       const pushUnique = (arr: string[], txt: string) => {
         const t = txt.trim();
@@ -709,20 +834,24 @@ function extractPlainTextInternal(rawEmail: string, depth: number, budget: { spl
       };
       const partChunks: string[] = [];
       const outerChunks: string[] = [];
-      for (const s of splits) {
-        if (s.preamble) pushUnique(outerChunks, s.preamble);
-        for (const rawPart of s.parts) {
-          if (!rawPart) continue;
-          const { pHeaders, pBody } = parseMimePart(rawPart);
-          pushUnique(partChunks, decodePartContent(pHeaders, pBody, depth, budget, true));
+      for (const rawPart of split.parts) {
+        if (!rawPart) continue;
+        const { pHeaders, pBody } = parseMimePart(rawPart);
+        pushUnique(partChunks, decodePartContent(pHeaders, pBody, depth, budget, true));
+      }
+      if (split.preamble) pushUnique(outerChunks, split.preamble);
+      if (split.outerSegments) {
+        for (const seg of split.outerSegments) {
+          pushUnique(outerChunks, seg);
         }
-        if (s.epilogue) pushUnique(outerChunks, s.epilogue);
+      } else if (split.epilogue) {
+        pushUnique(outerChunks, split.epilogue);
       }
       let combined: string[];
-      if (splits.length === 1) {
+      if (!usedMultiSplit) {
         const partSet = new Set(partChunks);
-        const pre = splits[0].preamble.trim();
-        const epi = splits[0].epilogue.trim();
+        const pre = split.preamble.trim();
+        const epi = split.epilogue.trim();
         combined = [];
         if (pre && !partSet.has(pre)) combined.push(pre);
         combined.push(...partChunks);
@@ -745,10 +874,8 @@ function extractPlainTextInternal(rawEmail: string, depth: number, budget: { spl
 }
 
 export function extractPlainTextFromRawEmail(rawEmail: string, depth = 0): string {
-  return extractPlainTextInternal(rawEmail, depth, { splits: MAX_TOTAL_SPLITS_BUDGET });
+  return extractPlainTextInternal(rawEmail, depth, { bytesRemaining: MAX_TOTAL_SPLIT_BYTES_BUDGET });
 }
-
-const MAX_RAW_EMAIL_BYTES = 65536;
 
 async function readPrefixBytes(stream: ReadableStream<Uint8Array> | null, maxBytes: number): Promise<Uint8Array> {
   if (!stream) return new Uint8Array(0);

@@ -1027,6 +1027,251 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       ),
       "Double-dash boundary ok",
     );
+
+    // 13. Iteration 3: disjoint single-boundary sibling multiparts never exhaust split budget (31, 40, 50, 500 siblings).
+    for (const count of [31, 40, 50, 500]) {
+      const siblings = Array.from(
+        { length: count },
+        (_, i) => `--o\r\nContent-Type: multipart/mixed; boundary="d${i}"\r\n\r\n--d${i}\r\nok${i}\r\n--d${i}--`,
+      ).join("\r\n");
+      const rawSiblings = [
+        'Content-Type: multipart/mixed; boundary="o"',
+        "",
+        siblings,
+        "--o",
+        'Content-Type: multipart/mixed; boundary="real"',
+        "",
+        "--real",
+        "Content-Type: text/plain",
+        "Content-Transfer-Encoding: base64",
+        "",
+        phiB64,
+        "--real--",
+        "--o--",
+      ].join("\r\n");
+      await assertBlocked(`A8 ${count} nested siblings + base64 PHI`, rawSiblings);
+    }
+    const closingSiblings31 = Array.from(
+      { length: 31 },
+      (_, i) => `--o\r\nContent-Type: multipart/mixed; boundary="d${i}"\r\n\r\n--d${i}--`,
+    ).join("\r\n");
+    await assertBlocked(
+      "A8 31 closing-only nested siblings + base64 PHI",
+      [
+        'Content-Type: multipart/mixed; boundary="o"',
+        "",
+        closingSiblings31,
+        "--o",
+        'Content-Type: multipart/mixed; boundary="real"',
+        "",
+        "--real",
+        "Content-Type: text/plain",
+        "Content-Transfer-Encoding: base64",
+        "",
+        phiB64,
+        "--real--",
+        "--o--",
+      ].join("\r\n"),
+    );
+
+    // 14. Iteration 3: multi-boundary single-pass split eliminates K-way amplification and keeps H23/budget_3x blocked.
+    const amp8Params = Array.from({ length: 8 }, (_, i) => `boundary="b${i}"`).join("; ");
+    const amp8Raw = [
+      `Content-Type: multipart/mixed; ${amp8Params}`,
+      "",
+      "--b0",
+      "Content-Type: text/plain",
+      "",
+      `Alert ok ${"x".repeat(2000)}`,
+      ...Array.from({ length: 7 }, (_, i) => `--b${i + 1}\r\nAlert ${i + 1}`),
+      "--b0--",
+    ].join("\r\n");
+    const amp8Out = extractPlainTextFromRawEmail(amp8Raw);
+    assert.ok(amp8Out.length <= amp8Raw.length, `expected bounded output <= ${amp8Raw.length}, got ${amp8Out.length}`);
+    assert.match(amp8Out, /Alert ok/);
+
+    const h23Params = Array.from({ length: 8 }, (_, i) => `boundary="o${i}"`).join("; ");
+    const h23Nested = Array.from(
+      { length: 25 },
+      (_, i) => `--o0\r\nContent-Type: multipart/mixed; boundary="n${i}"\r\n\r\n--n${i}\r\nok${i}\r\n--n${i}--`,
+    ).join("\r\n");
+    const h23Raw = [
+      `Content-Type: multipart/mixed; ${h23Params}`,
+      "",
+      ...Array.from({ length: 7 }, (_, i) => `--o${i + 1}\r\nx${i}`),
+      h23Nested,
+      "--o0",
+      'Content-Type: multipart/mixed; boundary="n25"',
+      "",
+      "--n25",
+      "Content-Type: text/plain",
+      "Content-Transfer-Encoding: base64",
+      "",
+      phiB64,
+      "--n25--",
+      "--o0--",
+    ].join("\r\n");
+    await assertBlocked("H23 8 outer + 26 nested siblings + base64 PHI", h23Raw);
+
+    const dup8Group = (g: number) =>
+      `--o\r\nContent-Type: multipart/mixed; ${Array.from({ length: 8 }, (_, i) => `boundary="g${g}_${i}"`).join("; ")}\r\n\r\n${Array.from({ length: 8 }, (_, i) => `--g${g}_${i}\r\nok`).join("\r\n")}\r\n--g${g}_0--`;
+    const singles7 = Array.from(
+      { length: 7 },
+      (_, i) => `--o\r\nContent-Type: multipart/mixed; boundary="s${i}"\r\n\r\n--s${i}\r\nok\r\n--s${i}--`,
+    ).join("\r\n");
+    await assertBlocked(
+      "budget_3x_dup8_plus_7_singles_before_b64",
+      [
+        'Content-Type: multipart/mixed; boundary="o"',
+        "",
+        dup8Group(0),
+        dup8Group(1),
+        dup8Group(2),
+        singles7,
+        "--o",
+        'Content-Type: multipart/mixed; boundary="evil"',
+        "",
+        "--evil",
+        "Content-Type: text/plain",
+        "Content-Transfer-Encoding: base64",
+        "",
+        phiB64,
+        "--evil--",
+        "--o--",
+      ].join("\r\n"),
+    );
+
+    // 15. Iteration 3: splitOnAnyBoundary preserves 2-paragraph epilogue PHI, inter-closing text, and benign alert text.
+    const params9 = [...Array.from({ length: 8 }, (_, i) => `boundary="f${i}"`), 'boundary="real"'].join("; ");
+    const parts8 = Array.from({ length: 8 }, (_, i) => `--f${i}\r\nok${i}`).join("\r\n");
+    await assertBlocked(
+      "9 boundaries 2-paragraph epilogue PHI",
+      `Content-Type: multipart/mixed; ${params9}\r\n\r\n${parts8}\r\n--real\r\nContent-Type: text/plain\r\n\r\nAlert ok\r\n--real--\r\nMedicare 2123456789\r\n\r\nFooter`,
+    );
+    await assertBlocked(
+      "9 boundaries inter-closing line 1 PHI",
+      `Content-Type: multipart/mixed; ${params9}\r\n\r\n${Array.from({ length: 8 }, (_, i) => `--f${i}\r\nok${i}\r\n--f${i}--`).join("\r\n")}\r\nMedicare 2123456789\r\n\r\nBenign note\r\n--real\r\nContent-Type: text/plain\r\n\r\nok\r\n--real--`,
+    );
+    assert.match(
+      extractPlainTextFromRawEmail(
+        `Content-Type: multipart/mixed; ${params9}\r\n\r\n${parts8}\r\n--real\r\nContent-Type: text/plain\r\n\r\nAlert ok\r\n--real--\r\nCRITICAL: db-primary down\r\n\r\nBenign footer`,
+      ),
+      /CRITICAL: db-primary down/,
+    );
+    await assertBlocked(
+      "boundary name collision a and a-- with epilogue and base64 part",
+      [
+        'Content-Type: multipart/mixed; boundary="a"; boundary="a--"',
+        "",
+        "--a",
+        "Content-Type: text/plain",
+        "",
+        "Alert ok",
+        "--a--",
+        "Medicare 2123456789",
+        "",
+        "Footer",
+      ].join("\r\n"),
+    );
+
+    // 16. Iteration 3: earlier unclosed quote recovers trailing boundary= while well-formed quotes still hide decoys.
+    for (const [label, header, bName, bodyPart] of [
+      [
+        "unclosed name + quoted boundary (base64)",
+        'Content-Type: multipart/mixed; name="unclosed; boundary="evil2"',
+        "evil2",
+        `Content-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n${phiB64}`,
+      ],
+      [
+        "unclosed name + unquoted boundary (base64)",
+        'Content-Type: multipart/mixed; name="unclosed; boundary=evil2b',
+        "evil2b",
+        `Content-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n${phiB64}`,
+      ],
+      [
+        "unclosed name with escaped quote + quoted boundary (base64)",
+        'Content-Type: multipart/mixed; name="a\\"unclosed; boundary="evil2d"',
+        "evil2d",
+        `Content-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n${phiB64}`,
+      ],
+      [
+        "unclosed name + quoted boundary (quoted-printable)",
+        'Content-Type: multipart/mixed; name="unclosed; boundary="evilqp"',
+        "evilqp",
+        "Content-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nMed=69care 2123456789",
+      ],
+    ] as const) {
+      await assertBlocked(label, `${header}\r\n\r\n--${bName}\r\n${bodyPart}\r\n--${bName}--`);
+    }
+    const wellFormedDecoyOut = extractPlainTextFromRawEmail(
+      [
+        'Content-Type: multipart/mixed; name="x; boundary=\\"fake\\"; y"; boundary="real"',
+        "",
+        "--fake",
+        "Content-Type: text/plain",
+        "",
+        "DECOY_TEXT",
+        "--fake--",
+        "--real",
+        "Content-Type: text/plain",
+        "",
+        "REAL_TEXT",
+        "--real--",
+      ].join("\r\n"),
+    );
+    assert.match(wellFormedDecoyOut, /REAL_TEXT/);
+    assert.doesNotMatch(wellFormedDecoyOut, /^DECOY_TEXT$/);
+
+    // 17. Iteration 3: RFC 2231 UTF-16 surrogate pairs, split multi-byte continuations, and 64 KiB CPU ceiling.
+    await assertBlocked(
+      "RFC 2231 UTF-16 surrogate pair emoji boundary",
+      `Content-Type: multipart/mixed; boundary*=utf-8''foo😀bar\r\n\r\n--foo😀bar\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n${phiB64}\r\n--foo😀bar--`,
+    );
+    await assertBlocked(
+      "RFC 2231 split multi-byte UTF-8 continuation (%C3 + %A9 -> é)",
+      `Content-Type: multipart/mixed; boundary*0*=utf-8''b%C3; boundary*1*=%A9\r\n\r\n--bé\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n${phiB64}\r\n--bé--`,
+    );
+    for (const [label, payload] of [
+      ["64 KiB é", "é".repeat(32000)],
+      ["64 KiB emoji", "😀".repeat(16000)],
+    ] as const) {
+      const rfcSlowInput = `Content-Type: multipart/mixed; boundary*=utf-8''${payload}\r\n\r\nhi`;
+      const tRfc = performance.now();
+      assert.equal(extractPlainTextFromRawEmail(rfcSlowInput), "hi", label);
+      const rfcMs = performance.now() - tRfc;
+      assert.ok(rfcMs < 50, `RFC 2231 ${label} took ${rfcMs.toFixed(2)}ms (expected < 50ms)`);
+    }
+
+    // 18. Iteration 3: preserve whitespace inside quoted and RFC 2231 boundaries (with trimmed fallback).
+    for (const [label, header, bName] of [
+      ['quoted trailing space boundary="abc "', 'Content-Type: multipart/mixed; boundary="abc "', "abc "],
+      ['quoted trailing tab boundary="abc\\t"', 'Content-Type: multipart/mixed; boundary="abc\t"', "abc\t"],
+      ["RFC 2231 trailing %20 boundary*=utf-8''abc%20", "Content-Type: multipart/mixed; boundary*=utf-8''abc%20", "abc "],
+      ['quoted leading space boundary=" lead"', 'Content-Type: multipart/mixed; boundary=" lead"', " lead"],
+      ['quoted trailing space with trimmed close', 'Content-Type: multipart/mixed; boundary="abc "', "abc"],
+    ] as const) {
+      await assertBlocked(
+        label,
+        `${header}\r\n\r\n--${bName}\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n${phiB64}\r\n--${bName}--`,
+      );
+    }
+
+    // 19. Iteration 3: obs-header WSP before colon on Content-Type / CTE while rejecting Subject: Content-Type:.
+    for (const [label, header] of [
+      ["space before colon", 'Content-Type : multipart/mixed; boundary="real"'],
+      ["tab before colon", 'Content-Type\t: multipart/mixed; boundary="real"'],
+    ] as const) {
+      await assertBlocked(
+        `obs-header ${label}`,
+        `${header}\r\n\r\n--real\r\nContent-Type : text/plain\r\nContent-Transfer-Encoding\t: base64\r\n\r\n${phiB64}\r\n--real--`,
+      );
+    }
+    assert.equal(
+      extractPlainTextFromRawEmail(
+        'Subject: Content-Type: multipart/mixed; boundary="spoof"\r\nContent-Type: text/plain\r\n\r\nKeep --spoof body intact',
+      ),
+      "Keep --spoof body intact",
+    );
   });
 
   it("dependencyWatch cancels oversized responses during streaming", async () => {

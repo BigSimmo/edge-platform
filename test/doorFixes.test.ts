@@ -358,6 +358,12 @@ describe("shared files (A1-SEC-03)", () => {
       "0050-01-01T00:00:00Z",
       "2026-12-28T00:00:00+24:00",
       "2026-12-28T00:00:00+08:60",
+      "2026-12-28T00:00:00+14:01",
+      "2026-12-28T00:00:00+15:00",
+      "2026-12-28T00:00:00+23:59",
+      "2026-12-28T00:00:00-12:01",
+      "2026-12-28T00:00:00-15:00",
+      "2026-12-28T00:00:00-23:59",
       "+275760-09-13T00:00:00.000Z",
       "2026-12-28T00:00:00.1234Z",
       null,
@@ -420,11 +426,26 @@ describe("shared files (A1-SEC-03)", () => {
     const futureNoMsZ = `${new Date(nowMs + 3_600_000).toISOString().slice(0, 19)}Z`;
     const futurePlus8 = formatWithOffset(nowMs + 3_600_000, 480);
     const futureMinus530 = formatWithOffset(nowMs + 3_600_000, -330);
+    const futureMinus0 = `${new Date(nowMs + 3_600_000).toISOString().slice(0, 19)}-00:00`;
+    const futureMinus12 = formatWithOffset(nowMs + 3_600_000, -720);
+    const futurePlus14 = formatWithOffset(nowMs + 3_600_000, 840);
+    const futureFrac1 = `${new Date(nowMs + 3_600_000).toISOString().slice(0, 19)}.1Z`;
+    const futureFrac2 = `${new Date(nowMs + 3_600_000).toISOString().slice(0, 19)}.12Z`;
     const nextYear = new Date(nowMs).getUTCFullYear() + 1;
     let leapYear = nextYear;
     while (!((leapYear % 4 === 0 && leapYear % 100 !== 0) || leapYear % 400 === 0)) leapYear++;
     const futureLeapDay = `${leapYear}-02-29T00:00:00Z`;
-    for (const validFuture of [futureNoMsZ, futurePlus8, futureMinus530, futureLeapDay]) {
+    for (const validFuture of [
+      futureNoMsZ,
+      futurePlus8,
+      futureMinus530,
+      futureMinus0,
+      futureMinus12,
+      futurePlus14,
+      futureFrac1,
+      futureFrac2,
+      futureLeapDay,
+    ]) {
       const validDb = wrapShareRowDb({
         token: made.token,
         r2_key: storedRow.r2_key,
@@ -440,6 +461,33 @@ describe("shared files (A1-SEC-03)", () => {
       assert.equal(res.status, 200, `expected 200 for ${validFuture}`);
       assert.equal(deleteCalls, 0, `must not delete for valid future ${validFuture}`);
     }
+
+    // Past leap day and -00:00 / -12:00 / +14:00 valid past timestamps expire normally (410 expired + R2 delete).
+    for (const [label, pastVal] of [
+      ["2024-02-29 leap day", "2024-02-29T00:00:00Z"],
+      ["fractional .1Z", "2020-01-01T00:00:00.1Z"],
+      ["fractional .12Z", "2020-01-01T00:00:00.12Z"],
+      ["offset -00:00", "2020-01-01T00:00:00-00:00"],
+    ] as const) {
+      const tmpKey = `${storedRow.r2_key}.${label.replace(/[^a-z0-9]/gi, "_")}`;
+      await r2.put(tmpKey, new TextEncoder().encode("old"));
+      const tmpDb = wrapShareRowDb({
+        token: made.token,
+        r2_key: tmpKey,
+        filename: "corrupt-expiry.txt",
+        content_type: "text/plain",
+        size_bytes: 3,
+        created_at: new Date(nowMs - 7_200_000).toISOString(),
+        expires_at: pastVal,
+        revoked_at: null,
+        downloads: 0,
+      });
+      const res = await servePublicShare({ ...trackingEnv, OPS_DB: tmpDb } as unknown as Env, made.token);
+      assert.equal(res.status, 410, label);
+      assert.deepEqual(await res.json(), { error: "share_gone", detail: "Share link expired" }, label);
+      assert.equal(r2.objects.has(tmpKey), false, label);
+    }
+    deleteCalls = 0;
 
     // Valid past explicit +08:00 offset returns 410 expired and calls R2 delete.
     const pastPlus8 = formatWithOffset(nowMs - 3_600_000, 480);

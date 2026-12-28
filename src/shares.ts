@@ -265,9 +265,12 @@ function parseShareExpiryMs(value: unknown): number | null {
   if (match[8] !== "Z") {
     const offHours = Number(match[10]);
     const offMinutes = Number(match[11]);
-    if (offHours > 23 || offMinutes > 59) return null;
     const sign = match[9] === "+" ? 1 : -1;
-    offsetMs = sign * (offHours * 60 + offMinutes) * 60_000;
+    const signedOffsetMinutes = sign * (offHours * 60 + offMinutes);
+    if (offMinutes > 59 || signedOffsetMinutes < -720 || signedOffsetMinutes > 840) {
+      return null;
+    }
+    offsetMs = signedOffsetMinutes * 60_000;
   }
   const epochMs = utcWallMs - offsetMs;
   return Number.isFinite(epochMs) ? epochMs : null;
