@@ -349,12 +349,37 @@ const MAX_TOTAL_SPLIT_BYTES_BUDGET = 10 * MAX_RAW_EMAIL_BYTES;
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: false, ignoreBOM: false });
 
+interface TextSpan {
+  start: number;
+  end: number;
+}
+
+interface PrimarySegment {
+  kind: "part" | "outer" | "ambiguous";
+  start: number;
+  end: number;
+  text: string;
+}
+
+interface BoundaryOccurrence {
+  partEnd: number;
+  delimEnd: number;
+  close: boolean;
+}
+
+interface SplitContext {
+  bytesRemaining: number;
+  decodeCache: Map<string, { text: string; transformed: boolean }>;
+}
+
 interface MimeSplitResult {
   preamble: string;
   parts: string[];
   epilogue: string;
   outerSegments?: string[];
   interruptedBoundaries?: string[];
+  primarySegments?: PrimarySegment[];
+  boundaryOccs?: Map<string, BoundaryOccurrence[]>;
 }
 
 interface MultipartHeaderInfo {
@@ -750,11 +775,63 @@ function hasQpSequenceAfterBoundary(body: string, boundarySet: Set<string>): boo
   return false;
 }
 
+function extractCte(unfolded: string): string {
+  const cteMatch = /^content-transfer-encoding[ \t]*:\s*([^\r\n;]+)/im.exec(unfolded);
+  return cteMatch ? cteMatch[1].trim().toLowerCase() : "";
+}
+
+function extractCt(unfolded: string): string {
+  const ctMatch = /^content-type[ \t]*:\s*([^\r\n;]+)/im.exec(unfolded);
+  return ctMatch ? ctMatch[1].trim().toLowerCase() : "text/plain";
+}
+
+function addCoveredSpan(spans: TextSpan[], start: number, end: number): void {
+  if (end <= start) return;
+  let i = 0;
+  while (i < spans.length && spans[i].end < start) i++;
+  let mergedStart = start;
+  let mergedEnd = end;
+  let j = i;
+  while (j < spans.length && spans[j].start <= mergedEnd) {
+    if (spans[j].start < mergedStart) mergedStart = spans[j].start;
+    if (spans[j].end > mergedEnd) mergedEnd = spans[j].end;
+    j++;
+  }
+  spans.splice(i, j - i, { start: mergedStart, end: mergedEnd });
+}
+
+function getUncoveredSubspans(spans: TextSpan[], start: number, end: number): TextSpan[] {
+  if (end <= start) return [];
+  const out: TextSpan[] = [];
+  let cursor = start;
+  for (const s of spans) {
+    if (s.end <= cursor) continue;
+    if (s.start >= end) break;
+    if (s.start > cursor) out.push({ start: cursor, end: s.start });
+    if (s.end > cursor) cursor = s.end;
+    if (cursor >= end) return out;
+  }
+  if (cursor < end) out.push({ start: cursor, end });
+  return out;
+}
+
+function isSpanCovered(spans: TextSpan[], start: number, end: number): boolean {
+  if (end <= start) return true;
+  for (const s of spans) {
+    if (s.end <= start) continue;
+    return s.start <= start && s.end >= end;
+  }
+  return false;
+}
+
 function splitOnAnyBoundary(body: string, boundarySet: Set<string>): MimeSplitResult | null {
   const parts: string[] = [];
   const outerSegments: string[] = [];
+  const primarySegments: PrimarySegment[] = [];
   const trackInterrupted = boundarySet.size <= MAX_BOUNDARY_SPLITS;
   const interruptedSet = trackInterrupted ? new Set<string>() : null;
+  const boundaryOccs = trackInterrupted ? new Map<string, BoundaryOccurrence[]>() : null;
+  const closedBoundaries = trackInterrupted ? new Set<string>() : null;
   let openBoundaries: string[] = [];
   let preamble = "";
   let lastEnd = -1;
@@ -768,6 +845,32 @@ function splitOnAnyBoundary(body: string, boundarySet: Set<string>): MimeSplitRe
     if (hit) {
       const partEnd =
         lineStart === 0 ? 0 : lineStart >= 2 && body.charCodeAt(lineStart - 2) === 13 ? lineStart - 2 : lineStart - 1;
+      const delimEnd = nlIdx === -1 ? body.length : nlIdx + 1;
+      if (trackInterrupted && boundaryOccs && closedBoundaries) {
+        if (hit.opened) {
+          for (const b of hit.opened) {
+            if (closedBoundaries.has(b)) continue;
+            let list = boundaryOccs.get(b);
+            if (!list) {
+              list = [];
+              boundaryOccs.set(b, list);
+            }
+            list.push({ partEnd, delimEnd, close: false });
+          }
+        }
+        if (hit.closed) {
+          for (const b of hit.closed) {
+            if (closedBoundaries.has(b)) continue;
+            let list = boundaryOccs.get(b);
+            if (!list) {
+              list = [];
+              boundaryOccs.set(b, list);
+            }
+            list.push({ partEnd, delimEnd, close: true });
+            closedBoundaries.add(b);
+          }
+        }
+      }
       const seg = state !== "none" && partEnd > lastEnd ? body.slice(lastEnd, partEnd) : "";
       if (state === "none") {
         preamble = partEnd > 0 ? body.slice(0, partEnd) : "";
@@ -779,9 +882,7 @@ function splitOnAnyBoundary(body: string, boundarySet: Set<string>): MimeSplitRe
             const { pHeaders } = parseMimePart(seg);
             if (pHeaders) {
               const unfolded = unfoldHeaders(pHeaders);
-              needsBodyRecovery =
-                extractMultipartInfo(unfolded).hasMultipart ||
-                /^content-transfer-encoding[ \t]*:\s*quoted-printable(?:[ \t;\r\n]|$)/im.test(unfolded);
+              needsBodyRecovery = extractMultipartInfo(unfolded).hasMultipart || extractCte(unfolded) === "quoted-printable";
             }
           }
           if (!hasBlank || needsBodyRecovery) {
@@ -794,6 +895,7 @@ function splitOnAnyBoundary(body: string, boundarySet: Set<string>): MimeSplitRe
           }
         }
         if (seg) {
+          primarySegments.push({ kind: state, start: lastEnd, end: partEnd, text: seg });
           if (state === "part") parts.push(seg);
           else if (state === "outer") outerSegments.push(seg);
           else {
@@ -802,7 +904,7 @@ function splitOnAnyBoundary(body: string, boundarySet: Set<string>): MimeSplitRe
           }
         }
       }
-      lastEnd = nlIdx === -1 ? body.length : nlIdx + 1;
+      lastEnd = delimEnd;
       state = hit.opening && hit.closing ? "ambiguous" : hit.opening ? "part" : "outer";
       if (trackInterrupted) openBoundaries = hit.opened ?? [];
     }
@@ -812,6 +914,9 @@ function splitOnAnyBoundary(body: string, boundarySet: Set<string>): MimeSplitRe
   if (lastEnd < 0) return null;
   if (lastEnd < body.length) {
     const tail = body.slice(lastEnd);
+    if (state !== "none") {
+      primarySegments.push({ kind: state, start: lastEnd, end: body.length, text: tail });
+    }
     if (state === "part") parts.push(tail);
     else if (state === "outer") outerSegments.push(tail);
     else if (state === "ambiguous") {
@@ -822,7 +927,15 @@ function splitOnAnyBoundary(body: string, boundarySet: Set<string>): MimeSplitRe
   const interruptedBoundaries =
     interruptedSet && interruptedSet.size > 0 ? Array.from(interruptedSet) : undefined;
   return parts.length > 0 || outerSegments.length > 0
-    ? { preamble, parts, epilogue: outerSegments.join("\n"), outerSegments, interruptedBoundaries }
+    ? {
+        preamble,
+        parts,
+        epilogue: outerSegments.join("\n"),
+        outerSegments,
+        interruptedBoundaries,
+        primarySegments,
+        boundaryOccs: boundaryOccs ?? undefined,
+      }
     : null;
 }
 
@@ -844,31 +957,48 @@ function decodePartContentDetailed(
   partHeaders: string,
   partBody: string,
   depth: number,
-  budget: { bytesRemaining: number },
+  ctx: SplitContext,
   allowMultipart = true,
   precomputedMp?: MultipartHeaderInfo,
   precomputedHasMultipart?: boolean,
 ): { text: string; transformed: boolean } {
   const unfolded = unfoldHeaders(partHeaders);
-  const cteMatch = /^content-transfer-encoding[ \t]*:\s*([^\r\n;]+)/im.exec(unfolded);
-  const cte = cteMatch ? cteMatch[1].trim().toLowerCase() : "";
-  const ctMatch = /^content-type[ \t]*:\s*([^\r\n;]+)/im.exec(unfolded);
-  const ct = ctMatch ? ctMatch[1].trim().toLowerCase() : "text/plain";
+  const cte = extractCte(unfolded);
+  const ct = extractCt(unfolded);
   const mp = allowMultipart
     ? (precomputedMp ?? extractMultipartInfo(unfolded))
     : undefined;
   const hasMultipart = mp ? mp.hasMultipart : (precomputedHasMultipart ?? false);
-  if (hasMultipart || ct.startsWith("multipart/")) {
-    if (allowMultipart && depth < 3 && mp && mp.boundaries.length > 0 && budget.bytesRemaining > 0) {
-      const matched = findMatchingBoundaries(partBody, mp.boundaries);
-      if (matched.length > 0) {
-        return {
-          text: extractPlainTextInternal(`${partHeaders}\r\n\r\n${partBody}`, depth + 1, budget),
-          transformed: true,
-        };
+  const isMp = hasMultipart || ct.startsWith("multipart/");
+  const shouldCache =
+    partBody.length > 0 &&
+    (isMp || (ct.startsWith("text/") && (cte === "base64" || cte === "quoted-printable" || ct === "text/html")));
+  const cacheKey = shouldCache
+    ? `${depth}\0${allowMultipart ? 1 : 0}\0${ct}\0${cte}\0${hasMultipart && mp ? `M${JSON.stringify(mp.boundaries)}` : "N"}\0${partBody}`
+    : "";
+  if (cacheKey) {
+    const cached = ctx.decodeCache.get(cacheKey);
+    if (cached) return cached;
+  }
+  if (isMp) {
+    if (allowMultipart && depth < 3 && mp && mp.boundaries.length > 0) {
+      if (ctx.bytesRemaining >= partBody.length) {
+        const matched = findMatchingBoundaries(partBody, mp.boundaries);
+        if (matched.length > 0) {
+          const result = {
+            text: extractPlainTextInternal(`${partHeaders}\r\n\r\n${partBody}`, depth + 1, ctx),
+            transformed: true,
+          };
+          if (cacheKey) ctx.decodeCache.set(cacheKey, result);
+          return result;
+        }
+      } else {
+        return { text: partBody, transformed: false };
       }
     }
-    return { text: partBody, transformed: false };
+    const result = { text: partBody, transformed: false };
+    if (cacheKey) ctx.decodeCache.set(cacheKey, result);
+    return result;
   }
   if (ct && !ct.startsWith("text/")) {
     return { text: "", transformed: false };
@@ -877,36 +1007,35 @@ function decodePartContentDetailed(
   let transformed = false;
   if (cte === "base64") {
     decoded = decodeBase64Utf8(partBody);
-    transformed = true;
+    transformed = decoded !== partBody;
   } else if (cte === "quoted-printable") {
     decoded = decodeQuotedPrintableUtf8(partBody);
     transformed = true;
   }
-  if (ct === "text/html") {
-    return { text: stripHtml(decoded), transformed: true };
-  }
-  return { text: decoded, transformed };
+  const result = ct === "text/html" ? { text: stripHtml(decoded), transformed: true } : { text: decoded, transformed };
+  if (cacheKey) ctx.decodeCache.set(cacheKey, result);
+  return result;
 }
 
-function extractPlainTextInternal(rawEmail: string, depth: number, budget: { bytesRemaining: number }): string {
+function extractPlainTextInternal(rawEmail: string, depth: number, ctx: SplitContext): string {
   const splitIdx = rawEmail.search(/\r?\n\r?\n/);
   const topHeaders = splitIdx >= 0 ? rawEmail.slice(0, splitIdx) : "";
   const unfoldedTopHeaders = unfoldHeaders(topHeaders);
   const body = splitIdx >= 0 ? rawEmail.slice(splitIdx).replace(/^\r?\n\r?\n/, "") : rawEmail;
 
   const { hasMultipart, boundaries } = extractMultipartInfo(unfoldedTopHeaders);
-  if (boundaries.length > 0 && depth < 3 && budget.bytesRemaining > 0) {
+  if (boundaries.length > 0 && depth < 3 && ctx.bytesRemaining >= body.length) {
     const matched = boundaries.length === 1 ? boundaries : findMatchingBoundaries(body, boundaries);
     let split: MimeSplitResult | null = null;
     let usedMultiSplit = false;
     let matchedSet: Set<string> | null = null;
     if (matched.length === 1) {
-      budget.bytesRemaining -= body.length;
+      ctx.bytesRemaining -= body.length;
       split = splitMimeParts(body, matched[0]);
     } else if (matched.length > 1) {
       usedMultiSplit = true;
       matchedSet = new Set(matched);
-      budget.bytesRemaining -= body.length;
+      ctx.bytesRemaining -= body.length;
       split = splitOnAnyBoundary(body, matchedSet);
     }
     if (split) {
@@ -920,70 +1049,205 @@ function extractPlainTextInternal(rawEmail: string, depth: number, budget: { byt
       };
       const partChunks: string[] = [];
       const outerChunks: string[] = [];
-      for (const rawPart of split.parts) {
-        if (!rawPart) continue;
-        const { pHeaders, pBody } = parseMimePart(rawPart);
-        pushUnique(partChunks, decodePartContentDetailed(pHeaders, pBody, depth, budget, true).text);
-      }
-      if (
-        matchedSet &&
-        split.interruptedBoundaries &&
-        split.interruptedBoundaries.length > 0 &&
-        matched.length <= MAX_BOUNDARY_SPLITS
-      ) {
-        for (const b of split.interruptedBoundaries) {
-          if (budget.bytesRemaining < body.length) break;
-          budget.bytesRemaining -= body.length;
-          const altSplit = splitMimeParts(body, b);
-          if (!altSplit) continue;
-          for (const rawPart of altSplit.parts) {
-            if (!rawPart) continue;
-            const { pHeaders, pBody } = parseMimePart(rawPart);
-            if (!pHeaders) continue;
-            const hasBoundaryInHeaders = findMatchingBoundaries(pHeaders, matched).length > 0;
-            const unfolded = unfoldHeaders(pHeaders);
-            const cteMatch = /^content-transfer-encoding[ \t]*:\s*([^\r\n;]+)/im.exec(unfolded);
-            const cte = cteMatch ? cteMatch[1].trim().toLowerCase() : "";
-            const mp = extractMultipartInfo(unfolded);
-            if (!hasBoundaryInHeaders && !mp.hasMultipart) {
-              if (cte !== "quoted-printable" || !hasQpSequenceAfterBoundary(pBody, matchedSet)) {
-                continue;
-              }
-            }
-            const res = decodePartContentDetailed(pHeaders, pBody, depth, budget, true, mp);
-            if (res.transformed) {
-              pushUnique(partChunks, res.text);
-            }
-          }
-        }
-      }
-      if (split.preamble) pushUnique(outerChunks, split.preamble);
-      if (split.outerSegments) {
-        for (const seg of split.outerSegments) {
-          pushUnique(outerChunks, seg);
-        }
-      } else if (split.epilogue) {
-        pushUnique(outerChunks, split.epilogue);
-      }
-      let combined: string[];
       if (!usedMultiSplit) {
+        for (const rawPart of split.parts) {
+          if (!rawPart) continue;
+          const { pHeaders, pBody } = parseMimePart(rawPart);
+          pushUnique(partChunks, decodePartContentDetailed(pHeaders, pBody, depth, ctx, true).text);
+        }
+        if (split.preamble) pushUnique(outerChunks, split.preamble);
+        if (split.epilogue) pushUnique(outerChunks, split.epilogue);
         const partSet = new Set(partChunks);
         const pre = split.preamble.trim();
         const epi = split.epilogue.trim();
-        combined = [];
+        const combined: string[] = [];
         if (pre && !partSet.has(pre)) combined.push(pre);
         combined.push(...partChunks);
         if (epi && epi !== pre && !partSet.has(epi)) combined.push(epi);
+        if (combined.length > 0) {
+          return combined.join("\n").replace(/\s+/g, " ").trim().slice(0, 16000);
+        }
       } else {
-        combined = [...partChunks, ...outerChunks];
-      }
-      if (combined.length > 0) {
-        return combined.join("\n").replace(/\s+/g, " ").trim().slice(0, 16000);
+        const partEntries: Array<{ start: number; text: string }> = [];
+        const rawOuterSegments: string[] = [];
+        const textCovered: TextSpan[] = [];
+        const b64Covered: TextSpan[] = [];
+        const mpCovered: Array<{ start: number; end: number; boundaries: Set<string> }> = [];
+        const isMpCovered = (start: number, end: number, mpBoundaries: string[]): boolean => {
+          if (mpBoundaries.length === 0) return isSpanCovered(textCovered, start, end);
+          for (const entry of mpCovered) {
+            if (entry.start <= start && entry.end >= end) {
+              let allCovered = true;
+              for (const b of mpBoundaries) {
+                if (!entry.boundaries.has(b)) {
+                  allCovered = false;
+                  break;
+                }
+              }
+              if (allCovered) return true;
+            }
+          }
+          return false;
+        };
+        if (
+          matchedSet &&
+          split.interruptedBoundaries &&
+          split.interruptedBoundaries.length > 0 &&
+          split.boundaryOccs &&
+          matched.length <= MAX_BOUNDARY_SPLITS
+        ) {
+          interface RecoveredCandidate {
+            start: number;
+            end: number;
+            bodyStart: number;
+            pHeaders: string;
+            pBody: string;
+            cte: string;
+            ct: string;
+            mp: MultipartHeaderInfo;
+          }
+          const candidates: RecoveredCandidate[] = [];
+          const seenSpanKeys = new Set<string>();
+          const pushCandidate = (start: number, end: number) => {
+            const spanKey = `${start}:${end}`;
+            if (seenSpanKeys.has(spanKey)) return;
+            seenSpanKeys.add(spanKey);
+            const rawPart = body.slice(start, end);
+            if (/^[ \t]*\r?\n/.test(rawPart)) return;
+            const pSplit = rawPart.search(/\r?\n\r?\n/);
+            if (pSplit < 0) return;
+            const pHeaders = rawPart.slice(0, pSplit);
+            if (!pHeaders) return;
+            const sepMatch = /^\r?\n\r?\n/.exec(rawPart.slice(pSplit));
+            if (!sepMatch) return;
+            const bodyOffset = pSplit + sepMatch[0].length;
+            const bodyStart = start + bodyOffset;
+            const pBody = rawPart.slice(bodyOffset);
+            const unfolded = unfoldHeaders(pHeaders);
+            const cte = extractCte(unfolded);
+            const mp = extractMultipartInfo(unfolded);
+            const hasBoundaryInHeaders = findMatchingBoundaries(pHeaders, matched).length > 0;
+            if (!hasBoundaryInHeaders && !mp.hasMultipart) {
+              if (cte !== "quoted-printable" || !hasQpSequenceAfterBoundary(pBody, matchedSet)) {
+                return;
+              }
+            }
+            const ct = extractCt(unfolded);
+            candidates.push({ start, end, bodyStart, pHeaders, pBody, cte, ct, mp });
+          };
+          for (const b of split.interruptedBoundaries) {
+            const occs = split.boundaryOccs.get(b);
+            if (!occs || occs.length === 0) continue;
+            let lastEnd = -1;
+            let closed = false;
+            for (const occ of occs) {
+              if (lastEnd >= 0 && occ.partEnd > lastEnd) {
+                pushCandidate(lastEnd, occ.partEnd);
+              }
+              if (occ.close) {
+                closed = true;
+                break;
+              }
+              lastEnd = occ.delimEnd;
+            }
+            if (!closed && lastEnd >= 0 && lastEnd < body.length) {
+              pushCandidate(lastEnd, body.length);
+            }
+          }
+          candidates.sort((a, b) => a.start - b.start || b.end - a.end);
+          for (const cand of candidates) {
+            const isMp = cand.mp.hasMultipart || cand.ct.startsWith("multipart/");
+            const isB64 = cand.cte === "base64" && cand.ct.startsWith("text/") && !isMp;
+            const covered = isB64 ? b64Covered : textCovered;
+            const uncovered = getUncoveredSubspans(covered, cand.start, cand.end);
+            if (uncovered.length === 0) continue;
+            if (uncovered.length === 1 && uncovered[0].start === cand.start && uncovered[0].end === cand.end) {
+              const res = decodePartContentDetailed(cand.pHeaders, cand.pBody, depth, ctx, true, cand.mp);
+              if (res.transformed) {
+                addCoveredSpan(covered, cand.start, cand.end);
+                if (isMp) mpCovered.push({ start: cand.start, end: cand.end, boundaries: new Set(cand.mp.boundaries) });
+                if (res.text.trim()) partEntries.push({ start: cand.start, text: res.text });
+              }
+            } else {
+              for (const sub of uncovered) {
+                if (sub.end <= cand.bodyStart) continue;
+                const sliceStart = Math.max(sub.start, cand.bodyStart);
+                const subBody = body.slice(sliceStart, sub.end);
+                const res = decodePartContentDetailed(cand.pHeaders, subBody, depth, ctx, true, cand.mp);
+                if (res.transformed) {
+                  addCoveredSpan(covered, sub.start, sub.end);
+                  if (isMp) mpCovered.push({ start: sub.start, end: sub.end, boundaries: new Set(cand.mp.boundaries) });
+                  if (res.text.trim()) partEntries.push({ start: sliceStart, text: res.text });
+                }
+              }
+            }
+          }
+        }
+        const primarySegments = split.primarySegments ?? [];
+        for (const seg of primarySegments) {
+          let keptAsPart = false;
+          if (seg.kind === "part" || seg.kind === "ambiguous") {
+            const { pHeaders, pBody } = parseMimePart(seg.text);
+            const anyCovered =
+              isSpanCovered(textCovered, seg.start, seg.end) || isSpanCovered(b64Covered, seg.start, seg.end);
+            if (anyCovered && !pHeaders) {
+              continue;
+            }
+            if (pHeaders) {
+              const unfolded = unfoldHeaders(pHeaders);
+              const pCte = extractCte(unfolded);
+              const pCt = extractCt(unfolded);
+              const pMp = extractMultipartInfo(unfolded);
+              const pIsMp = pMp.hasMultipart || pCt.startsWith("multipart/");
+              const pIsB64 = pCte === "base64" && pCt.startsWith("text/") && !pIsMp;
+              const pWillTransform =
+                pIsMp ||
+                (pCt.startsWith("text/") && (pCte === "base64" || pCte === "quoted-printable" || pCt === "text/html"));
+              const coveredByRecovery = pIsMp
+                ? isMpCovered(seg.start, seg.end, pMp.boundaries)
+                : pIsB64
+                  ? isSpanCovered(b64Covered, seg.start, seg.end)
+                  : pWillTransform
+                    ? isSpanCovered(textCovered, seg.start, seg.end)
+                    : anyCovered;
+              if (coveredByRecovery) {
+                continue;
+              }
+              const res = decodePartContentDetailed(pHeaders, pBody, depth, ctx, true, pMp);
+              if (res.text.trim()) partEntries.push({ start: seg.start, text: res.text });
+              keptAsPart = true;
+            } else {
+              if (pBody.trim()) partEntries.push({ start: seg.start, text: pBody });
+              keptAsPart = true;
+            }
+          }
+          if (seg.kind === "outer" || (seg.kind === "ambiguous" && keptAsPart)) {
+            if (
+              seg.kind === "outer" &&
+              (isSpanCovered(textCovered, seg.start, seg.end) || isSpanCovered(b64Covered, seg.start, seg.end))
+            ) {
+              continue;
+            }
+            if (seg.text.trim()) rawOuterSegments.push(seg.text);
+          }
+        }
+        partEntries.sort((a, b) => a.start - b.start);
+        for (const entry of partEntries) {
+          pushUnique(partChunks, entry.text);
+        }
+        if (split.preamble) pushUnique(outerChunks, split.preamble);
+        for (const seg of rawOuterSegments) {
+          pushUnique(outerChunks, seg);
+        }
+        const combined = [...partChunks, ...outerChunks];
+        if (combined.length > 0) {
+          return combined.join("\n").replace(/\s+/g, " ").trim().slice(0, 16000);
+        }
       }
     }
   }
 
-  return decodePartContentDetailed(topHeaders, body, depth, budget, false, undefined, hasMultipart).text
+  return decodePartContentDetailed(topHeaders, body, depth, ctx, false, undefined, hasMultipart).text
     .replace(/Content-[A-Za-z-]+:[^\r\n]+\r?\n/gi, "")
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
@@ -992,7 +1256,10 @@ function extractPlainTextInternal(rawEmail: string, depth: number, budget: { byt
 }
 
 export function extractPlainTextFromRawEmail(rawEmail: string, depth = 0): string {
-  return extractPlainTextInternal(rawEmail, depth, { bytesRemaining: MAX_TOTAL_SPLIT_BYTES_BUDGET });
+  return extractPlainTextInternal(rawEmail, depth, {
+    bytesRemaining: MAX_TOTAL_SPLIT_BYTES_BUDGET,
+    decodeCache: new Map(),
+  });
 }
 
 async function readPrefixBytes(stream: ReadableStream<Uint8Array> | null, maxBytes: number): Promise<Uint8Array> {

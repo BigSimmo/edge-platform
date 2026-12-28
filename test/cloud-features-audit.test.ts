@@ -1357,22 +1357,43 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       await assertBlocked(`decoy-in-headers ${label}`, raw);
     }
 
-    // 21. Iteration 4: 8-boundary amplification remains bounded (<< 16000) for plain, HTML, and QP parts.
+    // 21. Iteration 4 & 5: 8-boundary amplification remains bounded (<= rawLen, << 16000) for plain, HTML (header-interrupted), and QP (=20/=3D + interrupted) parts.
     assert.ok(amp8Out.length < 2 * amp8Raw.length, `expected 8-boundary plain output < ${2 * amp8Raw.length}, got ${amp8Out.length}`);
-    for (const [label, partHeaders] of [
-      ["html", "Content-Type: text/html"],
-      ["qp", "Content-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable"],
+    for (const [label, bodyLines] of [
+      [
+        "html-hdr-interrupted",
+        Array.from(
+          { length: 8 },
+          (_, i) =>
+            `--b${i}\r\nContent-Type: text/html\r\nX-Note:\r\n--b${(i + 1) % 8}\r\n\r\n<p>Alert ${i} ${"x".repeat(550)}</p>`,
+        ),
+      ],
+      [
+        "qp-interrupted",
+        Array.from(
+          { length: 8 },
+          (_, i) =>
+            `--b${i}\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n--b${(i + 1) % 8}\r\nAlert=20${i}=3D${"x".repeat(550)}`,
+        ),
+      ],
     ] as const) {
       const multiAmpRaw = [
         `Content-Type: multipart/mixed; ${amp8Params}`,
         "",
-        ...Array.from({ length: 8 }, (_, i) => `--b${i}\r\n${partHeaders}\r\n\r\nAlert ${i} ${"x".repeat(2000)}`),
+        ...bodyLines,
         "--b0--",
       ].join("\r\n");
       const multiAmpOut = extractPlainTextFromRawEmail(multiAmpRaw);
-      assert.ok(multiAmpOut.length <= multiAmpRaw.length, `expected 8-boundary ${label} output <= ${multiAmpRaw.length}, got ${multiAmpOut.length}`);
+      assert.ok(
+        multiAmpOut.length <= multiAmpRaw.length,
+        `expected 8-boundary ${label} output <= ${multiAmpRaw.length}, got ${multiAmpOut.length}`,
+      );
+      assert.ok(multiAmpOut.length < 10000, `expected 8-boundary ${label} output << 16000, got ${multiAmpOut.length}`);
       assert.match(multiAmpOut, /Alert 0/);
       assert.match(multiAmpOut, /Alert 7/);
+      if (label === "qp-interrupted") {
+        assert.doesNotMatch(multiAmpOut, /=3D/);
+      }
     }
 
     // 22. Iteration 4: alternating literal + %XX RFC 2231 64 KiB inputs stay fast (< 50ms).
@@ -1388,6 +1409,176 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       const altMs = performance.now() - tAlt;
       assert.ok(altMs < 50, `RFC 2231 ${label} took ${altMs.toFixed(2)}ms (expected < 50ms)`);
     }
+
+    // 23. Iteration 5: pre-indexed in-place recovery eliminates duplication/eviction, staircases, starvation, and 8x decode DoS.
+    const ct8Q = `multipart/mixed; ${Array.from({ length: 8 }, (_, i) => `boundary="q${i}"`).join("; ")}`;
+    const ct7H = `multipart/mixed; ${Array.from({ length: 7 }, (_, i) => `boundary="h${i}"`).join("; ")}`;
+    const qp8EvictRaw = [
+      `Content-Type: ${ct8Q}`,
+      "",
+      ...Array.from(
+        { length: 8 },
+        (_, i) =>
+          `--q${i}\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\nX-N:\r\n--q${(i + 1) % 8}\r\n\r\n${"a".repeat(550)}=20`,
+      ),
+      ...Array.from({ length: 8 }, (_, i) => `--q${i}--`),
+      phi,
+    ].join("\r\n");
+    const qp8EvictOut = extractPlainTextFromRawEmail(qp8EvictRaw);
+    assert.ok(qp8EvictOut.length < 6000, `expected qp_8_evicts_epilogue < 6000, got ${qp8EvictOut.length}`);
+    await assertBlocked("qp_8_evicts_epilogue", qp8EvictRaw);
+
+    const htmlAmpEvictRaw = [
+      `Content-Type: ${ct7H}`,
+      "",
+      ...Array.from(
+        { length: 7 },
+        (_, i) => `--h${i}\r\nContent-Type: text/html\r\nX-Note:\r\n--h${(i + 1) % 7}\r\n\r\n<p>${"x".repeat(600)}</p>`,
+      ),
+      ...Array.from({ length: 7 }, (_, i) => `--h${i}--`),
+      phi,
+    ].join("\r\n");
+    const htmlAmpEvictOut = extractPlainTextFromRawEmail(htmlAmpEvictRaw);
+    assert.ok(htmlAmpEvictOut.length < 6000, `expected html_amp_evicts_epilogue < 6000, got ${htmlAmpEvictOut.length}`);
+    await assertBlocked("html_amp_evicts_epilogue", htmlAmpEvictRaw);
+
+    for (const [label, raw, maxLen] of [
+      [
+        "THRESH_2B_HTML pad=8000",
+        `Content-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Type: text/html\r\nX-Note:\r\n--f0\r\n\r\n<p>${"H".repeat(8000)}</p>\r\n--real--\r\n${phi}`,
+        8500,
+      ],
+      [
+        "BYPASS_2B_HTML_HDR_DUP",
+        `Content-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Type: text/html\r\nX-Note:\r\n--f0\r\n\r\n<p>${"H".repeat(8200)}</p>\r\n--real--\r\n${phi}`,
+        8600,
+      ],
+      [
+        "BYPASS_2B_MP_HDR_DUP",
+        `Content-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Type: multipart/mixed; boundary="n0"\r\nX-Note:\r\n--f0\r\n\r\n--n0\r\nContent-Type: text/html\r\n\r\n<p>${"M".repeat(8200)}</p>\r\n--n0--\r\n--real--\r\n${phi}`,
+        8600,
+      ],
+      [
+        "BYPASS_NESTED_OUTER_PART2",
+        `Content-Type: multipart/mixed; boundary="outer"\r\n\r\n--outer\r\nContent-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Type: text/html\r\nX-Note:\r\n--f0\r\n\r\n<p>${"M".repeat(8200)}</p>\r\n--real--\r\n--outer\r\nContent-Type: text/plain\r\n\r\n${phi}\r\n--outer--`,
+        8600,
+      ],
+      [
+        "BYPASS_QP_DUP rows=110",
+        `Content-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n${("row=3D" + "B".repeat(70) + "\r\n").repeat(110)}--f0\r\nend=3D1\r\n--real--\r\n${phi}`,
+        8700,
+      ],
+      [
+        "BYPASS_2B_B64_BOTH_CLOSED",
+        `Content-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n--f0\r\n\r\n${Buffer.from("X".repeat(4000)).toString("base64")}\r\n--f0--\r\n${Buffer.from("Y".repeat(4000)).toString("base64")}\r\n--real--\r\n${phi}`,
+        11000,
+      ],
+      [
+        "BYPASS_2B_B64_HDR_DUP",
+        `Content-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\nX-Note:\r\n--f0\r\n\r\n${Buffer.from("Z".repeat(8200)).toString("base64")}\r\n--real--\r\n${phi}`,
+        8600,
+      ],
+      [
+        "STAIRCASE_8B_QP_ALT_HTML",
+        `Content-Type: ${ct8Q}\r\n\r\n${Array.from({ length: 8 }, (_, i) => `--q${i}\r\n${i % 2 === 0 ? "Content-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable" : "Content-Type: text/html"}\r\n\r\n${i % 2 === 0 ? "x=20" + "A".repeat(1000) : "<p>" + "H".repeat(1000) + "</p>"}\r\n`).join("")}${Array.from({ length: 8 }, (_, i) => `--q${i}--\r\n`).join("")}${phi}`,
+        9000,
+      ],
+      [
+        "STAIRCASE_8B_QP_OVERLAP_EPILOGUE",
+        `Content-Type: ${ct8Q}\r\n\r\n${Array.from({ length: 8 }, (_, i) => `--q${i}\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\np=3D${"A".repeat(1000)}\r\n`).join("")}${Array.from({ length: 8 }, (_, i) => `--q${i}--\r\n`).join("")}${phi}`,
+        9200,
+      ],
+      [
+        "G_html_7bit_hdr_interrupt_b64",
+        `Content-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: 7bit\r\n--f0\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n${phiB64}\r\n--real--`,
+        200,
+      ],
+    ] as const) {
+      const out = extractPlainTextFromRawEmail(raw);
+      assert.ok(out.length <= maxLen, `expected ${label} length <= ${maxLen}, got ${out.length}`);
+      await assertBlocked(label, raw);
+    }
+
+    // Benign large interrupted QP and nested outer part 2 preserve trailing ops alert verbatim.
+    const critEpilogueRaw = `Content-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n${("row=3D" + "B".repeat(70) + "\r\n").repeat(150)}--f0\r\nend=3D1\r\n--real--\r\nCRITICAL: db-primary down in epilogue`;
+    const critEpilogueOut = extractPlainTextFromRawEmail(critEpilogueRaw);
+    assert.ok(critEpilogueOut.length < 12000, `expected critEpilogueOut < 12000, got ${critEpilogueOut.length}`);
+    assert.match(critEpilogueOut, /CRITICAL: db-primary down in epilogue/);
+
+    const critOuterPart2Raw = `Content-Type: multipart/mixed; boundary="outer"\r\n\r\n--outer\r\nContent-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Type: text/html\r\nX-Note:\r\n--f0\r\n\r\n<p>${"M".repeat(8200)}</p>\r\n--real--\r\n--outer\r\nContent-Type: text/plain\r\n\r\nCRITICAL: outer part2 alert\r\n--outer--`;
+    assert.match(extractPlainTextFromRawEmail(critOuterPart2Raw), /CRITICAL: outer part2 alert/);
+
+    // AMP_RATIO_8B_QP stays <= rawLen (no O(B^2) amplification).
+    const ampRatio8bQpRaw = `Content-Type: ${amp8Params}\r\n\r\n${Array.from({ length: 8 }, (_, i) => `--b${i}\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n--b${(i + 1) % 8}\r\nline=3D${"A".repeat(200)}\r\n`).join("")}--b7--`;
+    const ampRatio8bQpOut = extractPlainTextFromRawEmail(ampRatio8bQpRaw);
+    assert.ok(
+      ampRatio8bQpOut.length <= ampRatio8bQpRaw.length,
+      `expected AMP_RATIO_8B_QP <= ${ampRatio8bQpRaw.length}, got ${ampRatio8bQpOut.length}`,
+    );
+
+    // Budget starvation regressions: 62 KiB nested whitespace / pure multipart / image padding must never skip sibling recovery.
+    const mParams = Array.from({ length: 8 }, (_, i) => `boundary="m${i}"`).join("; ");
+    const mDaisyHeader = Array.from({ length: 7 }, (_, i) => `--m${i}\r\nX:1`).join("\r\n");
+    for (const [label, inner, tailPart] of [
+      [
+        "starve_ws_62k_b1first",
+        `${mDaisyHeader}\r\n--m7\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n${" ".repeat(62000)}\r\n--m0--`,
+        `--b1\r\nContent-Transfer-Encoding: base64\r\nX-Note:\r\n--f0\r\n\r\n${phiB64}\r\n--b1--`,
+      ],
+      [
+        "starve_mp_no_qp",
+        `${mDaisyHeader}\r\n--m7\r\nContent-Type: multipart/mixed; boundary="n0"\r\n\r\n--n0\r\n\r\n${" ".repeat(62000)}\r\n--n0--\r\n--m0--`,
+        `--b1\r\nContent-Transfer-Encoding: base64\r\nX-Note:\r\n--f0\r\n\r\n${phiB64}\r\n--b1--`,
+      ],
+      [
+        "starve_ws_62k_b1_qp",
+        `${mDaisyHeader}\r\n--m7\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n${" ".repeat(62000)}\r\n--m0--`,
+        `--b1\r\nContent-Transfer-Encoding: quoted-printable\r\nX-Note:\r\n--f0\r\n\r\nMed=69care 2123456789\r\n--b1--`,
+      ],
+      [
+        "STARVE_62k_with_ok",
+        `${Array.from({ length: 8 }, (_, i) => `--m${i}\r\nContent-Type: image/png\r\n\r\n${"I".repeat(7600)}`).join("\r\n")}\r\n--m0\r\nContent-Type: text/plain\r\n\r\nok\r\n--m0--`,
+        `--b1\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\nX-Note:\r\n--f0\r\n\r\n${phiB64}\r\n--b1--`,
+      ],
+    ] as const) {
+      await assertBlocked(
+        label,
+        `Content-Type: multipart/mixed; boundary="b1"; boundary="b0"; boundary="f0"\r\n\r\n--b0\r\nContent-Type: multipart/mixed; ${mParams}\r\n\r\n${inner}\r\n--b0--\r\n${tailPart}`,
+      );
+    }
+
+    // Aligned CTE trailing whitespace (LOW-1) and zero raw undecoded residue.
+    for (const [label, wsp] of [
+      ["VT", "\v"],
+      ["NBSP", "\u00A0"],
+      ["FF", "\f"],
+    ] as const) {
+      await assertBlocked(
+        `P1e_qp_trailing_${label}`,
+        `Content-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Transfer-Encoding: quoted-printable${wsp}\r\n\r\n--f0\r\nMed=69care 2123456789\r\n--real--`,
+      );
+    }
+    assert.equal(
+      extractPlainTextFromRawEmail(
+        'Content-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n--f0\r\n\r\nstatus=3Dok\r\n--real--',
+      ),
+      "status=ok",
+    );
+    assert.equal(
+      extractPlainTextFromRawEmail(
+        'Content-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Type: text/html\r\n--f0\r\n\r\n<div><b>ok</b></div>\r\n--real--',
+      ),
+      "ok",
+    );
+
+    // Deduplicated 8-boundary QP decode does not run 8x (~29ms vs ~303ms in Iteration 4).
+    const qp8NonAsciiRaw = `Content-Type: ${ct8Q}\r\n\r\n${Array.from({ length: 8 }, (_, i) => `--q${i}\r\nContent-Transfer-Encoding: quoted-printable`).join("\r\n")}\r\n\r\n${"é".repeat(30000)}=20`;
+    extractPlainTextFromRawEmail(qp8NonAsciiRaw);
+    const tQp8 = performance.now();
+    const qp8NonAsciiOut = extractPlainTextFromRawEmail(qp8NonAsciiRaw);
+    const qp8Ms = performance.now() - tQp8;
+    assert.equal(qp8NonAsciiOut.length, 16000);
+    assert.ok(qp8Ms < 150, `expected deduplicated qp8_nonascii_30k_with_eq20 < 150ms, got ${qp8Ms.toFixed(2)}ms`);
   });
 
   it("dependencyWatch cancels oversized responses during streaming", async () => {
