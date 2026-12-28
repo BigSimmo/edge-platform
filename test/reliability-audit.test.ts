@@ -197,7 +197,7 @@ describe("libraryDaily diagnostics and whitespace normalization", () => {
       OPS_DB: db.d1,
       OAUTH_KV: kv,
       HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null }) },
-      PUBLIC_RAG_SEARCH: { search: async () => ({ chunks: [{ text: "ok", item: { key: "k/1", metadata: { title: "Made\u00a0Up Guide" } } }] }) },
+      PUBLIC_RAG_SEARCH: { search: async () => ({ chunks: [{ text: "ok", item: { key: "k/1", metadata: { title: "Made\u00a0Up Guide", privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 } } }] }) },
     } as unknown as Env;
     await runLibraryDaily(env, now);
     const row = (await listCheckins(env, now))!.find((r) => r.agent === LIBRARY_DAILY_ID)!;

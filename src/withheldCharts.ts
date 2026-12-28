@@ -9,7 +9,7 @@
  * Copied from josh-mcp-gateway src/withheldCharts.ts. Keep the two the same, except that here any ending on
  * these names is hidden, and so is a passage with no named source.
  */
-const DOCUMENT_CODES = /(?<![0-9a-z])(?:fec425ba4140|0e2b1bbaa72f|d2dfc4b3|843248a0|4be81a79)(?![0-9a-z])/i;
+const DOCUMENT_CODES = /(?<![0-9a-z])(?:fec425ba4140|0e2b1bbaa72f|1a4acec9fc53|d2dfc4b3|843248a0|4be81a79)(?![0-9a-z])/i;
 const STEMS = ["depression_algorithm", "mdd_episode_algorithm"];
 const STORAGE_PREFIX = /^(?:\d{4}_?\d{2}_?\d{2}_+)?(?:(?:[a-z_]*library_+)?(?:b[123]_+|[0-9a-f]{12}_+)?)/;
 /** Metadata that names the document itself. Links, citations and descriptions name other documents. */

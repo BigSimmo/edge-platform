@@ -1,7 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  HERMES_BACKUP_STATE_KEY,
   PAPERCLIP_BACKUP_STATE_KEY,
+  checkHermesBackupFreshness,
   checkHubSnapshotFreshness,
   checkPaperclipBackupFreshness,
   readPaperclipBackupObservation,
@@ -384,5 +386,107 @@ describe("Paperclip missed-backup alarm", () => {
       assert.equal(r.ok, true);
     });
     assert.equal(b.calls.length, 3);
+  });
+});
+
+describe("Edge Hub R2 head() verification and Hermes daily+weekly checks", () => {
+  it("alerts when D1 snapshot metadata is fresh but the object is missing in BACKUPS_R2", async () => {
+    const { kv } = memoryKV();
+    const deps = env(undefined, kv);
+    const present = new Set<string>(["backups/bkp_1.json"]);
+    deps.BACKUPS_R2 = {
+      async head(key: string) {
+        return present.has(key) ? { key, size: 100 } : null;
+      },
+    } as unknown as R2Bucket;
+    deps.HUB_STATE = {
+      idFromName: () => "primary",
+      get: () => ({
+        listBackupSnapshots: async () => [{ id: "bkp_1", created_at: new Date(NOW - HOUR).toISOString(), storage_backend: "r2" }],
+      }),
+    } as unknown as Env["HUB_STATE"];
+
+    await withTelegram(async (sent) => {
+      await checkHubSnapshotFreshness(deps, NOW);
+      assert.equal(sent.length, 0);
+      present.clear();
+      await checkHubSnapshotFreshness(deps, NOW);
+      assert.equal(sent.length, 1);
+      assert.match(sent[0], /^RED: Edge Hub/);
+    });
+  });
+
+  it("checks hermes/ daily and weekly backups and retries on failed Telegram send without retryRefused", async () => {
+    const { kv, store } = memoryKV();
+    const healthyHermes = bucket([
+      { key: "hermes/daily-20261227.tar.gz.age", hoursAgo: 4, size: 50_000 },
+      { key: "hermes/weekly-20261225.tar.gz.age", hoursAgo: 48, size: 500_000 },
+    ]);
+    await withTelegram(async (sent) => {
+      const ok = await checkHermesBackupFreshness(env(healthyHermes.r2, kv), { nowMs: NOW });
+      assert.equal(ok.ok, true);
+      assert.equal(ok.problem, null);
+      assert.equal(sent.length, 0);
+    });
+
+    const missingWeekly = bucket([{ key: "hermes/daily-20261227.tar.gz.age", hoursAgo: 4, size: 50_000 }]);
+    const { kv: kv2 } = memoryKV();
+    await withTelegram(async () => {
+      const failedSend = await checkHermesBackupFreshness(env(missingWeekly.r2, kv2), { nowMs: NOW });
+      assert.equal(failedSend.problem, "no_weekly_backups");
+      assert.equal(failedSend.alertSent, false);
+    }, false);
+    // Next run retries cleanly because failed send was NOT marked alerted and did NOT queue duplicate retryRefused.
+    await withTelegram(async (sent) => {
+      const r1 = await checkHermesBackupFreshness(env(missingWeekly.r2, kv2), { nowMs: NOW + HOUR });
+      assert.equal(r1.alertSent, true);
+      const r2 = await checkHermesBackupFreshness(env(missingWeekly.r2, kv2), { nowMs: NOW + 2 * HOUR });
+      assert.equal(r2.alertSent, false);
+      assert.equal(sent.length, 1);
+      assert.match(sent[0], /No Hermes weekly backup/);
+      const recovered = await checkHermesBackupFreshness(env(healthyHermes.r2, kv2), { nowMs: NOW + 3 * HOUR });
+      assert.equal(recovered.ok, true);
+      assert.equal(recovered.recoverySent, true);
+      assert.equal(sent.length, 2);
+      assert.match(sent[1], /^OK: Hermes backups recovered/);
+    });
+    assert.ok(store.has(HERMES_BACKUP_STATE_KEY));
+  });
+
+  it("ignores newer .sha256 and manifest.json sidecars so real daily and weekly archives stay healthy", async () => {
+    const { kv } = memoryKV();
+    const withSidecars = bucket([
+      { key: "hermes/daily-20261227.tar.gz.age", hoursAgo: 4, size: 50_000 },
+      { key: "hermes/daily-20261227.tar.gz.age.sha256", hoursAgo: 3.9, size: 95 },
+      { key: "hermes/weekly-20261225.tar.gz.age", hoursAgo: 48, size: 500_000 },
+      { key: "hermes/weekly-20261225.tar.gz.age.sha256", hoursAgo: 47.9, size: 95 },
+      { key: "hermes/manifest.json", hoursAgo: 1, size: 120 },
+    ]);
+    await withTelegram(async (sent) => {
+      const r = await checkHermesBackupFreshness(env(withSidecars.r2, kv), { nowMs: NOW });
+      assert.equal(r.ok, true);
+      assert.equal(r.problem, null);
+      assert.equal(r.dailyNewestKey, "hermes/daily-20261227.tar.gz.age");
+      assert.equal(r.weeklyNewestKey, "hermes/weekly-20261225.tar.gz.age");
+      assert.equal(r.objectCount, 2);
+      assert.equal(sent.length, 0);
+    });
+  });
+
+  it("reports no_daily_backups when only a fresh weekly Hermes archive exists", async () => {
+    const { kv } = memoryKV();
+    const weeklyOnly = bucket([
+      { key: "hermes/weekly-20261227.tar.gz.age", hoursAgo: 2, size: 500_000 },
+    ]);
+    await withTelegram(async (sent) => {
+      const r = await checkHermesBackupFreshness(env(weeklyOnly.r2, kv), { nowMs: NOW });
+      assert.equal(r.ok, false);
+      assert.equal(r.problem, "no_daily_backups");
+      assert.equal(r.dailyNewestKey, null);
+      assert.equal(r.weeklyNewestKey, "hermes/weekly-20261227.tar.gz.age");
+      assert.equal(r.alertSent, true);
+      assert.equal(sent.length, 1);
+      assert.match(sent[0], /No Hermes daily backup/);
+    });
   });
 });

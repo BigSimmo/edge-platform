@@ -163,12 +163,21 @@ test("each agent gets its own stop and unreadable storage stops every agent", as
   assert.ok(Object.values(agents).every(v => v === true));
 });
 
-test("short hub names grok and claude stop their agents", async () => {
-  for (const [name, id] of [["grok", "grok-bot"], ["claude", "claude-cli"], ["grokbot", "grok-bot"], ["antigravity-local", "antigravity"]]) {
+test("short and local hub names stop their mapped Switchboard agents", async () => {
+  for (const [name, id] of [
+    ["grok", "grok-bot"],
+    ["claude", "claude-cli"],
+    ["grokbot", "grok-bot"],
+    ["antigravity-local", "antigravity"],
+    ["claude-local", "claude-cli"],
+    ["codex-local", "codex"],
+    ["Claude-Local", "claude-cli"],
+    ["CODEX-LOCAL", "codex"],
+  ]) {
     const { env } = fixture();
     assert.ok((await stopAgent(env, { agent: name, reason: "internal fixture", setBy: "test" })).ok, name);
     const { pair, agents } = await status(env);
-    assert.equal(pair.global, false, name);
+    assert.deepEqual(pair, { global: false, openclaw: false, hermes: false }, name);
     for (const known of SWITCHBOARD_AGENTS) assert.equal(agents[known], known === id, `${name} -> ${known}`);
   }
 });
