@@ -392,3 +392,29 @@ test("a stop pressed after the claim but before sending puts the item back in th
     assert.equal(f.counts().paperclip, 1);
   });
 });
+
+test("A-25: sends idempotencyKey edge-inbox:<item.id> in POST /issues JSON body", async () => {
+  await withFixture(async (f) => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/issues")) {
+        bodies.push(JSON.parse(String(init?.body)));
+        return Response.json({ id: "fixture-issue" });
+      }
+      return f.fetcher(input);
+    }) as typeof fetch;
+    try {
+      const { eventId } = await (await handleWebhook(request(), f.env, "github")).json();
+      const item = await f.state.enqueueItem(f.stored[0]);
+      const res = await deliverItemToPaperclip(f.env, item);
+      assert.equal(res.delivered, true);
+      assert.equal(bodies.length, 1);
+      assert.equal(bodies[0].idempotencyKey, `edge-inbox:${item.id}`);
+      assert.equal(item.id, eventId);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});

@@ -533,6 +533,18 @@ describe("rules alignment", () => {
     assert.equal(r.items[0].state, "no_source");
   });
 
+  it("reports missing state and ok=false when an agent lacks canonical files without drift", () => {
+    const rows = [
+      view({ agent: RULES_SOURCE_ID, kind: "source", rules: { "global-rules.md": "aaaaaaa", "SOUL.md": "bbbbbbb" } }),
+      view({ agent: "codex", rules: { "global-rules.md": "aaaaaaa" } }),
+    ];
+    const r = compareRules(rows, "x");
+    assert.equal(r.ok, false);
+    assert.equal(r.items[0].state, "missing");
+    assert.deepEqual(r.items[0].drift, []);
+    assert.deepEqual(r.items[0].missing, ["SOUL.md"]);
+  });
+
   it("excludes timers, hosts, parked agents, and joshmail while enforcing active coding agents", () => {
     const aligned = { "global-rules.md": "aaaaaaa", "SOUL.md": "bbbbbbb" };
     const rows = [

@@ -4,12 +4,14 @@ import { getHubState } from "./state";
 import { sendTelegramMessage } from "./telegram";
 
 /** Keeps an alert Telegram refused, for one more try on the next 5-minute run. Only for alerts nothing else sends again. */
-export async function queueTelegramRetry(env: Env, text: string): Promise<void> {
+export async function queueTelegramRetry(env: Env, text: string): Promise<boolean> {
   try {
     // The same cleaning as sendTelegramMessage, so only what would have been sent is stored.
     await getHubState(env).queueTelegramRetry(redactSecrets(text).slice(0, 3800));
+    return true;
   } catch {
     console.error("[telegram-retry] a refused alert could not be kept");
+    return false;
   }
 }
 

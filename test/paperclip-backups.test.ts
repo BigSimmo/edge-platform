@@ -371,6 +371,182 @@ describe("Paperclip missed-backup alarm", () => {
     });
   });
 
+  it("BKP-DR-06: persists recovery_queued=true BEFORE queueTelegramRetry, avoids duplicate alerts, and alerts on recurrence", async () => {
+    const { kv, store } = memoryKV();
+    const order: string[] = [];
+    const queued: string[] = [];
+    const origPut = kv.put.bind(kv);
+    kv.put = (async (k: string, v: string) => {
+      const parsed = JSON.parse(String(v));
+      order.push(`kv.put:recovery_queued=${Boolean(parsed.recovery_queued)},alerted=${parsed.alerted_problem ?? "null"}`);
+      await origPut(k, v);
+    }) as KVNamespace["put"];
+    const deps = env(undefined, kv);
+    deps.HUB_STATE = {
+      idFromName: () => "primary",
+      get: () => ({
+        queueTelegramRetry: async (msg: string) => {
+          order.push("queueTelegramRetry");
+          queued.push(msg);
+        },
+      }),
+    } as unknown as Env["HUB_STATE"];
+
+    const stale = bucket([{ key: "daily/old.tar.gz.age", hoursAgo: 40, size: 8_000_000 }]);
+    const fresh = bucket([{ key: "daily/new.tar.gz.age", hoursAgo: 1, size: 8_000_000 }]);
+
+    await withTelegram(async (sent) => {
+      deps.PAPERCLIP_BACKUPS_R2 = stale.r2;
+      const r1 = await checkPaperclipBackupFreshness(deps, { nowMs: NOW });
+      assert.equal(r1.alertSent, true);
+      assert.equal(sent.length, 1);
+    }, true);
+
+    order.length = 0;
+    await withTelegram(async (sent) => {
+      deps.PAPERCLIP_BACKUPS_R2 = fresh.r2;
+      const r2 = await checkPaperclipBackupFreshness(deps, { nowMs: NOW + HOUR });
+      assert.equal(r2.recoverySent, false);
+      assert.equal(sent.length, 1);
+    }, false);
+
+    assert.equal(queued.length, 1);
+    assert.deepEqual(order, [
+      "kv.put:recovery_queued=true,alerted=stale",
+      "queueTelegramRetry",
+      "kv.put:recovery_queued=false,alerted=null",
+    ]);
+    assert.equal(JSON.parse(store.get(PAPERCLIP_BACKUP_STATE_KEY)!).alerted_problem, null);
+    assert.equal(JSON.parse(store.get(PAPERCLIP_BACKUP_STATE_KEY)!).recovery_queued, false);
+
+    // Second healthy run sends zero extra recovery alerts.
+    await withTelegram(async (sent) => {
+      const r3 = await checkPaperclipBackupFreshness(deps, { nowMs: NOW + 2 * HOUR });
+      assert.equal(r3.recoverySent, false);
+      assert.equal(sent.length, 0);
+    }, true);
+
+    // Simulated crash between pre-write (recovery_queued: true) and final KV write:
+    // 1) Healthy follow-up clears state without re-sending or re-queuing.
+    store.set(PAPERCLIP_BACKUP_STATE_KEY, JSON.stringify({
+      alerted_problem: "stale",
+      alerted_key: "daily/old.tar.gz.age",
+      alerted_at: new Date(NOW).toISOString(),
+      alerted_uploaded_ms: NOW - 40 * HOUR,
+      last_result_ok: false,
+      last_checked_at: new Date(NOW).toISOString(),
+      last_newest_key: "daily/old.tar.gz.age",
+      recovery_queued: true,
+    }));
+    queued.length = 0;
+    await withTelegram(async (sent) => {
+      const r4 = await checkPaperclipBackupFreshness(deps, { nowMs: NOW + 3 * HOUR });
+      assert.equal(r4.recoverySent, false);
+      assert.equal(sent.length, 0);
+      assert.equal(queued.length, 0);
+    }, true);
+    assert.equal(JSON.parse(store.get(PAPERCLIP_BACKUP_STATE_KEY)!).alerted_problem, null);
+    assert.equal(JSON.parse(store.get(PAPERCLIP_BACKUP_STATE_KEY)!).recovery_queued, false);
+
+    // 2) Same problem recurring while recovery_queued: true still alerts RED.
+    store.set(PAPERCLIP_BACKUP_STATE_KEY, JSON.stringify({
+      alerted_problem: "stale",
+      alerted_key: "daily/old.tar.gz.age",
+      alerted_at: new Date(NOW).toISOString(),
+      alerted_uploaded_ms: NOW - 40 * HOUR,
+      last_result_ok: false,
+      last_checked_at: new Date(NOW).toISOString(),
+      last_newest_key: "daily/old.tar.gz.age",
+      recovery_queued: true,
+    }));
+    deps.PAPERCLIP_BACKUPS_R2 = stale.r2;
+    await withTelegram(async (sent) => {
+      const r5 = await checkPaperclipBackupFreshness(deps, { nowMs: NOW + 4 * HOUR });
+      assert.equal(r5.alertSent, true);
+      assert.equal(sent.length, 1);
+      assert.match(sent[0], /^RED:/);
+    }, true);
+  });
+
+  it("BKP-DR-06: never enqueues retry when KV pre-write throws, and rolls back flag when queueTelegramRetry fails", async () => {
+    // Case A: KV pre-write throws -> queueTelegramRetry MUST NOT be called.
+    {
+      const { kv, store } = memoryKV();
+      let queueCalls = 0;
+      const deps = env(bucket([{ key: "daily/new.tar.gz.age", hoursAgo: 1, size: 8_000_000 }]).r2, kv);
+      deps.HUB_STATE = {
+        idFromName: () => "primary",
+        get: () => ({
+          queueTelegramRetry: async () => { queueCalls++; },
+        }),
+      } as unknown as Env["HUB_STATE"];
+      const priorState = {
+        alerted_problem: "stale",
+        alerted_key: "daily/old.tar.gz.age",
+        alerted_at: new Date(NOW).toISOString(),
+        alerted_uploaded_ms: NOW - 40 * HOUR,
+        last_result_ok: false,
+        last_checked_at: new Date(NOW).toISOString(),
+        last_newest_key: "daily/old.tar.gz.age",
+      };
+      store.set(PAPERCLIP_BACKUP_STATE_KEY, JSON.stringify(priorState));
+      let puts = 0;
+      kv.put = (async () => {
+        puts++;
+        if (puts === 1) throw new Error("kv write failed");
+      }) as KVNamespace["put"];
+
+      await withTelegram(async () => {
+        const r = await checkPaperclipBackupFreshness(deps, { nowMs: NOW + HOUR });
+        assert.equal(r.recoverySent, false);
+      }, false);
+      assert.equal(queueCalls, 0);
+      assert.equal(JSON.parse(store.get(PAPERCLIP_BACKUP_STATE_KEY)!).alerted_problem, "stale");
+    }
+
+    // Case B: queueTelegramRetry throws -> recovery_queued resets false, alerted_problem preserved for next run.
+    {
+      const { kv, store } = memoryKV();
+      let queueCalls = 0;
+      const deps = env(bucket([{ key: "daily/new.tar.gz.age", hoursAgo: 1, size: 8_000_000 }]).r2, kv);
+      deps.HUB_STATE = {
+        idFromName: () => "primary",
+        get: () => ({
+          queueTelegramRetry: async () => {
+            queueCalls++;
+            throw new Error("DO unavailable");
+          },
+        }),
+      } as unknown as Env["HUB_STATE"];
+      store.set(PAPERCLIP_BACKUP_STATE_KEY, JSON.stringify({
+        alerted_problem: "stale",
+        alerted_key: "daily/old.tar.gz.age",
+        alerted_at: new Date(NOW).toISOString(),
+        alerted_uploaded_ms: NOW - 40 * HOUR,
+        last_result_ok: false,
+        last_checked_at: new Date(NOW).toISOString(),
+        last_newest_key: "daily/old.tar.gz.age",
+      }));
+
+      await withTelegram(async () => {
+        const r = await checkPaperclipBackupFreshness(deps, { nowMs: NOW + HOUR });
+        assert.equal(r.recoverySent, false);
+      }, false);
+      assert.equal(queueCalls, 1);
+      const saved = JSON.parse(store.get(PAPERCLIP_BACKUP_STATE_KEY)!);
+      assert.equal(saved.recovery_queued, false);
+      assert.equal(saved.alerted_problem, "stale");
+
+      // Next run retries cleanly and delivers recovery once.
+      await withTelegram(async (sent) => {
+        const r2 = await checkPaperclipBackupFreshness(deps, { nowMs: NOW + 2 * HOUR });
+        assert.equal(r2.recoverySent, true);
+        assert.equal(sent.length, 1);
+        assert.match(sent[0], /^OK:/);
+      }, true);
+    }
+  });
+
   it("follows R2 list pagination to find the newest object", async () => {
     const { kv } = memoryKV();
     const many = Array.from({ length: 25 }, (_, i) => ({

@@ -112,6 +112,8 @@ export interface ProbeTarget {
   expectedStatuses: number[];
   expectJsonStatusOk?: boolean;
   expectJsonOk?: boolean;
+  /** When true (with expectJsonOk/expectJsonStatusOk), an HTTP 200 HTML response (e.g. login proxy) is reported as unverified "unknown" instead of "up" or "down". */
+  unverifiedOnHtml?: boolean;
   expectDeepHealth?: boolean;
   expectBodyIncludes?: string;
   tunneled?: boolean;
@@ -137,6 +139,8 @@ export interface ProbeResult {
   url: string;
   ok: boolean;
   status?: ProbeStatus;
+  /** True when the endpoint answered HTTP 200 with an unverified shell (e.g. login HTML) rather than a real health verdict; must not page as down. */
+  unverified?: boolean;
   code: number;
   latencyMs: number;
   error: string | null;

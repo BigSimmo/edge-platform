@@ -1,6 +1,8 @@
 import type { Env } from "./types";
+import { dispatchTelegramAlert } from "./alertBudget";
 import { sendTelegramAlert } from "./monitor";
 import { listBackups } from "./backups";
+import { queueTelegramRetry } from "./telegramRetry";
 
 /**
  * Missed-backup alarm for the Paperclip board (JOSA-307 change 1 / JOSA-316).
@@ -86,6 +88,8 @@ interface StoredState {
   alerted_uploaded_ms?: number | null;
   /** Size of the newest bad file already told about, so a further collapse is told too. */
   alerted_size_bytes?: number | null;
+  /** True once a recovery retry was persisted ahead of queueTelegramRetry(), preventing duplicate sends. */
+  recovery_queued?: boolean;
 }
 
 /** The nightly Paperclip copy as the hub page shows it: the last saved result of the check above, never a new one. */
@@ -253,7 +257,7 @@ export async function checkPaperclipBackupFreshness(
   // One message per lasting problem: a new bad file each night is the same problem.
   // A missed night after a newer upload is a new miss, even if the "recovered" message in between could not be sent.
   const newMiss = result.problem === "stale" && (newestMs ?? 0) > (prior?.alerted_uploaded_ms ?? Infinity);
-  const alreadyAlerted = prior?.alerted_problem === result.problem && !newMiss;
+  const alreadyAlerted = !prior?.recovery_queued && prior?.alerted_problem === result.problem && !newMiss;
   // Unless a file already known to be small collapses further: that is a new failure.
   const toldSize = prior?.alerted_size_bytes ?? 0;
   const collapsed =
@@ -261,16 +265,35 @@ export async function checkPaperclipBackupFreshness(
     result.problem === "too_small" &&
     toldSize >= PAPERCLIP_BACKUP_MIN_BYTES &&
     (result.newestSizeBytes ?? 0) < Math.max(PAPERCLIP_BACKUP_MIN_BYTES, toldSize * PAPERCLIP_BACKUP_MIN_SIZE_RATIO);
+  let recoveryQueued = false;
+  const priorRecoveryQueued = prior?.recovery_queued === true;
   if (!result.ok) {
     if (!alreadyAlerted || collapsed) {
       result.alertSent = await sendTelegramAlert(env, describe(result.problem, result), { category: "failed_backup", nowMs });
     }
-  } else if (recovered && prior?.alerted_problem) {
-    result.recoverySent = await sendTelegramAlert(
-      env,
-      `OK: Paperclip backups recovered. Newest backup ${result.newestKey} (${result.newestSizeBytes} bytes, ${result.ageHours}h old).`,
-      { category: "failed_backup", nowMs, retryRefused: true },
-    );
+  } else if (recovered && prior?.alerted_problem && !priorRecoveryQueued) {
+    const recoveryMsg = `OK: Paperclip backups recovered. Newest backup ${result.newestKey} (${result.newestSizeBytes} bytes, ${result.ageHours}h old).`;
+    const dispatch = await dispatchTelegramAlert(env, recoveryMsg, { category: "failed_backup", nowMs });
+    result.recoverySent = dispatch.sent || dispatch.heldBySettings === true;
+    if (dispatch.action === "failed" && env.OAUTH_KV) {
+      let flagged = false;
+      try {
+        // Write-ahead KV flag FIRST: if this put throws, we never enqueue a retry (prevents duplicates).
+        await env.OAUTH_KV.put(PAPERCLIP_BACKUP_STATE_KEY, JSON.stringify({ ...prior, recovery_queued: true }));
+        flagged = true;
+      } catch {
+        console.error("[paperclip-backups] failed to persist recovery_queued flag; skipping retry queue");
+      }
+      if (flagged) {
+        if (await queueTelegramRetry(env, recoveryMsg)) {
+          recoveryQueued = true;
+        } else {
+          // Queue write failed (e.g. HUB_STATE missing/unavailable): final KV write below resets recovery_queued=false
+          // and retains alerted_problem so the next daily run retries cleanly.
+          recoveryQueued = false;
+        }
+      }
+    }
   }
 
   if (env.OAUTH_KV) {
@@ -294,9 +317,10 @@ export async function checkPaperclipBackupFreshness(
           : keepAlert
             ? Math.max(toldSize, result.newestSizeBytes ?? 0)
             : (prior?.alerted_size_bytes ?? null),
+      recovery_queued: false,
     };
-    // Not recovered yet, or the recovery message failed to send: keep the alert for the next run.
-    if (result.ok && prior?.alerted_problem && !result.recoverySent) {
+    // Not recovered yet, or the recovery message failed to send AND was not queued: keep the alert for the next run.
+    if (result.ok && prior?.alerted_problem && !result.recoverySent && !recoveryQueued && !priorRecoveryQueued) {
       next.alerted_problem = prior.alerted_problem;
       next.alerted_key = prior.alerted_key;
       next.alerted_at = prior.alerted_at;

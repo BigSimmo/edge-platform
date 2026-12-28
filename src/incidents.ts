@@ -534,7 +534,7 @@ export async function runRepairThenAlert(
     const estop = await readStopGate(env, nowMs);
     const observations = [
       ...probes
-        .filter((p) => !tooSoon.has(p.target) && !isRetiredMonitorTarget(p.target))
+        .filter((p) => !tooSoon.has(p.target) && !isRetiredMonitorTarget(p.target) && !p.unverified)
         .map((p) => ({ key: monitorIncidentKey(p.target), ok: p.ok })),
       ...(await collectCheckinObservations(env, nowMs, probes)),
     ];

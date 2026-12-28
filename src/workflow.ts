@@ -65,14 +65,15 @@ export class EdgeJobWorkflow extends WorkflowEntrypoint<Env, JobPayload> {
 
       if (payload.notify === true && sent.length === 0) {
         const okCount = results.filter((r) => r.ok).length;
+        const downCount = results.filter((r) => !r.ok && !r.unverified).length;
         const summary = results
-          .map((r) => `${r.target}:${r.ok ? "OK" : "DOWN"}(${r.code},${r.latencyMs}ms)`)
+          .map((r) => `${r.target}:${r.ok ? "OK" : r.unverified ? "UNKNOWN" : "DOWN"}(${r.code},${r.latencyMs}ms)`)
           .join(", ");
         const msg = `Health audit: ${okCount}/${results.length} healthy [${summary}]`;
         if (
           await sendTelegramAlert(this.env, msg, {
-            // All healthy -> routine digest; any target down is an outage and goes out now.
-            category: okCount === results.length ? "health_audit" : "outage",
+            // Confirmed failures page immediately; unverified targets stay in the routine digest.
+            category: downCount === 0 ? "health_audit" : "outage",
             digestText: `Health audit: ${okCount}/${results.length} healthy`,
             retryRefused: true,
           })

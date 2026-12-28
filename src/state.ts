@@ -971,13 +971,14 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
       .exec<Record<string, SqlStorageValue>>("SELECT * FROM monitor_state WHERE target = ?", res.target)
       .toArray()[0] as unknown as MonitorRow | undefined;
 
-    let consecutiveFailures = res.ok ? 0 : (existing?.consecutive_failures ?? 0) + 1;
+    const unverified = res.unverified === true;
+    let consecutiveFailures = res.ok || unverified ? 0 : (existing?.consecutive_failures ?? 0) + 1;
     let alertedDown = existing?.alerted_down ?? 0;
     let transition: "down_alert" | "recovered_alert" | "none" = "none";
 
     const retired = isRetiredMonitorTarget(res.target);
-    if (opts.lookOnly || retired) {
-      // leave the change unclaimed (and retired targets never emit alert transitions)
+    if (opts.lookOnly || retired || unverified) {
+      // leave the change unclaimed (retired/unverified targets never emit down or recovered alert transitions)
       if (retired) alertedDown = 0;
     } else if (!res.ok && consecutiveFailures >= failuresBeforeAlert(res.target) && alertedDown === 0) {
       alertedDown = 1;

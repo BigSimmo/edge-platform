@@ -103,7 +103,8 @@ export function buildMonitorTargets(env: Env, auth?: MonitorAuthHeaders): ProbeT
       name: "openclaw-cloud",
       url: env.OPENCLAW_PUBLIC_URL,
       expectedStatuses: [200],
-      expectBodyIncludes: "OpenClaw",
+      expectJsonOk: true,
+      unverifiedOnHtml: true,
     },
     {
       name: "mail-mcp",
@@ -248,7 +249,16 @@ const REAL_ACTION_DEFAULT_TIMEOUT_MS = 8000;
 
 /** Read at most `max` bytes of a response body as text; returns null when it is larger. */
 export async function readCappedText(resp: Response, max: number): Promise<string | null> {
-  if (!resp.body) return await resp.text();
+  const cl = resp.headers?.get?.("content-length")?.trim();
+  if (cl && /^\d+$/.test(cl) && Number(cl) > max) {
+    await resp.body?.cancel?.().catch(() => {});
+    return null;
+  }
+  if (!resp.body) {
+    const text = await resp.text();
+    if (text.length > max || new TextEncoder().encode(text).byteLength > max) return null;
+    return text;
+  }
   const reader = resp.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -394,30 +404,43 @@ export async function probeEndpoint(target: ProbeTarget, env?: Env): Promise<Pro
     // L3-12: strictly HTTP 200 only as UP (405 and non-200 are never UP).
     let ok = resp.status === 200 && target.expectedStatuses.includes(200);
     let error: string | null = ok ? null : `Unexpected HTTP ${resp.status}`;
+    let unverified = false;
 
     const needsJson = Boolean(target.expectJsonStatusOk || target.expectJsonOk || target.expectDeepHealth);
     if (ok && needsJson) {
-      try {
-        const rawText = await readCappedText(resp, 64 * 1024);
-        if (rawText === null) {
-          ok = false;
-          error = "Health JSON response too large";
-        } else {
-          const body = JSON.parse(rawText) as { status?: string; ok?: boolean; com_ok?: boolean };
-          if (target.expectJsonStatusOk && body?.status !== "ok") {
-            ok = false;
-            error = `Health JSON status=${String(body?.status ?? "missing")}`;
-          } else if (target.expectDeepHealth && (body?.ok !== true || body?.com_ok !== true)) {
-            ok = false;
-            error = `Deep health ok=${String(body?.ok ?? "missing")} com_ok=${String(body?.com_ok ?? "missing")}`;
-          } else if (target.expectJsonOk && body?.ok !== true) {
-            ok = false;
-            error = `Health JSON ok=${String(body?.ok ?? "missing")}`;
-          }
-        }
-      } catch {
+      const contentType = resp.headers.get("content-type") || "";
+      if (target.unverifiedOnHtml && /text\/html|application\/xhtml\+xml/i.test(contentType)) {
+        await resp.body?.cancel?.().catch(() => {});
         ok = false;
-        error = "Invalid JSON health body";
+        unverified = true;
+        error = "Unverified HTML login response (JSON health endpoint not configured)";
+      } else {
+        try {
+          const rawText = await readCappedText(resp, 64 * 1024);
+          if (rawText === null) {
+            ok = false;
+            error = "Health JSON response too large";
+          } else if (target.unverifiedOnHtml && /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(rawText)) {
+            ok = false;
+            unverified = true;
+            error = "Unverified HTML login response (JSON health endpoint not configured)";
+          } else {
+            const body = JSON.parse(rawText) as { status?: string; ok?: boolean; com_ok?: boolean };
+            if (target.expectJsonStatusOk && body?.status !== "ok") {
+              ok = false;
+              error = `Health JSON status=${String(body?.status ?? "missing")}`;
+            } else if (target.expectDeepHealth && (body?.ok !== true || body?.com_ok !== true)) {
+              ok = false;
+              error = `Deep health ok=${String(body?.ok ?? "missing")} com_ok=${String(body?.com_ok ?? "missing")}`;
+            } else if (target.expectJsonOk && body?.ok !== true) {
+              ok = false;
+              error = `Health JSON ok=${String(body?.ok ?? "missing")}`;
+            }
+          }
+        } catch {
+          ok = false;
+          error = "Invalid JSON health body";
+        }
       }
     } else if (ok && target.expectBodyIncludes) {
       try {
@@ -439,10 +462,10 @@ export async function probeEndpoint(target: ProbeTarget, env?: Env): Promise<Pro
 
     const status: ProbeStatus = ok
       ? "up"
-      : target.tunneled && TUNNEL_UPSTREAM_UNKNOWN_CODES.has(resp.status)
+      : unverified || (target.tunneled && TUNNEL_UPSTREAM_UNKNOWN_CODES.has(resp.status))
         ? "unknown"
         : "down";
-    return { target: target.name, url: target.url, ok, status, code: resp.status, latencyMs, error };
+    return { target: target.name, url: target.url, ok, status, ...(unverified ? { unverified: true } : {}), code: resp.status, latencyMs, error };
   } catch (err) {
     const latencyMs = Date.now() - started;
     const msg = err instanceof Error ? err.message : String(err);
@@ -630,6 +653,7 @@ async function createPaperclipIssue(
           description: paperclipDescription(item),
           priority: item.priority === "critical" || item.priority === "high" ? "high" : "medium",
           status: "todo",
+          idempotencyKey: `edge-inbox:${item.id}`,
         }),
       },
       env,

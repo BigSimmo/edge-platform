@@ -10,10 +10,13 @@ import {
   getApprovalTelegramChatId,
   getApprovalTelegramToken,
   probeEndpoint,
+  readCappedText,
   runMonitorCycle,
   sendApprovalTelegramMessage,
   sendTelegramAlert,
 } from "../src/monitor.ts";
+import { classifyMonitor } from "../src/monitorStatus.ts";
+import { runRepairThenAlert } from "../src/incidents.ts";
 import {
   assertSafePublicUrl,
   checkObjectStoreSendPatientData,
@@ -3049,22 +3052,64 @@ describe("Lane C hardening: D1 pruning, inbox TTL, /webhooks/cloudflare, opencla
     }
   });
 
-  it("verifies openclaw-cloud body marker and enforces R2-only encrypted backups without BACKUPS_KV", async () => {
+  it("treats openclaw-cloud login HTML as unverified unknown (never false-green up), accepts JSON ok, keeps 503 down, and enforces R2-only backups", async () => {
     const { env } = createFakeEnv({ BACKUPS_KV: undefined, BACKUPS_R2: undefined });
     const targets = buildMonitorTargets(env);
     const oc = targets.find((t) => t.name === "openclaw-cloud");
-    assert.equal(oc?.expectBodyIncludes, "OpenClaw");
+    assert.equal(oc?.expectJsonOk, true);
+    assert.equal(oc?.unverifiedOnHtml, true);
+    assert.equal(oc?.expectBodyIncludes, undefined);
 
     const origFetch = globalThis.fetch;
     try {
-      globalThis.fetch = async () => new Response("<html><title>Parked Domain</title></html>", { status: 200 });
-      const failProbe = await probeEndpoint(oc!, env);
-      assert.equal(failProbe.ok, false);
-      assert.match(failProbe.error || "", /Missing expected marker/);
+      globalThis.fetch = async () =>
+        new Response("<!DOCTYPE html><title>OpenClaw</title>", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      const htmlCtProbe = await probeEndpoint(oc!, env);
+      assert.equal(htmlCtProbe.ok, false);
+      assert.equal(htmlCtProbe.status, "unknown");
+      assert.equal(htmlCtProbe.unverified, true);
+      assert.equal(htmlCtProbe.code, 200);
 
-      globalThis.fetch = async () => new Response("<html><title>OpenClaw</title></html>", { status: 200 });
+      globalThis.fetch = async () =>
+        new Response("  <!doctype html><html><title>OpenClaw</title></html>", {
+          status: 200,
+          headers: { "content-type": "text/plain" },
+        });
+      const htmlSniffProbe = await probeEndpoint(oc!, env);
+      assert.equal(htmlSniffProbe.ok, false);
+      assert.equal(htmlSniffProbe.status, "unknown");
+      assert.equal(htmlSniffProbe.unverified, true);
+      assert.equal(htmlSniffProbe.code, 200);
+
+      globalThis.fetch = async () =>
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
       const okProbe = await probeEndpoint(oc!, env);
       assert.equal(okProbe.ok, true);
+      assert.equal(okProbe.status, "up");
+      assert.equal(Boolean(okProbe.unverified), false);
+
+      globalThis.fetch = async () =>
+        new Response(JSON.stringify({ ok: false }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      const badJsonProbe = await probeEndpoint(oc!, env);
+      assert.equal(badJsonProbe.ok, false);
+      assert.equal(badJsonProbe.status, "down");
+      assert.equal(Boolean(badJsonProbe.unverified), false);
+
+      globalThis.fetch = async () => new Response("bad gateway", { status: 503 });
+      const downProbe = await probeEndpoint(oc!, env);
+      assert.equal(downProbe.ok, false);
+      assert.equal(downProbe.status, "down");
+      assert.equal(Boolean(downProbe.unverified), false);
+      assert.equal(downProbe.code, 503);
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -3079,5 +3124,123 @@ describe("Lane C hardening: D1 pruning, inbox TTL, /webhooks/cloudflare, opencla
         }),
       /BACKUPS_R2 binding is not configured/,
     );
+  });
+
+  it("readCappedText rejects oversized content-length without reading stream and caps !resp.body text/bytes", async () => {
+    let bodyRead = false;
+    const streamResp = new Response(
+      new ReadableStream({
+        pull() {
+          bodyRead = true;
+          throw new Error("stream must not be read when content-length exceeds max");
+        },
+      }),
+      { status: 200, headers: { "content-length": "2048" } },
+    );
+    assert.equal(await readCappedText(streamResp, 1024), null);
+    assert.equal(bodyRead, false);
+
+    assert.equal(await readCappedText(new Response(null, { status: 200 }), 16), "");
+    const synthSmall = { headers: new Headers(), body: null, async text() { return "hello"; } } as unknown as Response;
+    assert.equal(await readCappedText(synthSmall, 16), "hello");
+    const synthLong = { headers: new Headers(), body: null, async text() { return "x".repeat(20); } } as unknown as Response;
+    assert.equal(await readCappedText(synthLong, 16), null);
+    const synthUtf8 = { headers: new Headers(), body: null, async text() { return "é".repeat(10); } } as unknown as Response; // 10 chars, 20 UTF-8 bytes
+    assert.equal(await readCappedText(synthUtf8, 16), null);
+  });
+
+  it("unverified probe results stay unknown without down_alert, incident paging, or health-audit outage", async () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      const kvStore = new Map<string, unknown>();
+      const ctx = {
+        blockConcurrencyWhile<T>(fn: () => T): T { return fn(); },
+        storage: {
+          get: async (k: string) => kvStore.get(k),
+          put: async (k: string, v: unknown) => { kvStore.set(k, v); },
+          delete: async (k: string) => { kvStore.delete(k); },
+          transactionSync<T>(fn: () => T): T { return fn(); },
+          sql: {
+            exec(query: string, ...args: unknown[]) {
+              if (/CREATE TABLE/i.test(query)) {
+                db.exec(query);
+                return { toArray: () => [], one: () => undefined };
+              }
+              const s = db.prepare(query);
+              const rows = /^\s*(SELECT|PRAGMA|WITH)\b/i.test(query) ? s.all(...(args as [])) : (s.run(...(args as [])), []);
+              return { toArray: () => rows, one: () => rows[0] };
+            },
+          },
+        },
+      } as unknown as DurableObjectState;
+      const opsDb = createMemoryD1();
+      const { env: baseEnv } = createFakeEnv({ OPS_DB: opsDb, TELEGRAM_BOT_TOKEN: "t", TELEGRAM_CHAT_ID: "123" });
+      const state = new EdgeHubState(ctx, baseEnv);
+      const env = {
+        ...baseEnv,
+        HUB_STATE: { idFromName: () => "primary", get: () => state },
+      } as unknown as Env;
+
+      const unverified = {
+        target: "openclaw-cloud",
+        url: "https://joshsimpson.me/",
+        ok: false,
+        status: "unknown" as const,
+        unverified: true,
+        code: 200,
+        latencyMs: 12,
+        error: "Unverified HTML login response (JSON health endpoint not configured)",
+      };
+      for (let i = 0; i < 3; i++) {
+        const res = await state.updateMonitorResult(unverified);
+        assert.equal(res.transition, "none");
+        assert.equal(res.row.last_ok, 0);
+        assert.equal(res.row.consecutive_failures, 0);
+        assert.equal(res.row.alerted_down, 0);
+        assert.equal(classifyMonitor(res.row, Date.now()), "unknown");
+      }
+
+      const incidentRes = await runRepairThenAlert(env, [unverified], Date.now());
+      assert.equal(incidentRes?.repairs ?? 0, 0);
+      assert.equal(incidentRes?.alerts ?? 0, 0);
+
+      // Health audit workflow formats unverified as UNKNOWN and queues routine digest instead of outage page.
+      const telegramSent: string[] = [];
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const u = String(input instanceof Request ? input.url : input);
+        if (u.startsWith("https://api.telegram.org/")) {
+          telegramSent.push(JSON.parse(String(init?.body)).text);
+          return Response.json({ ok: true, result: { message_id: 1 } });
+        }
+        if (u.startsWith(env.OPENCLAW_PUBLIC_URL)) {
+          return new Response("<!DOCTYPE html><title>OpenClaw</title>", {
+            status: 200,
+            headers: { "content-type": "text/html" },
+          });
+        }
+        if (u.includes("/api/health")) {
+          return Response.json({ status: "ok", ok: true });
+        }
+        return Response.json({ ok: true, status: "ok", com_ok: true, result: { tools: [{ name: "stub" }] } });
+      }) as typeof fetch;
+      try {
+        await ensureOpsSchema(env);
+        const wf = new (EdgeJobWorkflow as unknown as new (c: unknown, e: Env) => {
+          run(ev: unknown, step: unknown): Promise<{ results: Array<{ target: string; unverified?: boolean }>; alertsSent: string[] }>;
+        })({}, env);
+        const step = { do: async (_n: string, fn: () => Promise<unknown>) => fn() };
+        const out = await wf.run({ payload: { kind: "health-audit", notify: true }, instanceId: "unv-1" }, step);
+        assert.equal(out.results.find((r) => r.target === "openclaw-cloud")?.unverified, true);
+        assert.equal(telegramSent.length, 0);
+        const digestRows = await opsDb.prepare("SELECT category, text FROM alert_digest_queue").all<{ category: string; text: string }>();
+        assert.equal(digestRows.results.length, 1);
+        assert.equal(digestRows.results[0].category, "health_audit");
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    } finally {
+      db.close();
+    }
   });
 });
