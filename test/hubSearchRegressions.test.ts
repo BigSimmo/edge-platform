@@ -22,7 +22,7 @@ const kv = (seed: Record<string, string> = {}) => {
   const m = new Map(Object.entries(seed));
   return { get: async (k: string) => m.get(k) ?? null, put: async (k: string, v: string) => void m.set(k, v), delete: async (k: string) => void m.delete(k), list: async () => ({ keys: [], list_complete: true, cursor: "" }) };
 };
-const env = (seed?: Record<string, string>, indexVersion?: string) => ({ OAUTH_KV: withLibraryHides(kv(seed)), ...(indexVersion ? { LIBRARY_INDEX_VERSION: indexVersion } : {}), MAIL_MCP_URL: "https://pc.example.test", MAIL_MCP_TOKEN: "pc-test", NOTION_SEARCH_TOKEN: "notion-test", DRIVE_SEARCH_SA_KEY: SA_KEY }) as unknown as Env;
+const env = (seed?: Record<string, string>, indexVersion?: string) => ({ OAUTH_KV: withLibraryHides(kv(seed)), ...(indexVersion ? { LIBRARY_INDEX_VERSION: indexVersion } : {}), HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null }) }, MAIL_MCP_URL: "https://pc.example.test", MAIL_MCP_TOKEN: "pc-test", NOTION_SEARCH_TOKEN: "notion-test", DRIVE_SEARCH_SA_KEY: SA_KEY }) as unknown as Env;
 const file = (name: string, extra: object = {}) => ({ id: `id-${name.length}`, name, parents: [ROOT], modifiedTime: "2026-12-20T00:00:00Z", webViewLink: "https://drive.google.com/file/d/x/view", mimeType: "text/plain", ...extra });
 
 type Reply = () => Response | Promise<Response>;

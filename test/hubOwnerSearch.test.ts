@@ -25,6 +25,7 @@ function setup(w: { library?: () => unknown; mail?: () => unknown; pc?: () => Re
   const calls: string[] = [];
   const env = {
     OAUTH_KV: "hides" in w ? withLibraryHides(kv, w.hides) : withLibraryHides(kv),
+    HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null }) },
     MAIL_MCP_URL: "https://pc.example.test", MAIL_MCP_TOKEN: "pc-test", ACCESS_TEAM_DOMAIN: "hub-fixture.cloudflareaccess.com", HUB_ACCESS_AUD: "hub-aud", ACCESS_AUD: "dash-aud",
     PUBLIC_RAG_SEARCH: { search: async () => { calls.push("public"); return { chunks: [{ text: "x", item: { key: "p.md", metadata: { title: "Public leaflet", privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 } } }] }; } },
     GATEWAY_READS: {

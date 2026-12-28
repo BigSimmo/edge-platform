@@ -104,7 +104,8 @@ export async function verifyHmacSha256(
   const keyText = (secret || "").trim();
   const sigRaw = (signatureHeader || "").trim();
   if (!keyText || !sigRaw) return false;
-  const suppliedHex = sigRaw.startsWith(prefix) ? sigRaw.slice(prefix.length).toLowerCase() : sigRaw.toLowerCase();
+  if (prefix && !sigRaw.startsWith(prefix)) return false;
+  const suppliedHex = (prefix ? sigRaw.slice(prefix.length) : sigRaw).toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(suppliedHex)) return false;
 
   const key = await crypto.subtle.importKey(
@@ -249,7 +250,7 @@ function parseIpv6Hextets(ip: string): number[] | null {
 function isBlockedIpv6(host: string): boolean {
   const h = parseIpv6Hextets(host);
   if (!h) return true;
-  // Special prefixes: ::/96, ::ffff:0:0/96, 64:ff9b::/96, 64:ff9b:1::/48, 100::/64, fc00::/7, fe80::/10, ff00::/8, 2001:db8::/32
+  // Special prefixes: ::/96, ::ffff:0:0/96, 64:ff9b::/96, 64:ff9b:1::/48, 100::/64, fc00::/7, fe80::/10, ff00::/8, 2001:db8::/32, 2001:0000::/32 (Teredo), 2002::/16 (6to4)
   if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && (h[5] === 0 || h[5] === 0xffff)) {
     return true;
   }
@@ -258,7 +259,8 @@ function isBlockedIpv6(host: string): boolean {
   if ((h[0] & 0xfe00) === 0xfc00) return true;
   if ((h[0] & 0xffc0) === 0xfe80) return true;
   if ((h[0] & 0xff00) === 0xff00) return true;
-  if (h[0] === 0x2001 && h[1] === 0x0db8) return true;
+  if (h[0] === 0x2001 && (h[1] === 0x0db8 || h[1] === 0x0000)) return true;
+  if (h[0] === 0x2002) return true;
   // Require global unicast 2000::/3
   return (h[0] & 0xe000) !== 0x2000;
 }
@@ -367,7 +369,11 @@ function prepareObjectForCore(
   seen = new WeakSet<object>(),
   depth = 0,
 ): unknown {
-  if (depth > 64 || value === null || value === undefined) return value;
+  if (value === null || value === undefined) return value;
+  if (depth > 64) {
+    extraReasons.add("nesting_depth_exceeded");
+    return value;
+  }
   if (typeof value === "string") {
     const guarded = guardLongWhitespace(value);
     if (guarded.length <= CORE_STRING_CHUNK_CHARS) return guarded;
@@ -623,6 +629,46 @@ export const __proximityForTests = Object.freeze({
   ]),
 });
 
+const FORMAT_OR_CGJ_RE = /[\p{Cf}\u034f]/gu;
+const HOMOGLYPH_MAP: Readonly<Record<string, string>> = {
+  // Cyrillic lookalikes
+  "\u0410": "A", "\u0430": "a",
+  "\u0412": "B",
+  "\u0415": "E", "\u0435": "e",
+  "\u041d": "H",
+  "\u0406": "I", "\u0456": "i",
+  "\u041a": "K",
+  "\u041c": "M",
+  "\u041e": "O", "\u043e": "o",
+  "\u0420": "P", "\u0440": "p",
+  "\u0421": "C", "\u0441": "c",
+  "\u0422": "T", "\u0442": "t",
+  "\u0425": "X", "\u0445": "x",
+  "\u0443": "y",
+  // Greek lookalikes
+  "\u0391": "A", "\u03b1": "a",
+  "\u0392": "B",
+  "\u0395": "E", "\u03b5": "e",
+  "\u0397": "H",
+  "\u0399": "I",
+  "\u039a": "K",
+  "\u039c": "M",
+  "\u039d": "N",
+  "\u039f": "O", "\u03bf": "o",
+  "\u03a1": "P",
+  "\u03a4": "T",
+  "\u03a7": "X",
+  "\u0396": "Z",
+};
+const HOMOGLYPH_RE = new RegExp(`[${Object.keys(HOMOGLYPH_MAP).join("")}]`, "g");
+
+function normalizeObfuscatedForScreening(text: string): string {
+  return text
+    .normalize("NFKC")
+    .replace(FORMAT_OR_CGJ_RE, "")
+    .replace(HOMOGLYPH_RE, (ch) => HOMOGLYPH_MAP[ch] ?? ch);
+}
+
 /**
  * S1a-calibrated store/send patient filter.
  * Routes the core name+identifier check through the vendored canonical ai-rules patient-filter.mjs,
@@ -636,11 +682,25 @@ export function checkStoreSendPatientData(text: string): PatientFilterResult {
     return { blocked: false, tier: "store_send", reasons: [], s1aCalibrated: true };
   }
 
-  const variants = input.includes("_") ? [input, input.replace(/_+/g, " ")] : [input];
+  const variantSet = new Set<string>([input]);
+  if (input.includes("_")) variantSet.add(input.replace(/_+/g, " "));
   // Zero-width characters can stand in for a space ("Jane\u200bCitizen"), as in the ai-rules Paperclip views.
   if (/[\u200b-\u200f\u202a-\u202e\u2060\ufeff]/.test(input)) {
-    variants.push(input.replace(/[\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g, " "));
+    variantSet.add(input.replace(/[\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g, " "));
   }
+  const hasNonAscii = /[^\x00-\x7f]/.test(input);
+  const folded = hasNonAscii ? normalizeObfuscatedForScreening(input) : input;
+  if (folded !== input) {
+    variantSet.add(folded);
+    if (folded.includes("_")) variantSet.add(folded.replace(/_+/g, " "));
+  }
+  const hasBidiControl = /[\u202a-\u202e\u2066-\u2069]/.test(input);
+  const reversed = hasBidiControl ? [...folded].reverse().join("") : null;
+  if (reversed !== null) {
+    variantSet.add(reversed);
+    if (reversed.includes("_")) variantSet.add(reversed.replace(/_+/g, " "));
+  }
+  const variants = Array.from(variantSet);
   const reasons: string[] = [];
   const addReason = (id: string) => {
     if (!reasons.includes(id)) reasons.push(id);
@@ -650,6 +710,16 @@ export function checkStoreSendPatientData(text: string): PatientFilterResult {
   //    underscore/hyphen/zero-width near-miss views, and UUID first-group exemption).
   if (hasCanonicalCorePatientMatch(checkCorePatientData(input))) {
     addReason("read_umrn_and_name");
+  }
+  if (folded !== input && !reasons.includes("read_umrn_and_name")) {
+    if (hasCanonicalCorePatientMatch(checkCorePatientData(folded))) {
+      addReason("read_umrn_and_name");
+    }
+  }
+  if (reversed !== null && !reasons.includes("read_umrn_and_name")) {
+    if (hasCanonicalCorePatientMatch(checkCorePatientData(reversed))) {
+      addReason("read_umrn_and_name");
+    }
   }
 
   for (const candidate of variants) {
@@ -711,8 +781,12 @@ export function checkObjectStoreSendPatientData(value: unknown): PatientFilterRe
 
   // Route object-level core name+identifier check through the vendored canonical filter too
   // (also catches integer identifier fields such as `{ patient: { name: "..." }, mrn: 1234567 }`).
-  if (hasCanonicalCorePatientMatch(checkCorePatientData(value))) {
+  const coreRes = checkCorePatientData(value);
+  if (hasCanonicalCorePatientMatch(coreRes)) {
     reasons.add("read_umrn_and_name");
+  }
+  if (coreRes.reasons.includes("nesting_depth_exceeded")) {
+    reasons.add("nesting_depth_exceeded");
   }
 
   const addReasons = (res: PatientFilterResult) => {
@@ -749,7 +823,11 @@ export function checkObjectStoreSendPatientData(value: unknown): PatientFilterRe
   };
 
   const walk = (node: unknown, depth: number, keyLabel?: string) => {
-    if (depth > 20 || node === null || node === undefined) return;
+    if (node === null || node === undefined) return;
+    if (depth > 20) {
+      reasons.add("nesting_depth_exceeded");
+      return;
+    }
     if (typeof node === "string") {
       if (node.length > 0) {
         const projected = project(node, keyLabel);

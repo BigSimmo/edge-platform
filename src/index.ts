@@ -90,11 +90,12 @@ const HUB_URL = "https://hub.joshsimpson.me";
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    const host = url.hostname.toLowerCase().replace(/\.+$/, "");
     const path = url.pathname;
     const method = request.method;
     try {
 
-    if (url.hostname === HUB_HOST) {
+    if (host === HUB_HOST) {
       // The hub hostname serves only the read-only hub. Nothing else on this Worker is reachable through it.
       if (method === "GET" && path === "/hub-api/admin-audit") {
         const auth = await verifyOwnerHubAuth(request, env);
@@ -111,15 +112,18 @@ export default {
       // Owner sign-in is checked inside, always for the hub's own audience.
       if (isLiveReadPath(path)) return await handleHubLiveRead(request, env);
       // Manifest and icons hold no data and are fetched by iOS without cookies, so they skip auth.
-      if (HUB_PUBLIC_ASSET_PATHS.has(path)) return servePwaAsset(path, url.hostname, method) ?? jsonResponse({ error: "not_found" }, 404);
+      if (HUB_PUBLIC_ASSET_PATHS.has(path)) return servePwaAsset(path, host, method) ?? jsonResponse({ error: "not_found" }, 404);
       if (path !== "/health") {
         const auth = await verifyHubAuth(request, env);
         if (auth instanceof Response) return auth;
-        return await handleHubRoute(request, env, new URL(path === "/" ? "/hub" : path, url), auth);
+        const hubUrl = new URL(url.href);
+        if (path === "/") hubUrl.pathname = "/hub";
+        return await handleHubRoute(request, env, hubUrl, auth);
       }
     }
 
-    if (method === "GET" && path === "/health") {
+    if ((method === "GET" || method === "HEAD") && path === "/health") {
+      if (method === "HEAD") return new Response(null, { status: 200, headers: { "cache-control": "no-store" } });
       const inboxDrainCompletedAt = await env.OAUTH_KV?.get(INBOX_DRAIN_PULSE_KEY).catch(() => null);
       return jsonResponse({ ok: true, service: "josh-edge-hub", inboxDrainCompletedAt: inboxDrainCompletedAt ?? null });
     }
@@ -127,7 +131,7 @@ export default {
     // Public, read-only ESTOP state for the Paperclip VM relay. Edge host only (the hub host never reaches here except /health).
     // Exposes only the four fields below: no reason, state record or actor. Fails closed (stopped + corrupt) if the read throws.
     // readStopGate, not readEstopState: a stop pressed moments ago (KV not caught up) or an uncheckable newest stop reads as stopped.
-    if (path === "/api/estop/state" && url.hostname !== HUB_HOST) {
+    if (path === "/api/estop/state" && host !== HUB_HOST) {
       if (method !== "GET") return jsonResponse({ error: "method_not_allowed" }, 405, { allow: "GET" });
       try {
         const ev = await readStopGate(env);
@@ -746,6 +750,19 @@ export default {
     }
 
     if (method === "POST" && path === "/api/email/ingest") {
+      const estop = await readStopGate(env);
+      if (estop.stopped || estop.corrupt) {
+        return jsonResponse(
+          {
+            error: estop.corrupt ? "estop_corrupt_stop" : "estop_active",
+            detail: estop.corrupt
+              ? "Global ESTOP state is corrupt/unavailable (fail-closed STOP)"
+              : `Global ESTOP is active: ${estop.reason || "Manual emergency stop"}`,
+            estop: { stopped: estop.stopped, corrupt: estop.corrupt, effective_expiry: estop.effective_expiry },
+          },
+          503,
+        );
+      }
       const body = await parseJsonObject(request);
       const hasSubjectOrText =
         body !== null &&
@@ -785,6 +802,19 @@ export default {
     }
 
     if (method === "POST" && path === "/api/watchers/check") {
+      const estop = await readStopGate(env);
+      if (estop.stopped || estop.corrupt) {
+        return jsonResponse(
+          {
+            error: estop.corrupt ? "estop_corrupt_stop" : "estop_active",
+            detail: estop.corrupt
+              ? "Global ESTOP state is corrupt/unavailable (fail-closed STOP)"
+              : `Global ESTOP is active: ${estop.reason || "Manual emergency stop"}`,
+            estop: { stopped: estop.stopped, corrupt: estop.corrupt, effective_expiry: estop.effective_expiry },
+          },
+          503,
+        );
+      }
       const body = (await parseJsonObject(request)) || {};
       const ids = Array.isArray(body.ids)
         ? body.ids.filter((v): v is string => typeof v === "string" && v.trim().length > 0)
@@ -1027,12 +1057,36 @@ export default {
   },
 
   async queue(batch: MessageBatch<IntakeMessage>, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (batch.queue && batch.queue !== "josh-edge-intake") {
+      console.error(`[queue] Refusing to replay unexpected/DLQ queue '${batch.queue}' (${batch.messages.length} messages)`);
+      const alertPromise = reportWorkerCrash(
+        env,
+        "josh-edge-hub",
+        new Error(`Unexpected queue batch delivered to consumer: ${batch.queue} (${batch.messages.length} messages)`),
+        { path: `queue:${batch.queue}`, status: 500, outcome: "dlq_refused" },
+      );
+      if (typeof ctx?.waitUntil === "function") ctx.waitUntil(alertPromise);
+      else await alertPromise;
+      for (const msg of batch.messages) msg.ack();
+      return;
+    }
     const state = getHubState(env);
     const estop = await readStopGate(env);
     for (const msg of batch.messages) {
       try {
         if ((estop.stopped || estop.corrupt) && !msg.body.dryRun) {
-          msg.retry();
+          // On final retry attempt before Cloudflare routes to the DLQ, park the item safely in DO inbox_items instead of draining into DLQ.
+          // Preserve deferred GitHub workflow queue confirmation and owner alert (Paperclip/PC delivery stays held until ESTOP lifts).
+          if (typeof msg.attempts === "number" && msg.attempts >= 3) {
+            const item = await state.enqueueItem(msg.body);
+            if (msg.body.githubWorkflowCompletion) await state.confirmGithubWorkflowQueued(item.id);
+            if (msg.body.githubWorkflowCompletion && msg.body.githubWorkflowAlert) {
+              await notifyGithubWorkflow(env, item.id, msg.body.githubWorkflowAlert);
+            }
+            msg.ack();
+          } else {
+            msg.retry();
+          }
           continue;
         }
         const item = await state.enqueueItem(msg.body);

@@ -126,16 +126,31 @@ async function fetchWatcherContent(
   let status = 0;
   let normalized = "";
   let blocked = false;
+  let currentUrl = url;
   try {
-    const resp = await fetch(url, {
-      method: "GET",
-      redirect: "follow",
-      signal: controller.signal,
-      headers: {
-        "user-agent": "Mozilla/5.0 (compatible; josh-edge-hub-watcher/1.0)",
-        accept: "text/html,application/xhtml+xml,text/plain",
-      },
-    });
+    let resp: Response | null = null;
+    for (let hop = 0; hop <= 3; hop += 1) {
+      resp = await fetch(currentUrl, {
+        method: "GET",
+        redirect: "manual",
+        signal: controller.signal,
+        headers: {
+          "user-agent": "Mozilla/5.0 (compatible; josh-edge-hub-watcher/1.0)",
+          accept: "text/html,application/xhtml+xml,text/plain",
+        },
+      });
+      if (resp.status >= 300 && resp.status < 400) {
+        const location = resp.headers.get("location");
+        await resp.body?.cancel().catch(() => {});
+        if (!location || hop === 3) {
+          throw new Error(location ? "Too many redirects" : `HTTP ${resp.status} missing Location`);
+        }
+        currentUrl = assertSafePublicUrl(new URL(location, currentUrl).toString()).toString();
+        continue;
+      }
+      break;
+    }
+    if (!resp) throw new Error("Watcher fetch failed");
     status = resp.status;
     if (!resp.ok) {
       await resp.body?.cancel().catch(() => {});
@@ -155,7 +170,7 @@ async function fetchWatcherContent(
   }
   if (env.BROWSER && typeof env.BROWSER.quickAction === "function") {
     try {
-      const rendered = await renderMarkdownText(env, url);
+      const rendered = await renderMarkdownText(env, currentUrl);
       const cleanRendered = rendered.replace(/\s+/g, " ").trim().slice(0, 200000);
       if (cleanRendered.length >= 100 && !isBlockedPage(cleanRendered)) {
         return { status: 200, text: cleanRendered, via: "browser" };

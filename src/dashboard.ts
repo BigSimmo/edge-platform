@@ -250,6 +250,7 @@ export async function verifyDashboardAuth(
  * Auth for the hub hostname. When HUB_ACCESS_AUD is set, the hub has its own owner-only Access app:
  * only a valid Access assertion for that audience that carries a person's email is accepted
  * (no service tokens, no Bearer fallback). When it is unset, the shared dashboard auth applies.
+ * (B1 follow-up: fail closed on HUB_HOST without HUB_ACCESS_AUD once test/agentStop.test.ts is updated.)
  */
 export async function verifyHubAuth(request: Request, env: Env): Promise<DashboardAuthResult | Response> {
   return env.HUB_ACCESS_AUD?.trim() ? verifyOwnerHubAuth(request, env) : verifyDashboardAuth(request, env);
@@ -312,11 +313,13 @@ function renderEstopHtml(nonce: string, auth: DashboardAuthResult): Response {
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#b91c1c" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b1220" media="(prefers-color-scheme: dark)">
 <meta name="color-scheme" content="light dark">
 <title>ESTOP backup switch</title>
 <style nonce="${nonce}">
-body{font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:0;padding:24px;background:#f4f6f9;color:#0f172a}
+body{font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:0;padding:calc(24px + env(safe-area-inset-top)) calc(24px + env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) calc(24px + env(safe-area-inset-left));background:#f4f6f9;color:#0f172a}
 @media (prefers-color-scheme:dark){body{background:#0b1220;color:#e6edf7}main{background:#111a2c!important;border-color:#26354f!important}}
 main{max-width:34rem;margin:0 auto;background:#fff;border:1px solid #dbe3ee;border-radius:12px;padding:20px}
 h1{font-size:1.25rem;margin:0 0 4px}
@@ -509,6 +512,11 @@ export async function handleDashboardRoute(request: Request, env: Env, url: URL)
 
   // Stop routes stay open during a stop. Every other write is refused here, so a new route is covered by default.
   if (method !== "GET" && method !== "HEAD" && !path.startsWith("/dashboard-api/estop/")) {
+    const cross = crossSiteRefusal(request);
+    if (cross) return cross;
+    if (!isJsonContentType(request)) {
+      return jsonResponse({ error: "invalid_request", detail: "content-type application/json required" }, 415);
+    }
     const blocked = await checkEstopHttpGate(env);
     if (blocked) return blocked;
   }

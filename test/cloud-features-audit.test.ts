@@ -215,6 +215,7 @@ describe("directSearch & searchEverywhere hardening", () => {
     try {
       const env = {
         OAUTH_KV: memKV(),
+        HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null }) },
         MAIL_MCP_URL: "https://pc.example.test",
         MAIL_MCP_TOKEN: "pc-tok",
         SS_GITHUB_RULES_READ_TOKEN: { get: async () => "gh-fixture-token" },
@@ -238,7 +239,12 @@ describe("directSearch & searchEverywhere hardening", () => {
 
       // Unconfigured token makes zero GitHub calls.
       seenUrls.length = 0;
-      const unconf = { OAUTH_KV: memKV(), MAIL_MCP_URL: "https://pc.example.test", MAIL_MCP_TOKEN: "pc-tok" } as unknown as Env;
+      const unconf = {
+        OAUTH_KV: memKV(),
+        HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null }) },
+        MAIL_MCP_URL: "https://pc.example.test",
+        MAIL_MCP_TOKEN: "pc-tok",
+      } as unknown as Env;
       const outUnconf = await runSearchEverywhere(
         unconf,
         { query: "cache", sources: ["github"] },
@@ -323,6 +329,8 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
 
     const env = {
       EDGE_HUB_TOKEN: "mcp-tok",
+      OAUTH_KV: memKV(),
+      HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null }) },
       MAIL_MCP_URL: "https://mail.example.test",
       MAIL_MCP_TOKEN: "mail-tok",
     } as unknown as Env;
