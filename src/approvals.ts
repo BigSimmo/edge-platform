@@ -1,4 +1,5 @@
 import { ensureOpsSchema } from "./opsDb";
+import { norm, ownerOnly } from "./notaryRules";
 import { jsonResponse, parseBoundedJsonObject, PayloadTooLargeError, readBoundedBytes } from "./security";
 import { getHubState } from "./state";
 import type { Env } from "./types";
@@ -14,10 +15,25 @@ const AGENTS = new Set([
 const AGENT_SWITCH = new RegExp(`\\b(?:pause|resume)[\\s._-]+(?:the[\\s._-]+)?(?:${[...AGENTS].join("|")})\\b`, "i");
 const REASONS = new Set([
   "guard-refused", "unknown-agent", "bad-version", "missing-field", "bad-scope",
-  "bad-card", "bad-kind", "bad-risk", "unknown-key", "bad-signature", "bad-time",
+  "bad-card", "bad-extra", "bad-kind", "bad-risk", "unknown-key", "bad-signature", "bad-time",
   "expired", "ttl-too-long", "estop-josh-only", "unknown-hard-line",
-  "hard-line-needs-typed-words", "scope-mismatch", "card-question-mismatch", "already-used",
+  "hard-line-needs-typed-words", "hard-line-needs-hard-line-record", "scope-mismatch",
+  "card-not-affirmative", "card-question-mismatch", "already-used",
 ]);
+
+const CARD_YES_RE = /^(?:(?:i )?approve[ds]?|i confirm|yes|yep|yeah|y|ok|okay|go|go ahead|do it|proceed|confirm|confirmed|sure|please do|please (?:merge|approve|go ahead|proceed))\b/;
+const CARD_SAFE_IDIOM_RE = /\bno need to ask(?: me)? again\b|\bdon t need to ask(?: me)? again\b/g;
+const CARD_NO_RE = /\b(no|nope|nah|not|dont|don t|wont|cant|[0-9a-z_]+n t|do not|never|stop|wait|hold|cancel|decline|reject|later|maybe|unsure|undo)\b/;
+const CARD_COND_RE = /\b(if|once|when|unless|assuming|provided|pending|after|until|abort|nothing|none|neither|nor|cannot|refuse|avoid|skip|keep|leave|retain|preserve|except|without|instead|forget|ignore|disregard|scrap)\b/g;
+
+export function cardSaysYes(option: unknown, step: unknown = ""): boolean {
+  const raw = typeof option === "string" ? option : "";
+  const label = norm(raw).replace(CARD_SAFE_IDIOM_RE, " ").replace(/\s+/g, " ").trim();
+  const stepWords = new Set(norm(step).split(" ").filter(Boolean));
+  const conds = label.match(CARD_COND_RE) ?? [];
+  return !raw.includes("?") && CARD_YES_RE.test(label) && !CARD_NO_RE.test(label)
+    && conds.every((w) => stepWords.has(w));
+}
 
 function object(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -133,7 +149,8 @@ export async function verify(record: Record<string, unknown>, keys: Record<strin
       (risk !== "low" && risk !== "hard_line")) return null;
   if (kind === "typed" ? !text(words) || unsigned.card !== undefined :
       kind !== "card" || words !== undefined || risk !== "low" ||
-      !card || !text(card.id) || !ID.test(card.id) || !text(card.question) || !text(card.option)) return null;
+      !card || !text(card.id) || !ID.test(card.id) || !text(card.question) || !text(card.option) ||
+      !limits.steps.every((step) => cardSaysYes(card.option, step))) return null;
 
   const said = timestampUs(unsigned.said_at);
   const issued = timestampUs(unsigned.issued_at);
@@ -145,6 +162,7 @@ export async function verify(record: Record<string, unknown>, keys: Record<strin
     .filter(text).join(" ").normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/\p{Pd}/gu, "-").replace(/\s+/g, " ");
   const agentScope = limits.targets.some((target) => AGENTS.has(target.trim().toLowerCase()));
   if (OWNER_ONLY.test(action) || AGENT_SWITCH.test(action) ||
+      ownerOnly([words, card?.question, card?.option, unsigned.question], [...limits.targets, ...limits.steps]) ||
       (agentScope && limits.steps.some((step) => /\b(?:pause|resume)\b/i.test(step)))) return null;
 
   try {

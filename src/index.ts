@@ -258,7 +258,7 @@ export default {
     if (method === "GET" && path === "/api/incidents") return await incidentsResponse(env);
 
     if (method === "GET" && path === "/api/estop") {
-      const ev = await readEstopState(env);
+      const ev = await readStopGate(env);
       return jsonResponse({
         ok: ev.ok,
         stopped: ev.stopped,

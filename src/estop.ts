@@ -52,10 +52,18 @@ export async function computeEstopDigest(
     .join("");
 }
 
+const ISO_TIMESTAMP_RE = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d{1,9}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+
 function isValidIsoTimestamp(value: unknown): value is string {
-  if (typeof value !== "string" || !value.trim()) return false;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed);
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  const m = ISO_TIMESTAMP_RE.exec(trimmed);
+  if (!m) return false;
+  const [, year, month, day, hour, minute, second] = m;
+  const wallIso = `${year}-${month}-${day}T${hour}:${minute}:${second}`;
+  const wall = Date.parse(`${wallIso}Z`);
+  if (!Number.isFinite(wall) || new Date(wall).toISOString().slice(0, 19) !== wallIso) return false;
+  return Number.isFinite(Date.parse(trimmed));
 }
 
 function validateEstopSchema(raw: unknown): EstopRecordV2 | null {
