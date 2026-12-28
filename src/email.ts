@@ -339,13 +339,51 @@ function decodeQuotedPrintableUtf8(encoded: string): string {
   return new TextDecoder("utf-8", { fatal: false, ignoreBOM: false }).decode(new Uint8Array(bytes));
 }
 
-function decodePartContent(partHeaders: string, partBody: string, depth: number): string {
-  const cteMatch = /^content-transfer-encoding:\s*([^\r\n;]+)/im.exec(partHeaders);
+function unfoldHeaders(headers: string): string {
+  return headers.replace(/\r?\n[ \t]+/g, " ");
+}
+
+function extractMimeBoundary(unfoldedHeaders: string): string {
+  const ctLine = /^content-type:\s*([^\r\n]+)/im.exec(unfoldedHeaders)?.[1] ?? "";
+  const match = /(?:^|;)\s*boundary\s*=\s*(?:"([^"\r\n]*)"|([^\r\n;]+))/i.exec(ctLine);
+  return (match?.[1] ?? match?.[2] ?? "").trim();
+}
+
+function splitMimeParts(body: string, boundary: string): string[] | null {
+  const escaped = boundary.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const delimiterRe = new RegExp(`(?:^|\\r?\\n)--${escaped}(--)?[ \\t]*(?=\\r?\\n|$)`, "g");
+  const parts: string[] = [];
+  let lastEnd = -1;
+  let closed = false;
+  let match: RegExpExecArray | null;
+  while ((match = delimiterRe.exec(body)) !== null) {
+    if (lastEnd >= 0) {
+      parts.push(body.slice(lastEnd, match.index));
+    }
+    if (match[1] === "--") {
+      closed = true;
+      break;
+    }
+    lastEnd = delimiterRe.lastIndex;
+  }
+  if (!closed && lastEnd >= 0 && lastEnd < body.length) {
+    parts.push(body.slice(lastEnd));
+  }
+  return parts.length > 0 ? parts : null;
+}
+
+function decodePartContent(partHeaders: string, partBody: string, depth: number, allowMultipart = true): string {
+  const unfolded = unfoldHeaders(partHeaders);
+  const cteMatch = /^content-transfer-encoding:\s*([^\r\n;]+)/im.exec(unfolded);
   const cte = cteMatch ? cteMatch[1].trim().toLowerCase() : "";
-  const ctMatch = /^content-type:\s*([^\r\n;]+)/im.exec(partHeaders);
+  const ctMatch = /^content-type:\s*([^\r\n;]+)/im.exec(unfolded);
   const ct = ctMatch ? ctMatch[1].trim().toLowerCase() : "text/plain";
   if (ct.startsWith("multipart/")) {
-    return depth < 3 ? extractPlainTextFromRawEmail(`${partHeaders}\r\n\r\n${partBody}`, depth + 1) : "";
+    const childBoundary = extractMimeBoundary(unfolded);
+    if (allowMultipart && depth < 3 && childBoundary && splitMimeParts(partBody, childBoundary)) {
+      return extractPlainTextFromRawEmail(`${partHeaders}\r\n\r\n${partBody}`, depth + 1);
+    }
+    return partBody;
   }
   if (ct && !ct.startsWith("text/")) {
     return "";
@@ -362,12 +400,12 @@ function decodePartContent(partHeaders: string, partBody: string, depth: number)
 export function extractPlainTextFromRawEmail(rawEmail: string, depth = 0): string {
   const splitIdx = rawEmail.search(/\r?\n\r?\n/);
   const topHeaders = splitIdx >= 0 ? rawEmail.slice(0, splitIdx) : "";
+  const unfoldedTopHeaders = unfoldHeaders(topHeaders);
   const body = splitIdx >= 0 ? rawEmail.slice(splitIdx).replace(/^\r?\n\r?\n/, "") : rawEmail;
 
-  const boundaryMatch = /boundary\s*=\s*"?([^"\r\n;]+)"?/i.exec(topHeaders);
-  if (boundaryMatch && depth < 3) {
-    const boundary = boundaryMatch[1].trim();
-    const rawParts = body.split(`--${boundary}`);
+  const boundary = extractMimeBoundary(unfoldedTopHeaders);
+  const rawParts = boundary && depth < 3 ? splitMimeParts(body, boundary) : null;
+  if (rawParts) {
     const decodedChunks: string[] = [];
     for (const rawPart of rawParts) {
       const trimmed = rawPart.trim();
@@ -375,7 +413,7 @@ export function extractPlainTextFromRawEmail(rawEmail: string, depth = 0): strin
       const pSplit = trimmed.search(/\r?\n\r?\n/);
       const pHeaders = pSplit >= 0 ? trimmed.slice(0, pSplit) : "";
       const pBody = pSplit >= 0 ? trimmed.slice(pSplit).replace(/^\r?\n\r?\n/, "") : trimmed;
-      const chunk = decodePartContent(pHeaders, pBody, depth);
+      const chunk = decodePartContent(pHeaders, pBody, depth, true);
       if (chunk.trim()) decodedChunks.push(chunk.trim());
     }
     if (decodedChunks.length > 0) {
@@ -383,8 +421,8 @@ export function extractPlainTextFromRawEmail(rawEmail: string, depth = 0): strin
     }
   }
 
-  return decodePartContent(topHeaders, body, depth)
-    .replace(/--[A-Za-z0-9'()+_,-./:=? ]+\r?\n/g, "\n")
+  return decodePartContent(topHeaders, body, depth, false)
+    .replace(/^--[A-Za-z0-9'()+_,-./:=? ]+\r?$/gm, "")
     .replace(/Content-[A-Za-z-]+:[^\r\n]+\r?\n/gi, "")
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")

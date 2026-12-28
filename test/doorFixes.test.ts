@@ -283,6 +283,116 @@ describe("shared files (A1-SEC-03)", () => {
     const still410 = await servePublicShare(failingDeleteEnv, made.token);
     assert.equal(still410.status, 410);
   });
+
+  it("fails closed with 410 on corrupt expires_at without deleting the R2 object", async () => {
+    const { env, r2 } = setup();
+    const made = await createShareLink(env, {
+      filename: "corrupt-expiry.txt",
+      content_type: "text/plain",
+      content: "protected content",
+    });
+    const storedRow = await env.OPS_DB!.prepare("SELECT r2_key FROM share_links WHERE token = ?")
+      .bind(made.token)
+      .first<{ r2_key: string }>();
+    assert.ok(storedRow);
+
+    let deleteCalls = 0;
+    const trackingEnv = {
+      ...env,
+      BACKUPS_R2: {
+        ...r2,
+        async get(key: string) {
+          return r2.get(key);
+        },
+        async delete(key: string) {
+          deleteCalls++;
+          return r2.delete(key);
+        },
+      },
+    } as unknown as Env;
+
+    // Valid future expires_at still serves 200.
+    const okRes = await servePublicShare(trackingEnv, made.token);
+    assert.equal(okRes.status, 200);
+    assert.equal(await okRes.text(), "protected content");
+    assert.equal(deleteCalls, 0);
+
+    const wrapShareRowDb = (row: Record<string, unknown>) => ({
+      batch: env.OPS_DB!.batch.bind(env.OPS_DB),
+      prepare(sql: string) {
+        if (sql.startsWith("SELECT * FROM share_links")) {
+          return {
+            bind() {
+              return {
+                async first() {
+                  return row;
+                },
+              };
+            },
+          };
+        }
+        return env.OPS_DB!.prepare(sql);
+      },
+    });
+
+    // Corrupt / non-finite values fail closed with 410 and preserve the R2 object.
+    const corruptValues: unknown[] = ["", "not-a-date", "2026-99-99", null, undefined, 0];
+    for (const badExpiry of corruptValues) {
+      const dbWithBadRow = wrapShareRowDb({
+        token: made.token,
+        r2_key: storedRow.r2_key,
+        filename: "corrupt-expiry.txt",
+        content_type: "text/plain",
+        size_bytes: 17,
+        created_at: new Date().toISOString(),
+        expires_at: badExpiry as string,
+        revoked_at: null,
+        downloads: 0,
+      });
+      const badEnv = { ...trackingEnv, OPS_DB: dbWithBadRow } as unknown as Env;
+      const res = await servePublicShare(badEnv, made.token);
+      assert.equal(res.status, 410, `expected 410 for ${String(badExpiry)}`);
+      assert.deepEqual(await res.json(), {
+        error: "share_gone",
+        detail: "Share link metadata is invalid",
+      });
+      assert.equal(deleteCalls, 0, `must not delete R2 object for ${String(badExpiry)}`);
+      assert.equal(r2.objects.has(storedRow.r2_key), true);
+    }
+
+    // Revoked row with corrupt expires_at reports revoked and does not call R2 delete.
+    const revokedDb = wrapShareRowDb({
+      token: made.token,
+      r2_key: storedRow.r2_key,
+      filename: "corrupt-expiry.txt",
+      content_type: "text/plain",
+      size_bytes: 17,
+      created_at: new Date().toISOString(),
+      expires_at: "not-a-date",
+      revoked_at: new Date().toISOString(),
+      downloads: 0,
+    });
+    const revokedRes = await servePublicShare({ ...trackingEnv, OPS_DB: revokedDb } as unknown as Env, made.token);
+    assert.equal(revokedRes.status, 410);
+    assert.deepEqual(await revokedRes.json(), {
+      error: "share_gone",
+      detail: "Share link was revoked",
+    });
+    assert.equal(deleteCalls, 0);
+
+    // Valid past expires_at returns 410 AND deletes the R2 object.
+    await env.OPS_DB!.prepare("UPDATE share_links SET expires_at = ? WHERE token = ?")
+      .bind("2020-01-01T00:00:00.000Z", made.token)
+      .run();
+    const expiredRes = await servePublicShare(trackingEnv, made.token);
+    assert.equal(expiredRes.status, 410);
+    assert.deepEqual(await expiredRes.json(), {
+      error: "share_gone",
+      detail: "Share link expired",
+    });
+    assert.equal(deleteCalls, 1);
+    assert.equal(r2.objects.has(storedRow.r2_key), false);
+  });
 });
 
 describe("cached task text (A16-2)", () => {

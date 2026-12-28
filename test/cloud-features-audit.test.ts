@@ -522,6 +522,180 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     assert.equal(cancelled, true);
   });
 
+  it("email handles folded, missing, empty, absent, and truncated MIME boundaries without dropping body text", async () => {
+    // 1. Folded boundary with newline between `=` and quoted value.
+    const foldedEq = [
+      "Content-Type: multipart/mixed; boundary=",
+      ' "outer"',
+      "",
+      "--outer",
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      "Folded equals outage alert",
+      "--outer--",
+    ].join("\r\n");
+    assert.equal(extractPlainTextFromRawEmail(foldedEq), "Folded equals outage alert");
+
+    // 2. Tab-folded Content-Type boundary line + folded base64 CTE.
+    const tabFolded = [
+      "Content-Type: multipart/mixed;",
+      '\tboundary="outer"',
+      "",
+      "--outer",
+      "Content-Type: text/plain;",
+      "\tcharset=utf-8",
+      "Content-Transfer-Encoding:",
+      " base64",
+      "",
+      btoa("Tab folded base64 alert"),
+      "--outer--",
+    ].join("\r\n");
+    assert.equal(extractPlainTextFromRawEmail(tabFolded), "Tab folded base64 alert");
+
+    // 3. Nested multipart with folded boundaries and boundary prefix collision (`outer` vs `outer-inner`).
+    const nestedFolded = [
+      "Content-Type:",
+      " multipart/mixed;",
+      " boundary=outer;",
+      " charset=utf-8",
+      "",
+      "--outer",
+      "Content-Type: multipart/related;",
+      "\tboundary=",
+      '\t"outer-inner"',
+      "",
+      "--outer-inner",
+      "Content-Type: multipart/alternative",
+      "",
+      "Nested child missing boundary survives",
+      "--outer-inner--",
+      "--outer--",
+    ].join("\r\n");
+    assert.match(extractPlainTextFromRawEmail(nestedFolded), /Nested child missing boundary survives/);
+
+    // 4. Missing boundary parameter does not recurse or drop body to "".
+    const missingBoundary = [
+      "Content-Type: multipart/mixed",
+      "",
+      "First paragraph outage detail",
+      "",
+      "Second paragraph kept",
+    ].join("\r\n");
+    assert.equal(extractPlainTextFromRawEmail(missingBoundary), "First paragraph outage detail Second paragraph kept");
+
+    // 5. Empty and whitespace-only boundaries do not drop body to "".
+    for (const param of ['boundary=""', 'boundary="   "']) {
+      const emptyBoundary = [
+        `Content-Type: multipart/mixed; ${param}`,
+        "",
+        "Body survives empty boundary",
+      ].join("\r\n");
+      assert.equal(extractPlainTextFromRawEmail(emptyBoundary), "Body survives empty boundary", param);
+    }
+
+    // 6. Boundary absent from body or only appearing inline does not drop first paragraph as fake headers.
+    const absentBoundary = [
+      'Content-Type: multipart/mixed; boundary="never-appears"',
+      "",
+      "First line with --never-appears-inline",
+      "",
+      "Second paragraph intact",
+    ].join("\r\n");
+    assert.equal(
+      extractPlainTextFromRawEmail(absentBoundary),
+      "First line with --never-appears-inline Second paragraph intact",
+    );
+
+    // 7. Closing-only delimiter does not recurse or return empty when fallback text exists.
+    const closingOnly = [
+      'Content-Type: multipart/mixed; boundary="onlyclose"',
+      "",
+      "Preamble kept when only closing marker exists",
+      "--onlyclose--",
+    ].join("\r\n");
+    assert.match(extractPlainTextFromRawEmail(closingOnly), /Preamble kept when only closing marker exists/);
+
+    // 8. Truncated multipart body missing closing delimiter still decodes available part.
+    const truncated = [
+      'Content-Type: multipart/mixed; boundary="cut"',
+      "",
+      "--cut",
+      "Content-Type: text/plain",
+      "",
+      "Truncated stream alert preserved",
+    ].join("\r\n");
+    assert.equal(extractPlainTextFromRawEmail(truncated), "Truncated stream alert preserved");
+
+    // 9. Unrelated header containing boundary= is ignored.
+    const decoyHeader = [
+      'Subject: see boundary="decoy"',
+      "Content-Type: text/plain",
+      "",
+      "Keep text before --decoy inline",
+      "",
+      "Keep text after",
+    ].join("\r\n");
+    assert.equal(extractPlainTextFromRawEmail(decoyHeader), "Keep text before --decoy inline Keep text after");
+
+    // 10. Depth >= 3 returns stripped fallback text instead of "" or infinite recursion.
+    const deep4 = [
+      'Content-Type: multipart/mixed; boundary="d1"',
+      "",
+      "--d1",
+      'Content-Type: multipart/mixed; boundary="d2"',
+      "",
+      "--d2",
+      'Content-Type: multipart/mixed; boundary="d3"',
+      "",
+      "--d3",
+      'Content-Type: multipart/mixed; boundary="d4"',
+      "",
+      "--d4",
+      "Content-Type: text/plain",
+      "",
+      "Deep level four text survives",
+      "--d4--",
+      "--d3--",
+      "--d2--",
+      "--d1--",
+    ].join("\r\n");
+    assert.match(extractPlainTextFromRawEmail(deep4), /Deep level four text survives/);
+
+    // 11. End-to-end: folded boundary body still reaches clinical policy rejection in handleIncomingEmail.
+    const clinicalRaw = [
+      "Content-Type: multipart/mixed; boundary=",
+      ' "outer"',
+      "",
+      "--outer",
+      "Content-Type: text/plain; charset=utf-8",
+      "",
+      "Patient: Jane Citizen UMRN A1234567",
+      "--outer--",
+    ].join("\r\n");
+    let rejected = "";
+    const msg = {
+      from: "alerts@example.com",
+      to: "edge@example.com",
+      headers: new Headers({ subject: "Weekly status" }),
+      raw: new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(clinicalRaw));
+          controller.close();
+        },
+      }),
+      setReject(reason: string) {
+        rejected = reason;
+      },
+    } as unknown as ForwardableEmailMessage;
+    const env = {
+      OAUTH_KV: memKV(),
+      HUB_STATE: { idFromName: () => "p", get: () => ({ recordEmailEvent: async () => {} }) },
+    } as unknown as Env;
+    const result = await handleIncomingEmail(msg, env);
+    assert.equal(result.reason, "blocked_clinical_policy");
+    assert.match(rejected, /privacy policy/i);
+  });
+
   it("dependencyWatch cancels oversized responses during streaming", async () => {
     let cancelled = false;
     const realFetch = globalThis.fetch;

@@ -252,15 +252,19 @@ export async function servePublicShare(env: Env, token: string): Promise<Respons
     return jsonResponse({ error: "not_found" }, 404);
   }
 
-  const expired = Date.now() >= Date.parse(row.expires_at);
-  if (row.revoked_at || expired) {
+  const expiresAtMs = typeof row.expires_at === "string" ? Date.parse(row.expires_at) : NaN;
+  const corruptExpiry = !Number.isFinite(expiresAtMs);
+  const expired = !corruptExpiry && Date.now() >= expiresAtMs;
+  if (row.revoked_at || corruptExpiry || expired) {
     if (expired && typeof env.BACKUPS_R2.delete === "function") {
       await env.BACKUPS_R2.delete(row.r2_key).catch(() => {});
     }
-    return jsonResponse(
-      { error: "share_gone", detail: row.revoked_at ? "Share link was revoked" : "Share link expired" },
-      410,
-    );
+    const detail = row.revoked_at
+      ? "Share link was revoked"
+      : corruptExpiry
+        ? "Share link metadata is invalid"
+        : "Share link expired";
+    return jsonResponse({ error: "share_gone", detail }, 410);
   }
 
   const obj = await env.BACKUPS_R2.get(row.r2_key);
