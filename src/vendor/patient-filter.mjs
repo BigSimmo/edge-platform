@@ -2001,14 +2001,29 @@ function colabNames(line) {
         const staffMatch = COLAB_STAFF_BEFORE_RE.exec(before);
         let patientPrecedes = false;
         if (staffMatch) {
-          const staffLineStart = beforeStart + trimOffset + staffMatch.index;
-          let labelEnd = staffLineStart;
-          while (labelEnd > 0 && (line[labelEnd - 1] === ' ' || line[labelEnd - 1] === '\t')) labelEnd -= 1;
+          // Peel trailing staff-role tokens ("Reviewed by Dr.") and whitespace so compound roles keep patient precedence.
+          let labelEnd = beforeStart + trimOffset + staffMatch.index;
+          let wsAfter = hadSpace || staffMatch.index < roleEnd;
+          while (labelEnd > 0) {
+            let trimmed = labelEnd;
+            while (trimmed > 0 && (line[trimmed - 1] === ' ' || line[trimmed - 1] === '\t')) trimmed -= 1;
+            if (trimmed < labelEnd) wsAfter = true;
+            labelEnd = trimmed;
+            const pStart = Math.max(0, labelEnd - 80);
+            const rawPrefix = line.slice(pStart, labelEnd);
+            const prefix = pStart > 0 && /\w/.test(line[pStart - 1]) ? rawPrefix.replace(/^\w+/, '') : rawPrefix;
+            const pTrim = rawPrefix.length - prefix.length;
+            const prevStaff = COLAB_STAFF_BEFORE_RE.exec(prefix);
+            if (!prevStaff) break;
+            const nextEnd = pStart + pTrim + prevStaff.index;
+            if (nextEnd >= labelEnd) break;
+            labelEnd = nextEnd;
+          }
           const labelStart = Math.max(0, labelEnd - 40);
           let labelLookback = labelStart > 0 && /\w/.test(line[labelStart - 1])
             ? line.slice(labelStart, labelEnd).replace(/^\w+/, '')
             : line.slice(labelStart, labelEnd);
-          if (labelEnd < staffLineStart) labelLookback += ' ';
+          if (wsAfter && labelEnd > 0) labelLookback += ' ';
           patientPrecedes = COLAB_PATIENT_LINE_TEST_RE.test(labelLookback);
         }
         if (!(staffMatch && !patientPrecedes)) found.push([s, e]);

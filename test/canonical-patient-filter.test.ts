@@ -311,6 +311,11 @@ describe("B3 shared case parity: hub core check and stricter store_send egress",
     assert.match(String(colabPatientNamed("Patient: Author:" + " ".repeat(100) + "Jane Smith\nUMRN: 1234567")), /line 2/);
     assert.match(String(colabPatientNamed("Patient:" + " ".repeat(40) + "Author:" + " ".repeat(100) + "Jane Smith\nUMRN: 1234567")), /line 2/);
     assert.match(String(colabPatientNamed("Patient:" + " ".repeat(100) + "Author:" + " ".repeat(100) + "Jane Smith\nUMRN: 1234567")), /line 2/);
+    for (const role of ["Reviewed by", "Prepared by", "Approved by", "Reviewed by Dr."]) {
+      assert.equal(colabPatientNamed(role + " ".repeat(100) + "Jane Smith\nUMRN: 1234567"), null);
+      assert.match(String(colabPatientNamed("Patient:" + " ".repeat(40) + role + " ".repeat(100) + "Jane Smith\nUMRN: 1234567")), /line 2/);
+      assert.match(String(colabPatientNamed("Patient:" + " ".repeat(100) + role + " ".repeat(100) + "Jane Smith\nUMRN: 1234567")), /line 2/);
+    }
     const bigPadded = "Author:" + " ".repeat(150_000) + "Jane Smith\nUMRN: 1234567";
     const dtPad = bestOf(3, () => { assert.equal(colabPatientNamed(bigPadded), null); });
     assert.ok(dtPad < 250, `padded colabPatientNamed took ${dtPad.toFixed(2)} ms on ${bigPadded.length} chars`);
