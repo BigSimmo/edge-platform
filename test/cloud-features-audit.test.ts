@@ -1464,6 +1464,11 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
         8600,
       ],
       [
+        "BYPASS_2B_MP_BODY_DUP",
+        `Content-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Type: multipart/mixed; boundary="n0"\r\n\r\n--n0\r\nContent-Type: text/html\r\n\r\n<p>${"M".repeat(8200)}</p>\r\n--f0\r\n--n0\r\nContent-Type: text/plain\r\n\r\nmore\r\n--n0--\r\n--real--\r\n${phi}`,
+        8700,
+      ],
+      [
         "BYPASS_QP_DUP rows=110",
         `Content-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n${("row=3D" + "B".repeat(70) + "\r\n").repeat(110)}--f0\r\nend=3D1\r\n--real--\r\n${phi}`,
         8700,
@@ -1508,13 +1513,22 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     const critOuterPart2Raw = `Content-Type: multipart/mixed; boundary="outer"\r\n\r\n--outer\r\nContent-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Type: text/html\r\nX-Note:\r\n--f0\r\n\r\n<p>${"M".repeat(8200)}</p>\r\n--real--\r\n--outer\r\nContent-Type: text/plain\r\n\r\nCRITICAL: outer part2 alert\r\n--outer--`;
     assert.match(extractPlainTextFromRawEmail(critOuterPart2Raw), /CRITICAL: outer part2 alert/);
 
-    // AMP_RATIO_8B_QP stays <= rawLen (no O(B^2) amplification).
-    const ampRatio8bQpRaw = `Content-Type: ${amp8Params}\r\n\r\n${Array.from({ length: 8 }, (_, i) => `--b${i}\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n--b${(i + 1) % 8}\r\nline=3D${"A".repeat(200)}\r\n`).join("")}--b7--`;
+    // AMP_RATIO_8B_QP stays non-empty, QP-decoded, and <= rawLen (no O(B^2) amplification).
+    const ampRatio8bQpRaw = `Content-Type: multipart/mixed; ${amp8Params}\r\n\r\n${Array.from({ length: 8 }, (_, i) => `--b${i}\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n--b${(i + 1) % 8}\r\nline=3D${"A".repeat(200)}\r\n`).join("")}--b7--`;
     const ampRatio8bQpOut = extractPlainTextFromRawEmail(ampRatio8bQpRaw);
+    assert.ok(ampRatio8bQpOut.length > 0, "expected AMP_RATIO_8B_QP output to be non-empty");
     assert.ok(
       ampRatio8bQpOut.length <= ampRatio8bQpRaw.length,
       `expected AMP_RATIO_8B_QP <= ${ampRatio8bQpRaw.length}, got ${ampRatio8bQpOut.length}`,
     );
+    assert.match(ampRatio8bQpOut, /line=A/);
+    assert.doesNotMatch(ampRatio8bQpOut, /=3D/);
+
+    // Odd text/html parts in STAIRCASE_8B_QP_ALT_HTML must still strip tags.
+    const stairAltHtmlRaw = `Content-Type: ${ct8Q}\r\n\r\n${Array.from({ length: 8 }, (_, i) => `--q${i}\r\n${i % 2 === 0 ? "Content-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable" : "Content-Type: text/html"}\r\n\r\n${i % 2 === 0 ? "x=20" + "A".repeat(1000) : "<p>" + "H".repeat(1000) + "</p>"}\r\n`).join("")}${Array.from({ length: 8 }, (_, i) => `--q${i}--\r\n`).join("")}${phi}`;
+    const stairAltHtmlOut = extractPlainTextFromRawEmail(stairAltHtmlRaw);
+    assert.doesNotMatch(stairAltHtmlOut, /<p>|<\/p>/i);
+    assert.ok(stairAltHtmlOut.length <= 9000);
 
     // Budget starvation regressions: 62 KiB nested whitespace / pure multipart / image padding must never skip sibling recovery.
     const mParams = Array.from({ length: 8 }, (_, i) => `boundary="m${i}"`).join("; ");
@@ -1538,6 +1552,11 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       [
         "STARVE_62k_with_ok",
         `${Array.from({ length: 8 }, (_, i) => `--m${i}\r\nContent-Type: image/png\r\n\r\n${"I".repeat(7600)}`).join("\r\n")}\r\n--m0\r\nContent-Type: text/plain\r\n\r\nok\r\n--m0--`,
+        `--b1\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\nX-Note:\r\n--f0\r\n\r\n${phiB64}\r\n--b1--`,
+      ],
+      [
+        "STARVE_62k_no_ok",
+        `${Array.from({ length: 8 }, (_, i) => `--m${i}\r\nContent-Type: image/png\r\n\r\n${"I".repeat(7600)}`).join("\r\n")}\r\n--m0--`,
         `--b1\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\nX-Note:\r\n--f0\r\n\r\n${phiB64}\r\n--b1--`,
       ],
     ] as const) {
@@ -1569,6 +1588,55 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
         'Content-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Type: text/html\r\n--f0\r\n\r\n<div><b>ok</b></div>\r\n--real--',
       ),
       "ok",
+    );
+
+    // Capability-specific interval cover and nested multipart closedEnd regressions (Iteration 6).
+    const phiQp = Array.from(Buffer.from(phi)).map((b) => `=${b.toString(16).toUpperCase().padStart(2, "0")}`).join("");
+    const ct2 = 'multipart/mixed; boundary="b0"; boundary="b1"';
+    const ctR = 'multipart/mixed; boundary="real"; boundary="f0"';
+    const ctO = 'multipart/mixed; boundary="outer"';
+    for (const [label, raw] of [
+      ["V1_html_b64_invalid", `Content-Type: ${ctR}\r\n\r\n--real\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: base64\r\nX-Note:\r\n--f0\r\n\r\n--f0\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n${phiB64}\r\n--real--`],
+      ["V2_html_7bit_qp", `Content-Type: ${ctR}\r\n\r\n--real\r\nContent-Type: text/html\r\nX-Note:\r\n--f0\r\n\r\n<p>hi</p>\r\n--f0\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nMed=69care 2123456789\r\n--real--`],
+      ["V4b_html_style_plain", `Content-Type: ${ctR}\r\n\r\n--real\r\nContent-Type: text/html\r\nX-Note:\r\n--f0\r\n\r\n<style>\r\n--f0\r\nContent-Type: text/plain\r\n\r\n${phi}\r\n</style><p>ok</p>\r\n--real--`],
+      ["V5_html_attr_plain", `Content-Type: ${ctR}\r\n\r\n--real\r\nContent-Type: text/html\r\nX-Note:\r\n--f0\r\n\r\n<div title="\r\n--f0\r\nContent-Type: text/plain\r\n\r\n${phi}\r\n">ok</div>\r\n--real--`],
+      ["V6b_html_style_outer", `Content-Type: ${ctR}\r\n\r\n--real\r\nContent-Type: text/html\r\nX-Note:\r\n--f0\r\n\r\n<style>\r\n--f0--\r\n${phi}\r\n</style><p>ok</p>\r\n--real--`],
+      ["V7_mp_img_plain", `Content-Type: ${ctR}\r\n\r\n--real\r\nContent-Type: multipart/mixed; boundary="n0"\r\nX-Note:\r\n--f0\r\n\r\n--n0\r\nContent-Type: text/plain\r\n\r\nok\r\n--n0\r\nContent-Type: image/png\r\n\r\n--f0\r\nContent-Type: text/plain\r\n\r\n${phi}\r\n--n0--\r\n--real--`],
+      ["V8b_hdr_headerless_phi", `Content-Type: ${ctR}\r\n\r\n--real\r\nContent-Type: text/html\r\nX-Note:\r\n--f0\r\n${phi}\r\n--f0\r\n\r\n<p>ok</p>\r\n--real--`],
+      ["V15_html_comment_qp", `Content-Type: ${ctR}\r\n\r\n--real\r\nContent-Type: text/html\r\nX-Note:\r\n--f0\r\n\r\n<!--\r\n--f0\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nMed=69care 2123456789\r\n-->\r\n--real--`],
+      ["S45_mp_body_qp", `Content-Type: ${ct2}\r\n\r\n--b0\r\nContent-Type: multipart/mixed; boundary="n0"\r\n\r\n--n0\r\n\r\nok\r\n--n0--\r\n--b1\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nMed=69care 2123456789\r\n--b1--\r\n--b0--`],
+      ["S46_mp_same_n0_b64", `Content-Type: ${ct2}\r\n\r\n--b0\r\nContent-Type: multipart/mixed; boundary="n0"\r\n\r\n--n0\r\n\r\nok\r\n--n0--\r\n--b1\r\nContent-Type: multipart/mixed; boundary="n0"\r\n\r\n--n0\r\nContent-Transfer-Encoding: base64\r\n\r\n${phiB64}\r\n--n0--\r\n--b1--\r\n--b0--`],
+      ["S52_b0_mp_b1_html_qp", `Content-Type: ${ct2}\r\n\r\n--b0\r\nContent-Type: multipart/mixed; boundary="n0"\r\n\r\n--n0\r\n\r\nok\r\n--n0--\r\n--b1\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<p>${phiQp}</p>\r\n--b1--\r\n--b0--`],
+      ["S9_mp_same_m0_hdr", `Content-Type: ${ct2}\r\n\r\n--b0\r\nContent-Type: multipart/mixed; boundary="m0"\r\nX-Note:\r\n--b1\r\n\r\n--m0\r\nContent-Type: text/plain\r\n\r\nok\r\n--m0--\r\n--b1\r\nContent-Type: multipart/mixed; boundary="m0"\r\n\r\n--m0\r\nContent-Transfer-Encoding: base64\r\n\r\n${phiB64}\r\n--m0--\r\n--b1--\r\n--b0--`],
+      ["S10_mp_epi_qp_hdr", `Content-Type: ${ct2}\r\n\r\n--b0\r\nContent-Type: multipart/mixed; boundary="m0"\r\nX-Note:\r\n--b1\r\n\r\n--m0\r\nContent-Type: text/plain\r\n\r\nok\r\n--m0--\r\n--b1\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n${phiQp}\r\n--b1--\r\n--b0--`],
+      ["S1_html_qp_phi", `Content-Type: ${ct2}\r\n\r\n--b0\r\nContent-Type: text/html\r\nX-Note:\r\n--b1\r\n\r\n<p>hello</p>\r\n--b1\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n${phiQp}\r\n--b1--\r\n--b0--`],
+      ["S4_html_attr_phi", `Content-Type: ${ct2}\r\n\r\n--b0\r\nContent-Type: text/html\r\nX-Note:\r\n--b1\r\n\r\n<div title="\r\n--b1\r\nContent-Type: text/plain\r\n\r\n${phi}\r\n--b1--\r\n">ok</div>\r\n--b0--`],
+      ["S5_html_comment_phi", `Content-Type: ${ct2}\r\n\r\n--b0\r\nContent-Type: text/html\r\nX-Note:\r\n--b1\r\n\r\n<!--\r\n--b1\r\nContent-Type: text/plain\r\n\r\n${phi}\r\n--b1--\r\n-->\r\n--b0--`],
+      ["S7c_mp_body_imgpng", `Content-Type: ${ct2}\r\n\r\n--b0\r\nContent-Type: multipart/mixed; boundary="n0"\r\n\r\n--n0\r\nContent-Type: text/plain\r\n\r\nok\r\n--n0\r\nContent-Type: image/png\r\n\r\n--b1\r\nContent-Type: text/plain\r\n\r\n${phi}\r\n--b1--\r\n--n0--\r\n--b0--`],
+      ["S41_b0_html_closes_mid_b1_qp", `Content-Type: ${ct2}\r\n\r\n--b0\r\nContent-Type: text/html\r\nX-Note:\r\n--b1\r\n\r\n<p>hi</p>\r\n--b1\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n${phiQp.slice(0, 24)}\r\n--b0--\r\n${phiQp.slice(24)}\r\n--b1--`],
+      ["REALISTIC_ATT_BEFORE_TEXT", `Content-Type: ${ctO}\r\n\r\n--outer\r\nContent-Type: multipart/mixed; boundary="att"\r\n\r\n--att\r\nContent-Type: image/png; name="chart.png"\r\nContent-Disposition: attachment; filename="chart.png"\r\nContent-Transfer-Encoding: base64\r\n\r\n${"iVBORw0K".repeat(2500)}\r\n--att--\r\n--outer\r\nContent-Type: text/plain\r\n\r\n${phi}\r\n--outer--`],
+      ["EMPTY_TEXT_PLUS_PNG", `Content-Type: ${ctO}\r\n\r\n--outer\r\nContent-Type: multipart/mixed; boundary="att"\r\n\r\n--att\r\nContent-Type: text/plain\r\n\r\n   \r\n--att\r\nContent-Type: image/png\r\nContent-Transfer-Encoding: base64\r\n\r\n${"A".repeat(20000)}\r\n--att--\r\n--outer\r\nContent-Type: text/plain\r\n\r\n${phi}\r\n--outer--`],
+      ["PNG_PART1_EPI_PHI", `Content-Type: ${ctO}\r\n\r\n--outer\r\nContent-Type: multipart/mixed; boundary="att"\r\n\r\n--att\r\nContent-Type: image/png\r\n\r\n${"A".repeat(20000)}\r\n--att--\r\n${phi}\r\n--outer--`],
+      ["B64_headerless_clean_phi", `Content-Type: ${ctR}\r\n\r\n--real\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\nX-Note:\r\n--f0\r\n\r\nPatient John Smith Medicare 2123456789 AA\r\n--real--`],
+    ] as const) {
+      await assertBlocked(label, raw);
+    }
+
+    assert.equal(
+      extractPlainTextFromRawEmail(
+        `Content-Type: multipart/mixed; boundary="only"\r\n\r\n--only\r\nContent-Type: image/png\r\nContent-Transfer-Encoding: base64\r\n\r\n${"A".repeat(20000)}\r\n--only--`,
+      ),
+      "",
+    );
+    const normRelCritOut = extractPlainTextFromRawEmail(
+      `Content-Type: ${ctO}\r\n\r\n--outer\r\nContent-Type: multipart/related; boundary="rel"\r\n\r\n--rel\r\nContent-Type: image/png\r\nContent-Transfer-Encoding: base64\r\n\r\n${"A".repeat(20000)}\r\n--rel--\r\n--outer\r\nContent-Type: text/plain\r\n\r\nCRITICAL: db-primary down\r\n--outer--`,
+    );
+    assert.equal(normRelCritOut, "CRITICAL: db-primary down");
+    assert.match(
+      extractPlainTextFromRawEmail(
+        `Content-Type: ${ct2}\r\n\r\n--b0\r\nContent-Type: multipart/mixed; boundary="n0"\r\n\r\n--n0\r\nContent-Type: text/plain\r\n\r\nok\r\n--n0\r\nContent-Type: image/png\r\n\r\n--b1\r\nContent-Type: text/plain\r\n\r\nCRITICAL: db-primary down\r\n--b1--\r\n--n0--\r\n--b0--`,
+      ),
+      /CRITICAL: db-primary down/,
     );
 
     // Deduplicated 8-boundary QP decode does not run 8x (~29ms vs ~303ms in Iteration 4).
