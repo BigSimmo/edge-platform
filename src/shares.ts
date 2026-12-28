@@ -231,6 +231,48 @@ export async function createShareLink(env: Env, input: CreateShareInput) {
   };
 }
 
+const SHARE_EXPIRY_ISO_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(Z|([+-])(\d{2}):(\d{2}))$/;
+
+function parseShareExpiryMs(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const match = SHARE_EXPIRY_ISO_RE.exec(value);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const ms = match[7] ? Number(match[7].padEnd(3, "0")) : 0;
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return null;
+  }
+  const utcWallMs = Date.UTC(year, month - 1, day, hour, minute, second, ms);
+  const check = new Date(utcWallMs);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day ||
+    check.getUTCHours() !== hour ||
+    check.getUTCMinutes() !== minute ||
+    check.getUTCSeconds() !== second ||
+    check.getUTCMilliseconds() !== ms
+  ) {
+    return null;
+  }
+  let offsetMs = 0;
+  if (match[8] !== "Z") {
+    const offHours = Number(match[10]);
+    const offMinutes = Number(match[11]);
+    if (offHours > 23 || offMinutes > 59) return null;
+    const sign = match[9] === "+" ? 1 : -1;
+    offsetMs = sign * (offHours * 60 + offMinutes) * 60_000;
+  }
+  const epochMs = utcWallMs - offsetMs;
+  return Number.isFinite(epochMs) ? epochMs : null;
+}
+
 export async function servePublicShare(env: Env, token: string): Promise<Response> {
   if (!TOKEN_RE.test(token)) {
     return jsonResponse({ error: "not_found" }, 404);
@@ -252,9 +294,9 @@ export async function servePublicShare(env: Env, token: string): Promise<Respons
     return jsonResponse({ error: "not_found" }, 404);
   }
 
-  const expiresAtMs = typeof row.expires_at === "string" ? Date.parse(row.expires_at) : NaN;
-  const corruptExpiry = !Number.isFinite(expiresAtMs);
-  const expired = !corruptExpiry && Date.now() >= expiresAtMs;
+  const expiresAtMs = parseShareExpiryMs(row.expires_at);
+  const corruptExpiry = expiresAtMs === null;
+  const expired = expiresAtMs !== null && Date.now() >= expiresAtMs;
   if (row.revoked_at || corruptExpiry || expired) {
     if (expired && typeof env.BACKUPS_R2.delete === "function") {
       await env.BACKUPS_R2.delete(row.r2_key).catch(() => {});

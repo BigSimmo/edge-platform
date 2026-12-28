@@ -696,6 +696,339 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     assert.match(rejected, /privacy policy/i);
   });
 
+  it("email resists boundary DoS, smuggling, duplicates, EOF stripping, preamble/epilogue, and headerless parts", async () => {
+    const phi = "Patient: Jane Citizen UMRN A1234567";
+    const phiB64 = btoa(phi);
+    const sendEmail = async (rawBody: string, subject = "Alert: backup check") => {
+      let rejected = "";
+      const msg = {
+        from: "alerts@example.com",
+        to: "edge@example.com",
+        headers: new Headers({ subject }),
+        raw: new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(rawBody));
+            controller.close();
+          },
+        }),
+        setReject(reason: string) {
+          rejected = reason;
+        },
+      } as unknown as ForwardableEmailMessage;
+      const env = {
+        OAUTH_KV: memKV(),
+        HUB_STATE: { idFromName: () => "p", get: () => ({ recordEmailEvent: async () => {} }) },
+        INTAKE_QUEUE: { send: async () => {} },
+      } as unknown as Env;
+      const result = await handleIncomingEmail(msg, env);
+      return { result, rejected };
+    };
+    const assertBlocked = async (label: string, rawBody: string) => {
+      const { result, rejected } = await sendEmail(rawBody);
+      assert.equal(result.reason, "blocked_clinical_policy", label);
+      assert.match(rejected, /privacy policy/i, label);
+    };
+
+    // 1. Oversized boundaries (20000, 32766, 60000; closed & unclosed) never throw SyntaxError and stay linear.
+    for (const n of [20000, 32766, 60000]) {
+      const b = "a".repeat(n);
+      for (const closed of [true, false]) {
+        const header = `Content-Type: multipart/mixed; boundary="${b}${closed ? '"' : ""}`;
+        const unmatched = `${header}\r\n\r\nPatient John Smith Medicare 2123456789`;
+        const t0 = performance.now();
+        const out = extractPlainTextFromRawEmail(unmatched);
+        const elapsed = performance.now() - t0;
+        assert.match(out, /Medicare 2123456789/, `n=${n} closed=${closed}`);
+        assert.ok(elapsed < 100, `unmatched n=${n} closed=${closed} took ${elapsed.toFixed(2)}ms`);
+      }
+      const matched = `Content-Type: multipart/mixed; boundary="${b}"\r\n\r\n--${b}\r\nContent-Type: text/plain\r\n\r\nok\r\n--${b}--`;
+      const t1 = performance.now();
+      assert.equal(extractPlainTextFromRawEmail(matched), "ok", `matched n=${n}`);
+      assert.ok(performance.now() - t1 < 100, `matched n=${n} exceeded 100ms`);
+    }
+
+    // 2. Prefix-line adversarial fixture stays line-anchored O(N) (marker placed before 64 KiB flood due to 16,000-char slice).
+    const prefixBoundary = "a".repeat(2000);
+    const prefixBody = `Medicare 2123456789\n${`--${"a".repeat(1999)}!\n`.repeat(32)}`;
+    const prefixRaw = `Content-Type: multipart/mixed; boundary="${prefixBoundary}"\r\n\r\n${prefixBody}`;
+    const tPrefix = performance.now();
+    const prefixOut = extractPlainTextFromRawEmail(prefixRaw);
+    assert.match(prefixOut, /^Medicare 2123456789 /);
+    assert.equal(prefixOut.length, 16000);
+    assert.ok(performance.now() - tPrefix < 50, "prefix-line scan exceeded 50ms");
+
+    // 3. Duplicate-boundary flood: 2000 fake + 1 real, and 1000 matching lines.
+    const fakeParams = Array.from({ length: 2000 }, (_, i) => `boundary="fake${i}"`).join("; ");
+    const flood2000 = [
+      `Content-Type: multipart/mixed; ${fakeParams}; boundary="real"`,
+      "",
+      "--real",
+      "Content-Type: text/plain",
+      "Content-Transfer-Encoding: base64",
+      "",
+      phiB64,
+      "--real--",
+    ].join("\r\n");
+    const tFlood1 = performance.now();
+    await assertBlocked("2000 fake + 1 real boundary flood", flood2000);
+    assert.ok(performance.now() - tFlood1 < 250, "2000 fake boundary flood too slow");
+
+    const matchParams = Array.from({ length: 1000 }, (_, i) => `boundary="f${i}"`).join("; ");
+    const matchLines = Array.from({ length: 999 }, (_, i) => `--f${i}`).join("\r\n");
+    const flood1000 = [
+      `Content-Type: multipart/mixed; ${matchParams}`,
+      "",
+      matchLines,
+      "--f999",
+      "Content-Type: text/plain",
+      "Content-Transfer-Encoding: base64",
+      "",
+      phiB64,
+      "--f999--",
+    ].join("\r\n");
+    const tFlood2 = performance.now();
+    await assertBlocked("1000 matching boundary flood", flood1000);
+    assert.ok(performance.now() - tFlood2 < 250, "1000 matching boundary flood too slow");
+
+    // 4. Quoted-param smuggling (plain & base64), escaped quote, escaped backslash, quote inside boundary.
+    for (const [label, ctHeader, bName] of [
+      ["quoted decoy", 'Content-Type: multipart/mixed; name="x; boundary=decoy; y"; boundary="real"', "real"],
+      ["escaped quote in name", 'Content-Type: multipart/mixed; name="x\\"; boundary=decoy"; boundary="real"', "real"],
+      ["escaped backslash in name", 'Content-Type: multipart/mixed; name="x\\\\"; boundary="real"', "real"],
+      ["escaped quote in boundary", 'Content-Type: multipart/mixed; boundary="foo\\"bar"', 'foo"bar'],
+    ] as const) {
+      await assertBlocked(
+        `${label} (base64)`,
+        [
+          ctHeader,
+          "",
+          "--decoy",
+          "Content-Type: text/plain",
+          "",
+          "DECOY BODY",
+          "--decoy--",
+          `--${bName}`,
+          "Content-Type: text/plain",
+          "Content-Transfer-Encoding: base64",
+          "",
+          phiB64,
+          `--${bName}--`,
+        ].join("\r\n"),
+      );
+    }
+    await assertBlocked(
+      "quoted decoy (plain)",
+      [
+        'Content-Type: multipart/mixed; name="x; boundary=fake; y"; boundary="real"',
+        "",
+        "--fake",
+        "Content-Type: text/plain",
+        "",
+        "Alert ok",
+        "--fake--",
+        "--real",
+        "Content-Type: text/plain",
+        "",
+        phi,
+        "--real--",
+      ].join("\r\n"),
+    );
+
+    // 5. Unclosed quotes (with and without semicolon).
+    for (const [label, header] of [
+      ["unclosed quote", 'Content-Type: multipart/mixed; boundary="abc'],
+      ["unclosed quote w/ semi", 'Content-Type: multipart/mixed; boundary="abc; charset=utf-8'],
+    ] as const) {
+      await assertBlocked(
+        label,
+        [
+          header,
+          "",
+          "--abc",
+          "Content-Type: text/plain",
+          "Content-Transfer-Encoding: base64",
+          "",
+          phiB64,
+          "--abc--",
+        ].join("\r\n"),
+      );
+    }
+
+    // 6. Duplicate Content-Type (top-level & nested after application/pdf) and duplicate boundary=.
+    await assertBlocked(
+      "duplicate top-level Content-Type",
+      [
+        "Content-Type: text/plain",
+        'Content-Type: multipart/mixed; boundary="real"',
+        "",
+        "--real",
+        "Content-Type: text/plain",
+        "Content-Transfer-Encoding: base64",
+        "",
+        phiB64,
+        "--real--",
+      ].join("\r\n"),
+    );
+    await assertBlocked(
+      "duplicate nested Content-Type after application/pdf",
+      [
+        'Content-Type: multipart/mixed; boundary="o"',
+        "",
+        "--o",
+        "Content-Type: application/pdf",
+        'Content-Type: multipart/mixed; boundary="i"',
+        "",
+        "--i",
+        "Content-Type: text/plain",
+        "Content-Transfer-Encoding: base64",
+        "",
+        phiB64,
+        "--i--",
+        "--o--",
+      ].join("\r\n"),
+    );
+    await assertBlocked(
+      "duplicate boundary= (benign foo, base64 PHI bar)",
+      [
+        'Content-Type: multipart/mixed; boundary="foo"; boundary="bar"',
+        "",
+        "--foo",
+        "Content-Type: text/plain",
+        "",
+        "benign notice",
+        "--foo--",
+        "--bar",
+        "Content-Type: text/plain",
+        "Content-Transfer-Encoding: base64",
+        "",
+        phiB64,
+        "--bar--",
+      ].join("\r\n"),
+    );
+
+    // 7. RFC 2231 boundary*=, continuation boundary*0*= / *1*=, unquoted comment, malformed %ZZ.
+    for (const [label, header, bName] of [
+      ["RFC 2231 single", "Content-Type: multipart/mixed; boundary*=utf-8''my%2Dbound", "my-bound"],
+      ["RFC 2231 continuation", "Content-Type: multipart/mixed; boundary*0*=utf-8''my%2D; boundary*1*=bound", "my-bound"],
+      ["unquoted trailing comment", "Content-Type: multipart/mixed; boundary=abc (comment)", "abc"],
+    ] as const) {
+      await assertBlocked(
+        label,
+        [
+          header,
+          "",
+          `--${bName}`,
+          "Content-Type: text/plain",
+          "Content-Transfer-Encoding: base64",
+          "",
+          phiB64,
+          `--${bName}--`,
+        ].join("\r\n"),
+      );
+    }
+    assert.match(
+      extractPlainTextFromRawEmail("Content-Type: multipart/mixed; boundary*=utf-8''%ZZ\r\n\r\nMalformed keeps body"),
+      /Malformed keeps body/,
+    );
+
+    // 8. EOF and CRLF -- lines preserved on text/plain (plain & base64) and missing-boundary fallback.
+    await assertBlocked("EOF --Medicare on text/plain", "Content-Type: text/plain\r\n\r\n--Medicare 2123456789");
+    await assertBlocked("EOF --Patient on text/plain", `Content-Type: text/plain\r\n\r\n--${phi}`);
+    await assertBlocked(
+      "base64 EOF --Medicare on text/plain",
+      `Content-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n${btoa("--Medicare 2123456789")}`,
+    );
+    await assertBlocked(
+      "CRLF --Medicare on missing-boundary multipart",
+      "Content-Type: multipart/mixed\r\n\r\n--Medicare 2123456789\r\nAll fine",
+    );
+    assert.equal(
+      extractPlainTextFromRawEmail("Content-Type: text/plain\r\n\r\nPlease run:\r\n--force\r\n---\r\n-- \r\nBest regards"),
+      "Please run: --force --- -- Best regards",
+    );
+
+    // 9. Crafted boundary="Medicare 2123456789" closing-only fallback never strips the line.
+    await assertBlocked(
+      "crafted boundary closing-only fallback",
+      'Content-Type: multipart/mixed; boundary="Medicare 2123456789"\r\n\r\n--Medicare 2123456789--',
+    );
+
+    // 10. Multipart preamble (2-paragraph) and epilogue PHI survive.
+    await assertBlocked(
+      "2-paragraph preamble PHI",
+      [
+        'Content-Type: multipart/mixed; boundary="o"',
+        "",
+        "Paragraph one: Medicare 2123456789",
+        "",
+        "Paragraph two preamble",
+        "--o",
+        "Content-Type: text/plain",
+        "",
+        "Error: benign part",
+        "--o--",
+      ].join("\r\n"),
+    );
+    await assertBlocked(
+      "epilogue PHI",
+      [
+        'Content-Type: multipart/mixed; boundary="o"',
+        "",
+        "--o",
+        "Content-Type: text/plain",
+        "",
+        "Error: benign part",
+        "--o--",
+        phi,
+      ].join("\r\n"),
+    );
+
+    // 11. Headerless RFC 2046 two-paragraph parts (CRLF, LF, space-padded blank line).
+    await assertBlocked(
+      "headerless 2-para CRLF",
+      `Content-Type: multipart/mixed; boundary="o"\r\n\r\n--o\r\n\r\n${phi}\r\n\r\nNormal status ok\r\n--o--`,
+    );
+    await assertBlocked(
+      "headerless 2-para LF",
+      `Content-Type: multipart/mixed; boundary="o"\n\n--o\n\n${phi}\n\nNormal status ok\n--o--`,
+    );
+    await assertBlocked(
+      "headerless 2-para space-padded blank line",
+      `Content-Type: multipart/mixed; boundary="o"\r\n\r\n--o\r\n  \r\n${phi}\r\n\r\nNormal status ok\r\n--o--`,
+    );
+
+    // 12. Mixed case CONTENT-TYPE / Boundary with whitespace and trailing ';', plus boundary="--" closing "------".
+    assert.equal(
+      extractPlainTextFromRawEmail(
+        [
+          'CONTENT-TYPE: Multipart/Mixed ; Boundary = "AbC" ; ',
+          "",
+          "--AbC",
+          "Content-Type: text/plain",
+          "Content-Transfer-Encoding: base64",
+          "",
+          btoa("Mixed case ok"),
+          "--AbC--",
+        ].join("\r\n"),
+      ),
+      "Mixed case ok",
+    );
+    assert.equal(
+      extractPlainTextFromRawEmail(
+        [
+          'Content-Type: multipart/mixed; boundary="--"',
+          "",
+          "----",
+          "Content-Type: text/plain",
+          "",
+          "Double-dash boundary ok",
+          "------",
+        ].join("\r\n"),
+      ),
+      "Double-dash boundary ok",
+    );
+  });
+
   it("dependencyWatch cancels oversized responses during streaming", async () => {
     let cancelled = false;
     const realFetch = globalThis.fetch;

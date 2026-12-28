@@ -343,45 +343,321 @@ function unfoldHeaders(headers: string): string {
   return headers.replace(/\r?\n[ \t]+/g, " ");
 }
 
-function extractMimeBoundary(unfoldedHeaders: string): string {
-  const ctLine = /^content-type:\s*([^\r\n]+)/im.exec(unfoldedHeaders)?.[1] ?? "";
-  const match = /(?:^|;)\s*boundary\s*=\s*(?:"([^"\r\n]*)"|([^\r\n;]+))/i.exec(ctLine);
-  return (match?.[1] ?? match?.[2] ?? "").trim();
+const MAX_BOUNDARY_SPLITS = 8;
+const MAX_TOTAL_SPLITS_BUDGET = 32;
+
+interface MimeSplitResult {
+  preamble: string;
+  parts: string[];
+  epilogue: string;
 }
 
-function splitMimeParts(body: string, boundary: string): string[] | null {
-  const escaped = boundary.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const delimiterRe = new RegExp(`(?:^|\\r?\\n)--${escaped}(--)?[ \\t]*(?=\\r?\\n|$)`, "g");
+interface MultipartHeaderInfo {
+  hasMultipart: boolean;
+  boundaries: string[];
+}
+
+function decodeRfc2231Value(raw: string, stripCharsetLang: boolean): string {
+  let payload = raw;
+  if (stripCharsetLang) {
+    const q1 = raw.indexOf("'");
+    const q2 = q1 >= 0 ? raw.indexOf("'", q1 + 1) : -1;
+    if (q2 >= 0) payload = raw.slice(q2 + 1);
+  }
+  const bytes: number[] = [];
+  const enc = new TextEncoder();
+  for (let i = 0; i < payload.length; i++) {
+    if (payload[i] === "%" && i + 2 < payload.length) {
+      const hex = payload.slice(i + 1, i + 3);
+      if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
+        bytes.push(Number.parseInt(hex, 16));
+        i += 2;
+        continue;
+      }
+    }
+    const ch = payload.charCodeAt(i);
+    if (ch < 128) bytes.push(ch);
+    else for (const b of enc.encode(payload[i])) bytes.push(b);
+  }
+  return new TextDecoder("utf-8", { fatal: false, ignoreBOM: false }).decode(new Uint8Array(bytes));
+}
+
+function addBoundaryCandidate(out: string[], seen: Set<string>, raw: string): void {
+  const cleaned = raw.trim();
+  if (!cleaned || cleaned.includes("\r") || cleaned.includes("\n")) return;
+  if (!seen.has(cleaned)) {
+    seen.add(cleaned);
+    out.push(cleaned);
+  }
+}
+
+function readQuotedParamValue(s: string, start: number): { value: string; closed: boolean; nextIndex: number } {
+  let i = start + 1;
+  let segStart = i;
+  let value = "";
+  let closed = false;
+  while (i < s.length) {
+    const ch = s.charCodeAt(i);
+    if (ch === 92 && i + 1 < s.length) {
+      value += s.slice(segStart, i) + s[i + 1];
+      i += 2;
+      segStart = i;
+    } else if (ch === 34) {
+      value += s.slice(segStart, i);
+      closed = true;
+      i++;
+      break;
+    } else {
+      i++;
+    }
+  }
+  if (!closed) value += s.slice(segStart, i);
+  while (i < s.length && s.charCodeAt(i) !== 59) i++;
+  return { value, closed, nextIndex: i };
+}
+
+function parseBoundaryParams(paramStr: string, out: string[], seen: Set<string>): void {
+  const len = paramStr.length;
+  let i = 0;
+  const continuations = new Map<number, { value: string; encoded: boolean }>();
+  while (i < len) {
+    while (i < len && (paramStr[i] === " " || paramStr[i] === "\t" || paramStr[i] === ";")) i++;
+    if (i >= len) break;
+    const nameStart = i;
+    while (i < len && paramStr[i] !== "=" && paramStr[i] !== ";") i++;
+    const name = paramStr.slice(nameStart, i).trim().toLowerCase();
+    if (i >= len || paramStr[i] !== "=") {
+      if (i < len && paramStr[i] === ";") i++;
+      continue;
+    }
+    i++;
+    while (i < len && (paramStr[i] === " " || paramStr[i] === "\t")) i++;
+    let value = "";
+    let wasQuoted = false;
+    let closedQuote = true;
+    if (i < len && paramStr[i] === '"') {
+      wasQuoted = true;
+      const q = readQuotedParamValue(paramStr, i);
+      value = q.value;
+      closedQuote = q.closed;
+      i = q.nextIndex;
+    } else {
+      const valStart = i;
+      while (i < len && paramStr[i] !== ";") i++;
+      value = paramStr.slice(valStart, i);
+    }
+    if (i < len && paramStr[i] === ";") i++;
+
+    if (name === "boundary") {
+      addBoundaryCandidate(out, seen, value);
+      if (wasQuoted && !closedQuote) {
+        const semiIdx = value.indexOf(";");
+        if (semiIdx > 0) addBoundaryCandidate(out, seen, value.slice(0, semiIdx));
+      } else if (!wasQuoted) {
+        const trimmed = value.trim();
+        const parenIdx = trimmed.indexOf("(");
+        if (parenIdx > 0) addBoundaryCandidate(out, seen, trimmed.slice(0, parenIdx));
+      }
+    } else if (name === "boundary*") {
+      addBoundaryCandidate(out, seen, decodeRfc2231Value(value.trim(), true));
+    } else if (name.startsWith("boundary*")) {
+      const suffix = name.slice(9);
+      const isEncoded = suffix.endsWith("*");
+      const digits = isEncoded ? suffix.slice(0, -1) : suffix;
+      if (digits.length > 0 && /^\d+$/.test(digits)) {
+        const idx = Number.parseInt(digits, 10);
+        if (Number.isSafeInteger(idx) && !continuations.has(idx)) {
+          continuations.set(idx, { value: wasQuoted ? value : value.trim(), encoded: isEncoded });
+        }
+      }
+    }
+  }
+  if (continuations.size > 0) {
+    const indices = Array.from(continuations.keys()).sort((a, b) => a - b);
+    let combined = "";
+    for (let k = 0; k < indices.length; k++) {
+      const seg = continuations.get(indices[k])!;
+      combined += seg.encoded ? decodeRfc2231Value(seg.value, k === 0 && indices[k] === 0) : seg.value;
+    }
+    addBoundaryCandidate(out, seen, combined);
+  }
+}
+
+function extractMultipartInfo(unfoldedHeaders: string): MultipartHeaderInfo {
+  const boundaries: string[] = [];
+  const seen = new Set<string>();
+  let hasMultipart = false;
+  let lineStart = 0;
+  while (lineStart <= unfoldedHeaders.length) {
+    const nlIdx = unfoldedHeaders.indexOf("\n", lineStart);
+    const rawLineEnd = nlIdx === -1 ? unfoldedHeaders.length : nlIdx;
+    const lineEnd = rawLineEnd > lineStart && unfoldedHeaders.charCodeAt(rawLineEnd - 1) === 13 ? rawLineEnd - 1 : rawLineEnd;
+    const line = unfoldedHeaders.slice(lineStart, lineEnd);
+    const colonIdx = line.indexOf(":");
+    if (colonIdx > 0 && line.slice(0, colonIdx).toLowerCase() === "content-type") {
+      const ctVal = line.slice(colonIdx + 1);
+      const semiIdx = ctVal.indexOf(";");
+      const mediaType = (semiIdx >= 0 ? ctVal.slice(0, semiIdx) : ctVal).trim().toLowerCase();
+      if (mediaType.startsWith("multipart/")) {
+        hasMultipart = true;
+        if (semiIdx >= 0) parseBoundaryParams(ctVal.slice(semiIdx + 1), boundaries, seen);
+      }
+    }
+    if (nlIdx === -1) break;
+    lineStart = nlIdx + 1;
+  }
+  return { hasMultipart, boundaries };
+}
+
+function splitMimeParts(body: string, boundary: string): MimeSplitResult | null {
+  if (!boundary || boundary.includes("\r") || boundary.includes("\n")) return null;
+  const needle = `--${boundary}`;
+  const needleLen = needle.length;
+  if (needleLen > body.length) return null;
   const parts: string[] = [];
+  let preamble = "";
+  let epilogue = "";
   let lastEnd = -1;
   let closed = false;
-  let match: RegExpExecArray | null;
-  while ((match = delimiterRe.exec(body)) !== null) {
-    if (lastEnd >= 0) {
-      parts.push(body.slice(lastEnd, match.index));
+  let lineStart = 0;
+  const maxStart = body.length - needleLen;
+  while (lineStart <= maxStart) {
+    const nlIdx = body.indexOf("\n", lineStart);
+    const rawLineEnd = nlIdx === -1 ? body.length : nlIdx;
+    const lineEnd = rawLineEnd > lineStart && body.charCodeAt(rawLineEnd - 1) === 13 ? rawLineEnd - 1 : rawLineEnd;
+    if (
+      lineEnd - lineStart >= needleLen &&
+      body.charCodeAt(lineStart) === 45 &&
+      body.charCodeAt(lineStart + 1) === 45 &&
+      body.startsWith(needle, lineStart)
+    ) {
+      let p = lineStart + needleLen;
+      let isClosing = false;
+      if (p + 1 < lineEnd && body.charCodeAt(p) === 45 && body.charCodeAt(p + 1) === 45) {
+        isClosing = true;
+        p += 2;
+      }
+      while (p < lineEnd && (body.charCodeAt(p) === 32 || body.charCodeAt(p) === 9)) p++;
+      if (p === lineEnd) {
+        const partEnd =
+          lineStart === 0 ? 0 : lineStart >= 2 && body.charCodeAt(lineStart - 2) === 13 ? lineStart - 2 : lineStart - 1;
+        if (lastEnd < 0) preamble = partEnd > 0 ? body.slice(0, partEnd) : "";
+        else parts.push(partEnd > lastEnd ? body.slice(lastEnd, partEnd) : "");
+        const delimEnd = nlIdx === -1 ? body.length : nlIdx + 1;
+        if (isClosing) {
+          closed = true;
+          epilogue = delimEnd < body.length ? body.slice(delimEnd) : "";
+          break;
+        }
+        lastEnd = delimEnd;
+      }
     }
-    if (match[1] === "--") {
-      closed = true;
-      break;
-    }
-    lastEnd = delimiterRe.lastIndex;
+    if (nlIdx === -1) break;
+    lineStart = nlIdx + 1;
   }
-  if (!closed && lastEnd >= 0 && lastEnd < body.length) {
-    parts.push(body.slice(lastEnd));
-  }
-  return parts.length > 0 ? parts : null;
+  if (lastEnd < 0) return null;
+  if (!closed && lastEnd < body.length) parts.push(body.slice(lastEnd));
+  return parts.length > 0 ? { preamble, parts, epilogue } : null;
 }
 
-function decodePartContent(partHeaders: string, partBody: string, depth: number, allowMultipart = true): string {
+function findMatchingBoundaries(body: string, boundaries: string[]): string[] {
+  const boundarySet = new Set(boundaries);
+  const matched: string[] = [];
+  const matchedSet = new Set<string>();
+  let lineStart = 0;
+  while (lineStart < body.length) {
+    const nlIdx = body.indexOf("\n", lineStart);
+    const rawLineEnd = nlIdx === -1 ? body.length : nlIdx;
+    let lineEnd = rawLineEnd > lineStart && body.charCodeAt(rawLineEnd - 1) === 13 ? rawLineEnd - 1 : rawLineEnd;
+    if (lineEnd - lineStart >= 3 && body.charCodeAt(lineStart) === 45 && body.charCodeAt(lineStart + 1) === 45) {
+      while (lineEnd > lineStart + 2 && (body.charCodeAt(lineEnd - 1) === 32 || body.charCodeAt(lineEnd - 1) === 9)) {
+        lineEnd--;
+      }
+      const rawCandidate = body.slice(lineStart + 2, lineEnd);
+      if (boundarySet.has(rawCandidate) && !matchedSet.has(rawCandidate)) {
+        matchedSet.add(rawCandidate);
+        matched.push(rawCandidate);
+      }
+      if (rawCandidate.length > 2 && rawCandidate.endsWith("--")) {
+        const base = rawCandidate.slice(0, -2);
+        if (boundarySet.has(base) && !matchedSet.has(base)) {
+          matchedSet.add(base);
+          matched.push(base);
+        }
+      }
+    }
+    if (nlIdx === -1) break;
+    lineStart = nlIdx + 1;
+  }
+  return matched;
+}
+
+function splitOnAnyBoundary(body: string, boundarySet: Set<string>): MimeSplitResult | null {
+  const parts: string[] = [];
+  let preamble = "";
+  let lastEnd = -1;
+  let lineStart = 0;
+  while (lineStart < body.length) {
+    const nlIdx = body.indexOf("\n", lineStart);
+    const rawLineEnd = nlIdx === -1 ? body.length : nlIdx;
+    let trimmedEnd = rawLineEnd > lineStart && body.charCodeAt(rawLineEnd - 1) === 13 ? rawLineEnd - 1 : rawLineEnd;
+    if (trimmedEnd - lineStart >= 3 && body.charCodeAt(lineStart) === 45 && body.charCodeAt(lineStart + 1) === 45) {
+      while (trimmedEnd > lineStart + 2 && (body.charCodeAt(trimmedEnd - 1) === 32 || body.charCodeAt(trimmedEnd - 1) === 9)) {
+        trimmedEnd--;
+      }
+      const rawCandidate = body.slice(lineStart + 2, trimmedEnd);
+      const isHit =
+        boundarySet.has(rawCandidate) ||
+        (rawCandidate.length > 2 && rawCandidate.endsWith("--") && boundarySet.has(rawCandidate.slice(0, -2)));
+      if (isHit) {
+        const partEnd =
+          lineStart === 0 ? 0 : lineStart >= 2 && body.charCodeAt(lineStart - 2) === 13 ? lineStart - 2 : lineStart - 1;
+        if (lastEnd < 0) preamble = partEnd > 0 ? body.slice(0, partEnd) : "";
+        else if (partEnd > lastEnd) parts.push(body.slice(lastEnd, partEnd));
+        lastEnd = nlIdx === -1 ? body.length : nlIdx + 1;
+      }
+    }
+    if (nlIdx === -1) break;
+    lineStart = nlIdx + 1;
+  }
+  if (lastEnd < 0) return null;
+  if (lastEnd < body.length) parts.push(body.slice(lastEnd));
+  return parts.length > 0 ? { preamble, parts, epilogue: "" } : null;
+}
+
+function parseMimePart(rawPart: string): { pHeaders: string; pBody: string } {
+  if (/^[ \t]*\r?\n/.test(rawPart)) {
+    return { pHeaders: "", pBody: rawPart.replace(/^[ \t]*\r?\n/, "") };
+  }
+  const pSplit = rawPart.search(/\r?\n\r?\n/);
+  if (pSplit >= 0) {
+    return {
+      pHeaders: rawPart.slice(0, pSplit),
+      pBody: rawPart.slice(pSplit).replace(/^\r?\n\r?\n/, ""),
+    };
+  }
+  return { pHeaders: "", pBody: rawPart };
+}
+
+function decodePartContent(
+  partHeaders: string,
+  partBody: string,
+  depth: number,
+  budget: { splits: number },
+  allowMultipart = true,
+): string {
   const unfolded = unfoldHeaders(partHeaders);
   const cteMatch = /^content-transfer-encoding:\s*([^\r\n;]+)/im.exec(unfolded);
   const cte = cteMatch ? cteMatch[1].trim().toLowerCase() : "";
   const ctMatch = /^content-type:\s*([^\r\n;]+)/im.exec(unfolded);
   const ct = ctMatch ? ctMatch[1].trim().toLowerCase() : "text/plain";
-  if (ct.startsWith("multipart/")) {
-    const childBoundary = extractMimeBoundary(unfolded);
-    if (allowMultipart && depth < 3 && childBoundary && splitMimeParts(partBody, childBoundary)) {
-      return extractPlainTextFromRawEmail(`${partHeaders}\r\n\r\n${partBody}`, depth + 1);
+  const mp = extractMultipartInfo(unfolded);
+  if (mp.hasMultipart || ct.startsWith("multipart/")) {
+    if (allowMultipart && depth < 3 && mp.boundaries.length > 0 && budget.splits > 0) {
+      const matched = findMatchingBoundaries(partBody, mp.boundaries);
+      if (matched.length > 0) {
+        return extractPlainTextInternal(`${partHeaders}\r\n\r\n${partBody}`, depth + 1, budget);
+      }
     }
     return partBody;
   }
@@ -397,37 +673,79 @@ function decodePartContent(partHeaders: string, partBody: string, depth: number,
   return ct === "text/html" ? stripHtml(decoded) : decoded;
 }
 
-export function extractPlainTextFromRawEmail(rawEmail: string, depth = 0): string {
+function extractPlainTextInternal(rawEmail: string, depth: number, budget: { splits: number }): string {
   const splitIdx = rawEmail.search(/\r?\n\r?\n/);
   const topHeaders = splitIdx >= 0 ? rawEmail.slice(0, splitIdx) : "";
   const unfoldedTopHeaders = unfoldHeaders(topHeaders);
   const body = splitIdx >= 0 ? rawEmail.slice(splitIdx).replace(/^\r?\n\r?\n/, "") : rawEmail;
 
-  const boundary = extractMimeBoundary(unfoldedTopHeaders);
-  const rawParts = boundary && depth < 3 ? splitMimeParts(body, boundary) : null;
-  if (rawParts) {
-    const decodedChunks: string[] = [];
-    for (const rawPart of rawParts) {
-      const trimmed = rawPart.trim();
-      if (!trimmed || trimmed === "--") continue;
-      const pSplit = trimmed.search(/\r?\n\r?\n/);
-      const pHeaders = pSplit >= 0 ? trimmed.slice(0, pSplit) : "";
-      const pBody = pSplit >= 0 ? trimmed.slice(pSplit).replace(/^\r?\n\r?\n/, "") : trimmed;
-      const chunk = decodePartContent(pHeaders, pBody, depth, true);
-      if (chunk.trim()) decodedChunks.push(chunk.trim());
+  const { boundaries } = extractMultipartInfo(unfoldedTopHeaders);
+  if (boundaries.length > 0 && depth < 3) {
+    const matched = boundaries.length === 1 ? boundaries : findMatchingBoundaries(body, boundaries);
+    const splits: MimeSplitResult[] = [];
+    if (matched.length === 1 && budget.splits > 0) {
+      budget.splits--;
+      const s = splitMimeParts(body, matched[0]);
+      if (s) splits.push(s);
+    } else if (matched.length > 1 && matched.length <= MAX_BOUNDARY_SPLITS && budget.splits >= matched.length) {
+      for (const b of matched) {
+        budget.splits--;
+        const s = splitMimeParts(body, b);
+        if (s) splits.push(s);
+      }
+    } else if (matched.length > 1) {
+      if (budget.splits > 0) budget.splits--;
+      const s = splitOnAnyBoundary(body, new Set(matched));
+      if (s) splits.push(s);
     }
-    if (decodedChunks.length > 0) {
-      return decodedChunks.join("\n").replace(/\s+/g, " ").trim().slice(0, 16000);
+    if (splits.length > 0) {
+      const seen = new Set<string>();
+      const pushUnique = (arr: string[], txt: string) => {
+        const t = txt.trim();
+        if (t && !seen.has(t)) {
+          seen.add(t);
+          arr.push(t);
+        }
+      };
+      const partChunks: string[] = [];
+      const outerChunks: string[] = [];
+      for (const s of splits) {
+        if (s.preamble) pushUnique(outerChunks, s.preamble);
+        for (const rawPart of s.parts) {
+          if (!rawPart) continue;
+          const { pHeaders, pBody } = parseMimePart(rawPart);
+          pushUnique(partChunks, decodePartContent(pHeaders, pBody, depth, budget, true));
+        }
+        if (s.epilogue) pushUnique(outerChunks, s.epilogue);
+      }
+      let combined: string[];
+      if (splits.length === 1) {
+        const partSet = new Set(partChunks);
+        const pre = splits[0].preamble.trim();
+        const epi = splits[0].epilogue.trim();
+        combined = [];
+        if (pre && !partSet.has(pre)) combined.push(pre);
+        combined.push(...partChunks);
+        if (epi && epi !== pre && !partSet.has(epi)) combined.push(epi);
+      } else {
+        combined = [...partChunks, ...outerChunks];
+      }
+      if (combined.length > 0) {
+        return combined.join("\n").replace(/\s+/g, " ").trim().slice(0, 16000);
+      }
     }
   }
 
-  return decodePartContent(topHeaders, body, depth, false)
-    .replace(/^--[A-Za-z0-9'()+_,-./:=? ]+\r?$/gm, "")
+  return decodePartContent(topHeaders, body, depth, budget, false)
     .replace(/Content-[A-Za-z-]+:[^\r\n]+\r?\n/gi, "")
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 16000);
+}
+
+export function extractPlainTextFromRawEmail(rawEmail: string, depth = 0): string {
+  return extractPlainTextInternal(rawEmail, depth, { splits: MAX_TOTAL_SPLITS_BUDGET });
 }
 
 const MAX_RAW_EMAIL_BYTES = 65536;

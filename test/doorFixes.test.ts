@@ -335,8 +335,35 @@ describe("shared files (A1-SEC-03)", () => {
       },
     });
 
-    // Corrupt / non-finite values fail closed with 410 and preserve the R2 object.
-    const corruptValues: unknown[] = ["", "not-a-date", "2026-99-99", null, undefined, 0];
+    // Corrupt / non-finite / non-ISO / rollover values fail closed with 410 and preserve the R2 object.
+    const corruptValues: unknown[] = [
+      "",
+      "   ",
+      "not-a-date",
+      "2026-99-99",
+      "2026-02-31",
+      "2026-02-30T00:00:00Z",
+      "2027-02-29T00:00:00Z",
+      "2027-02-30T00:00:00Z",
+      "2026-12-28",
+      "2026-12-28T08:00:00",
+      "2026-12-28 08:00:00",
+      "9999",
+      "99999",
+      "foo 9999",
+      "0",
+      "-1",
+      "1",
+      "2026",
+      "0050-01-01T00:00:00Z",
+      "2026-12-28T00:00:00+24:00",
+      "2026-12-28T00:00:00+08:60",
+      "+275760-09-13T00:00:00.000Z",
+      "2026-12-28T00:00:00.1234Z",
+      null,
+      undefined,
+      0,
+    ];
     for (const badExpiry of corruptValues) {
       const dbWithBadRow = wrapShareRowDb({
         token: made.token,
@@ -380,6 +407,87 @@ describe("shared files (A1-SEC-03)", () => {
     });
     assert.equal(deleteCalls, 0);
 
+    // Valid non-ms Z and explicit ±HH:MM offset timestamps (dynamic relative to Date.now()).
+    const formatWithOffset = (epochMs: number, offsetMinutes: number): string => {
+      const sign = offsetMinutes >= 0 ? "+" : "-";
+      const abs = Math.abs(offsetMinutes);
+      const oh = String(Math.floor(abs / 60)).padStart(2, "0");
+      const om = String(abs % 60).padStart(2, "0");
+      const local = new Date(epochMs + offsetMinutes * 60_000).toISOString().slice(0, 19);
+      return `${local}${sign}${oh}:${om}`;
+    };
+    const nowMs = Date.now();
+    const futureNoMsZ = `${new Date(nowMs + 3_600_000).toISOString().slice(0, 19)}Z`;
+    const futurePlus8 = formatWithOffset(nowMs + 3_600_000, 480);
+    const futureMinus530 = formatWithOffset(nowMs + 3_600_000, -330);
+    const nextYear = new Date(nowMs).getUTCFullYear() + 1;
+    let leapYear = nextYear;
+    while (!((leapYear % 4 === 0 && leapYear % 100 !== 0) || leapYear % 400 === 0)) leapYear++;
+    const futureLeapDay = `${leapYear}-02-29T00:00:00Z`;
+    for (const validFuture of [futureNoMsZ, futurePlus8, futureMinus530, futureLeapDay]) {
+      const validDb = wrapShareRowDb({
+        token: made.token,
+        r2_key: storedRow.r2_key,
+        filename: "corrupt-expiry.txt",
+        content_type: "text/plain",
+        size_bytes: 17,
+        created_at: new Date().toISOString(),
+        expires_at: validFuture,
+        revoked_at: null,
+        downloads: 0,
+      });
+      const res = await servePublicShare({ ...trackingEnv, OPS_DB: validDb } as unknown as Env, made.token);
+      assert.equal(res.status, 200, `expected 200 for ${validFuture}`);
+      assert.equal(deleteCalls, 0, `must not delete for valid future ${validFuture}`);
+    }
+
+    // Valid past explicit +08:00 offset returns 410 expired and calls R2 delete.
+    const pastPlus8 = formatWithOffset(nowMs - 3_600_000, 480);
+    const pastOffsetKey = `${storedRow.r2_key}.past-offset`;
+    await r2.put(pastOffsetKey, new TextEncoder().encode("old"));
+    const pastOffsetDb = wrapShareRowDb({
+      token: made.token,
+      r2_key: pastOffsetKey,
+      filename: "corrupt-expiry.txt",
+      content_type: "text/plain",
+      size_bytes: 3,
+      created_at: new Date(nowMs - 7_200_000).toISOString(),
+      expires_at: pastPlus8,
+      revoked_at: null,
+      downloads: 0,
+    });
+    const pastOffsetRes = await servePublicShare({ ...trackingEnv, OPS_DB: pastOffsetDb } as unknown as Env, made.token);
+    assert.equal(pastOffsetRes.status, 410);
+    assert.deepEqual(await pastOffsetRes.json(), {
+      error: "share_gone",
+      detail: "Share link expired",
+    });
+    assert.equal(deleteCalls, 1);
+    assert.equal(r2.objects.has(pastOffsetKey), false);
+
+    // Revoked row with valid past expires_at reports revoked and opportunistically deletes the R2 object.
+    const revokedExpiredKey = `${storedRow.r2_key}.revoked-expired`;
+    await r2.put(revokedExpiredKey, new TextEncoder().encode("old"));
+    const revokedExpiredDb = wrapShareRowDb({
+      token: made.token,
+      r2_key: revokedExpiredKey,
+      filename: "corrupt-expiry.txt",
+      content_type: "text/plain",
+      size_bytes: 3,
+      created_at: new Date(nowMs - 7_200_000).toISOString(),
+      expires_at: "2020-01-01T00:00:00.000Z",
+      revoked_at: new Date().toISOString(),
+      downloads: 0,
+    });
+    const revokedExpiredRes = await servePublicShare({ ...trackingEnv, OPS_DB: revokedExpiredDb } as unknown as Env, made.token);
+    assert.equal(revokedExpiredRes.status, 410);
+    assert.deepEqual(await revokedExpiredRes.json(), {
+      error: "share_gone",
+      detail: "Share link was revoked",
+    });
+    assert.equal(deleteCalls, 2);
+    assert.equal(r2.objects.has(revokedExpiredKey), false);
+
     // Valid past expires_at returns 410 AND deletes the R2 object.
     await env.OPS_DB!.prepare("UPDATE share_links SET expires_at = ? WHERE token = ?")
       .bind("2020-01-01T00:00:00.000Z", made.token)
@@ -390,7 +498,7 @@ describe("shared files (A1-SEC-03)", () => {
       error: "share_gone",
       detail: "Share link expired",
     });
-    assert.equal(deleteCalls, 1);
+    assert.equal(deleteCalls, 3);
     assert.equal(r2.objects.has(storedRow.r2_key), false);
   });
 });
