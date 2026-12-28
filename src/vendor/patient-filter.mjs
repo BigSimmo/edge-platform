@@ -1992,11 +1992,26 @@ function colabNames(line) {
         while (roleEnd > 0 && (line[roleEnd - 1] === ' ' || line[roleEnd - 1] === '\t')) roleEnd -= 1;
         const hadSpace = roleEnd < s;
         const beforeStart = Math.max(0, roleEnd - 80);
+        const rawBefore = line.slice(beforeStart, roleEnd);
         let before = beforeStart > 0 && /\w/.test(line[beforeStart - 1])
-          ? line.slice(beforeStart, roleEnd).replace(/^\w+/, '')
-          : line.slice(beforeStart, roleEnd);
+          ? rawBefore.replace(/^\w+/, '')
+          : rawBefore;
+        const trimOffset = rawBefore.length - before.length;
         if (hadSpace) before += ' ';
-        if (!(COLAB_STAFF_BEFORE_RE.test(before) && !COLAB_PATIENT_LINE_TEST_RE.test(before.slice(-40)))) found.push([s, e]);
+        const staffMatch = COLAB_STAFF_BEFORE_RE.exec(before);
+        let patientPrecedes = false;
+        if (staffMatch) {
+          const staffLineStart = beforeStart + trimOffset + staffMatch.index;
+          let labelEnd = staffLineStart;
+          while (labelEnd > 0 && (line[labelEnd - 1] === ' ' || line[labelEnd - 1] === '\t')) labelEnd -= 1;
+          const labelStart = Math.max(0, labelEnd - 40);
+          let labelLookback = labelStart > 0 && /\w/.test(line[labelStart - 1])
+            ? line.slice(labelStart, labelEnd).replace(/^\w+/, '')
+            : line.slice(labelStart, labelEnd);
+          if (labelEnd < staffLineStart) labelLookback += ' ';
+          patientPrecedes = COLAB_PATIENT_LINE_TEST_RE.test(labelLookback);
+        }
+        if (!(staffMatch && !patientPrecedes)) found.push([s, e]);
       }
       run = [];
     }
