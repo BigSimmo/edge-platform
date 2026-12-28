@@ -320,6 +320,9 @@ describe("B3 shared case parity: hub core check and stricter store_send egress",
     const bigBy = "Dr. " + "By ".repeat(4_000) + " ".repeat(100) + "Jane Smith\nUMRN: 1234567";
     const dtBy = bestOf(3, () => { assert.equal(colabPatientNamed(bigBy), null); });
     assert.ok(dtBy < 100, `repeated staff-role colabPatientNamed took ${dtBy.toFixed(2)} ms on ${bigBy.length} chars`);
+    const bigCombined = "Patient" + " ".repeat(16_000) + ": Dr. " + "By ".repeat(16_000) + "Jane Smith\nUMRN: 1234567";
+    const dtCombined = bestOf(3, () => { assert.match(String(colabPatientNamed(bigCombined)), /line 2/); });
+    assert.ok(dtCombined < 100, `combined padded-colon + repeated-role colabPatientNamed took ${dtCombined.toFixed(2)} ms`);
     const bigPadded = "Author:" + " ".repeat(150_000) + "Jane Smith\nUMRN: 1234567";
     const dtPad = bestOf(3, () => { assert.equal(colabPatientNamed(bigPadded), null); });
     assert.ok(dtPad < 250, `padded colabPatientNamed took ${dtPad.toFixed(2)} ms on ${bigPadded.length} chars`);

@@ -1979,6 +1979,7 @@ function colabNames(line) {
   const found = [];
   // Memoize staff-role peel end positions along the line so repeated "By By By..." stays strictly O(N).
   const staffPeelCache = new Map();
+  const patientAtLabelEndCache = new Map();
   const resolveStaffPrefixEnd = (startPos) => {
     const visited = [];
     let labelEnd = startPos;
@@ -2034,35 +2035,41 @@ function colabNames(line) {
         let patientPrecedes = false;
         if (staffMatch) {
           const labelEnd = resolveStaffPrefixEnd(beforeStart + trimOffset + staffMatch.index);
-          // Allow horizontal padding before ":" / "=" in patient labels (e.g. "Patient" + 100 spaces + ":").
-          let kwEnd = labelEnd;
-          let delimSuffix = '';
-          if (kwEnd > 0 && (line[kwEnd - 1] === '"' || line[kwEnd - 1] === "'")) {
-            delimSuffix = line[kwEnd - 1];
-            kwEnd -= 1;
-          }
-          while (kwEnd > 0 && (line[kwEnd - 1] === ' ' || line[kwEnd - 1] === '\t')) kwEnd -= 1;
-          if (kwEnd > 0 && (line[kwEnd - 1] === ':' || line[kwEnd - 1] === '=')) {
-            const delim = line[kwEnd - 1];
-            kwEnd -= 1;
+          const cachedPatient = patientAtLabelEndCache.get(labelEnd);
+          if (cachedPatient !== undefined) {
+            patientPrecedes = cachedPatient;
+          } else {
+            // Allow horizontal padding before ":" / "=" in patient labels (e.g. "Patient" + 100 spaces + ":").
+            let kwEnd = labelEnd;
+            let delimSuffix = '';
             if (kwEnd > 0 && (line[kwEnd - 1] === '"' || line[kwEnd - 1] === "'")) {
-              delimSuffix = line[kwEnd - 1] + delim + delimSuffix;
+              delimSuffix = line[kwEnd - 1];
               kwEnd -= 1;
-            } else {
-              delimSuffix = delim + delimSuffix;
             }
             while (kwEnd > 0 && (line[kwEnd - 1] === ' ' || line[kwEnd - 1] === '\t')) kwEnd -= 1;
-            const kwStart = Math.max(0, kwEnd - 40);
-            const kwSlice = kwStart > 0 && /\w/.test(line[kwStart - 1])
-              ? line.slice(kwStart, kwEnd).replace(/^\w+/, '')
-              : line.slice(kwStart, kwEnd);
-            patientPrecedes = COLAB_PATIENT_LINE_TEST_RE.test(`${kwSlice}${delimSuffix} `);
-          } else {
-            const labelStart = Math.max(0, labelEnd - 40);
-            const labelLookback = labelStart > 0 && /\w/.test(line[labelStart - 1])
-              ? line.slice(labelStart, labelEnd).replace(/^\w+/, '')
-              : line.slice(labelStart, labelEnd);
-            patientPrecedes = COLAB_PATIENT_LINE_TEST_RE.test(labelLookback);
+            if (kwEnd > 0 && (line[kwEnd - 1] === ':' || line[kwEnd - 1] === '=')) {
+              const delim = line[kwEnd - 1];
+              kwEnd -= 1;
+              if (kwEnd > 0 && (line[kwEnd - 1] === '"' || line[kwEnd - 1] === "'")) {
+                delimSuffix = line[kwEnd - 1] + delim + delimSuffix;
+                kwEnd -= 1;
+              } else {
+                delimSuffix = delim + delimSuffix;
+              }
+              while (kwEnd > 0 && (line[kwEnd - 1] === ' ' || line[kwEnd - 1] === '\t')) kwEnd -= 1;
+              const kwStart = Math.max(0, kwEnd - 40);
+              const kwSlice = kwStart > 0 && /\w/.test(line[kwStart - 1])
+                ? line.slice(kwStart, kwEnd).replace(/^\w+/, '')
+                : line.slice(kwStart, kwEnd);
+              patientPrecedes = COLAB_PATIENT_LINE_TEST_RE.test(`${kwSlice}${delimSuffix} `);
+            } else {
+              const labelStart = Math.max(0, labelEnd - 40);
+              const labelLookback = labelStart > 0 && /\w/.test(line[labelStart - 1])
+                ? line.slice(labelStart, labelEnd).replace(/^\w+/, '')
+                : line.slice(labelStart, labelEnd);
+              patientPrecedes = COLAB_PATIENT_LINE_TEST_RE.test(labelLookback);
+            }
+            patientAtLabelEndCache.set(labelEnd, patientPrecedes);
           }
         }
         if (!(staffMatch && !patientPrecedes)) found.push([s, e]);
