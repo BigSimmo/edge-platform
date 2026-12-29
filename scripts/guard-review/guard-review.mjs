@@ -49,95 +49,304 @@ const spokenAt = ([, , day, month, year, hour, minute]) => {
 // "approve PR 7", "yes, merge 7", "merge PRs 5, 6, and 7", or "I give explicit permission to merge PR 7".
 // The wording need not say "override". A question, a refusal, a condition, a quote, unnamed wording,
 // or permission for a different step such as review or test doesn't count.
-const GRANT_RE = new RegExp('^(?:(?:yes|ok|okay)[,.!:]? )?(?:please |i )?override '
-  + '(?:(?:the|my|agent|guard|outside|independent|reviews?|checks?|and|merge|on|for|of|prs?|pull requests?) )*'
-  + '(#?\\d+(?:(?:, and|, &|,| and| &)(?: prs?| pull requests?)? #?\\d+)*)(?: and merge(?: it| them| both)?)?(?:,? (?:please|now))?[.!]?$', 'i');
-const RELAYED_GRANT_RE = /^\s*(?:>|'|\u2018)|\b(?:josh|he|she|they|owner|agent|user)\s+(?:said|wrote|replied|approved|quoted)\b|"[^"]{2,}"|\u201c[^\u201d]{2,}\u201d/i;
+const RELAYED_GRANT_RE = /^\s*(?:>|'|\u2018)|\b(?:josh|he|she|they|owner|agent|user)\s+(?:said|wrote|replied|approved|quoted)\b|["\u201c\u201d]/i;
 const GRANT_CONDITION_RE = /\b(?:if|once|when|unless|assuming|provided|pending|after|until|but not|not yet|tomorrow|as soon as)\b/i;
-const GRANT_EXCLUSION_RE = /\b(?:skip|close|leave|ignore|instead|except|only|apart from|excluding|without)\b/i;
-const PR_SEP = String.raw`(?:\s*,\s*(?:and|&)\s*|\s*,\s*|\s+(?:and|&)\s+)`;
-const PR_ITEM = String.raw`(?:(?:prs?|pull requests?)\s*)?#?\d+`;
-const PR_LIST = `${PR_ITEM}(?:${PR_SEP}${PR_ITEM})*`;
-const NON_MERGE_STEP_RE = /\b(?:review|reviewing|test|testing|audit|auditing|comment|commenting|read|reading)\b/i;
-const EXPLICIT_MERGE_VERB_RE = /\b(?:merge|merging|override|overriding)\b/i;
-// Strict repo identifier: must contain a hyphen (e.g. edge-platform) or slash (e.g. BigSimmo/edge-platform),
-// never a bare English word or action gerund such as "reverting" or "blocking".
-const REPO_ID_RE = String.raw`(?:[a-z0-9._]+-[a-z0-9._-]+|[a-z0-9._-]+\/[a-z0-9._-]+)`;
-// The whole sentence must be the grant. A later clause such as "PR 7 is broken", "revert PR 7",
-// "fixes #7", or "as soon as CI is green" is not permission for that PR.
-const WHOLE_GRANT_RE = new RegExp(
-  String.raw`^(?:(?:yes|yep|yeah|ok|okay|sure|go ahead)[,.!:]?\s+(?:and\s+|to\s+)?)?(?:please\s+)?(?:` +
-  String.raw`i (?:hereby )?give(?: you)?(?: my)?(?: explicit| full)? permission(?: to)?(?: merge| override)?|` +
-  String.raw`you have my(?: explicit| full)? permission(?: to)?(?: merge| override)?|` +
-  String.raw`i grant(?: you)?(?: my)?(?: explicit| full)? permission(?: to)?(?: merge| override)?|` +
-  String.raw`permission granted(?: to)?(?: merge| override)?|` +
-  String.raw`explicit permission(?: to)?(?: merge| override)?|` +
-  String.raw`(?:i )?approve[ds]?(?: merging| merge(?: of)?)?|` +
-  String.raw`override(?: the| this| that)?(?: blockers?| review)?(?: and merge)?|` +
-  String.raw`merge)` +
-  String.raw`(?:\s+(?:to|for|on|of|the|this|that|and|merge|override|review|blockers?))*` +
-  String.raw`\s+(` + PR_LIST + String.raw`)` +
-  String.raw`(?:\s+at\s+([0-9a-f]{7,40}))?` +
-  String.raw`(?:,?\s+(?:please|now))?[.!]?$`,
+const GRANT_EXCLUSION_RE = /\b(?:skip|close|closing|leave|ignore|instead|except|only|apart from|excluding|without)\b/i;
+const OWNER_APPROVAL_EXCLUSION_RE = /\b(?:skip|close|closing|leave|ignore|instead|except|apart from|excluding|without|revert|reverted|reverting|block|blocked|blocking|pause|paused|pausing|drop|dropped|dropping|delete|deleted|deleting|defer|deferred|deferring|draft|drafted|drafting)\b|\bbut\s+(?:not|check|wait|hold|first|leave|skip|don'?t)\b/i;
+// Permission to review, test, audit, comment on, or read a PR is never permission to override or merge it.
+const NON_MERGE_ACTION_RE = /\b(?:reviewing|test|testing|audit|auditing|comment|commenting|read|reading)\b/i;
+// `review`/`reviews` is only valid as the direct object of `override` (never "merge review", "review of merge",
+// "review the override", "review merge blockers", or "approve review").
+const VALID_OVERRIDE_REVIEW_RE = /\boverride\s+(?:(?:the|my|this|that)\s+)?(?:(?:agent|guard|outside|independent)\s+){0,2}reviews?\b/i;
+const INVALID_REVIEW_PHRASE_RE = /\b(?:merge|merging)\s+reviews?\b|\breviews?\s+(?:of\s+)?(?:the\s+)?(?:merge|merging|override|blockers?)\b/i;
+const hasInvalidReviewUse = (text) =>
+  /\breviews?\b/i.test(text) && (!VALID_OVERRIDE_REVIEW_RE.test(text) || INVALID_REVIEW_PHRASE_RE.test(text));
+// Typed permission can settle a review blocker or authorise a merge, never a force-push, an admin merge,
+// a push to a protected branch, or a guard/CI/verify bypass (in any verb inflection or separator form).
+const PROHIBITED_ACTION_RE = new RegExp(
+  [
+    String.raw`(?:^|[^a-z0-9])forced?[\s._/-]{0,2}push(?:ing|ed|es)?(?:$|[^a-z0-9])`,
+    String.raw`(?:^|\s)--force(?:-with-lease)?(?:$|[^a-z0-9-])`,
+    String.raw`(?:^|[^a-z0-9])push(?:ing|ed|es)?\s+-f(?:$|[^a-z0-9])`,
+    String.raw`(?:^|[^a-z0-9])force[\s._/-]{1,2}with[\s._/-]{1,2}lease(?:$|[^a-z0-9])`,
+    String.raw`(?:^|[^a-z0-9])admin[\s._/-]{0,2}merg(?:e|ing|ed|es)(?:$|[^a-z0-9])`,
+    String.raw`(?:^|\s)--admin(?:$|[^a-z0-9-])`,
+    String.raw`(?:^|[^a-z0-9])direct(?:ly)?[\s._/-]{1,2}push(?:ing|ed|es)?(?:$|[^a-z0-9])`,
+    String.raw`(?:^|[^a-z0-9])bypass(?:ing|ed|es)?[\s._/-]{1,2}(?:the[\s._/-]{1,2})?(?:guard|reviews?|checks?|gate|ci)(?:$|[^a-z0-9])`,
+    String.raw`(?:^|[^a-z0-9])skip(?:ping|ped|s)?[\s._/-]{1,2}(?:the[\s._/-]{1,2})?(?:ci|checks?|tests?|reviews?|guard)(?:$|[^a-z0-9])`,
+    String.raw`(?:^|\s)--no-verify(?:$|[^a-z0-9-])|(?:^|[^a-z0-9])no[\s._/-]{1,2}verify(?:$|[^a-z0-9])`,
+  ].join('|'),
   'i',
 );
-const listHasNumber = (listText, number) =>
-  (String(listText ?? '').match(/\d+/g) || []).some((n) => Number(n) === Number(number));
-const quotedShaMatchesHead = (quotedSha, head) =>
-  !quotedSha || (typeof head === 'string' && head.length > 0 && head.toLowerCase().startsWith(quotedSha.toLowerCase()));
-const grantsOverride = (words, number, head = '') => {
-  const text = String(words ?? '').trim().replace(/\s+/g, ' ');
-  const named = listHasNumber(GRANT_RE.exec(text)?.[1], number);
-  if (named) return true;
-  if (!text || text.includes('?') || RELAYED_GRANT_RE.test(text) || REFUSAL_RE.test(plainQuotes(text)) || GRANT_CONDITION_RE.test(text) || GRANT_EXCLUSION_RE.test(text)) {
-    return false;
+const PUSH_INFLECTION_RE = /(?:^|[^a-z0-9])push(?:ing|ed|es)?(?:$|[^a-z0-9])/i;
+const PROTECTED_BRANCH_RE = /(?:^|[^a-z0-9])(?:main|master|phasea[-_]estop|review[-_]base)(?:$|[^a-z0-9])/i;
+const hasProhibitedAction = (text) =>
+  PROHIBITED_ACTION_RE.test(text) || (PUSH_INFLECTION_RE.test(text) && PROTECTED_BRANCH_RE.test(text));
+
+// Two-tier repo-target validation (zero arbitrary hyphen/slash wildcards):
+// - Tier 1 (when repo / pr.base.repo / config.repo is known): accept ONLY that exact repo (plus official rename aliases).
+// - Tier 2 (when all repo context is omitted in direct unit calls): accept ONLY the closed canonical estate repo set under BigSimmo.
+const VALID_REPO_SPEC_RE = /^[a-z0-9](?:[a-z0-9._-]{0,98}[a-z0-9])?(?:\/[a-z0-9](?:[a-z0-9._-]{0,98}[a-z0-9])?)?$/i;
+const ESTATE_OWNER = 'bigsimmo';
+const ESTATE_REPOS = new Set([
+  'edge-platform',
+  'ai-rules',
+  'agent-estate',
+  'hermes-agent',
+  'josh-mcp-gateway',
+  'mcp-servers',
+  'clinical-rag-mcp',
+  'outlook-local-mcp',
+  'cloud-docling-mcp',
+  'zotero-local-mcp',
+  'openclaw-pc-integrations',
+  'system-ledger',
+  'agent-backups',
+  'openclaw-hermes-config-backups',
+  'ward-flow-backup',
+  'psychsift',
+  'ward-flow',
+  'communication',
+  'medications',
+  'caring-contacts',
+  'cloudflare-edge-hub',
+]);
+const REPO_ALIASES = new Map([
+  ['bigsimmo/edge-platform', ['bigsimmo/cloudflare-edge-hub', 'cloudflare-edge-hub']],
+  ['edge-platform', ['cloudflare-edge-hub', 'bigsimmo/cloudflare-edge-hub']],
+]);
+const resolveRepoTarget = (pr, repo = '', config = null) => {
+  if (typeof repo === 'string' && repo.trim()) return repo.trim();
+  const r = pr?.base?.repo;
+  if (r && typeof r === 'object') {
+    if (typeof r.full_name === 'string' && r.full_name.trim()) return r.full_name.trim();
+    if (typeof r.name === 'string' && r.name.trim()) {
+      const owner = typeof r.owner?.login === 'string' ? r.owner.login.trim() : '';
+      return owner ? `${owner}/${r.name.trim()}` : r.name.trim();
+    }
   }
-  const match = WHOLE_GRANT_RE.exec(text);
-  if (!match) return false;
-  // Permission to review, test, audit, comment on, or read the PR is not permission to override/merge it.
-  if (NON_MERGE_STEP_RE.test(text) && !EXPLICIT_MERGE_VERB_RE.test(text)) return false;
-  // Typed permission can settle a review blocker. It cannot authorise a force-push, an admin merge, or a push to main.
-  if (/\bforce[\s._-]?push\b/i.test(text) || /\badmin[\s._-]?merge\b/i.test(text) || (/\bpush\b/i.test(text) && /\bmain\b/i.test(text))) {
-    return false;
-  }
-  if (!quotedShaMatchesHead(match[2], head)) return false;
-  return listHasNumber(match[1], number);
+  if (typeof config?.repo === 'string' && config.repo.trim()) return config.repo.trim();
+  return '';
 };
-const OWNER_APPROVAL_EXCLUSION_RE = /\b(?:skip|close|closing|leave|ignore|instead|except|apart from|excluding|without|revert|reverted|reverting|block|blocked|blocking|pause|paused|pausing|drop|dropped|dropping|delete|deleted|deleting|defer|deferred|deferring|draft|drafted|drafting)\b|\bbut\s+(?:not|check|wait|hold|first|leave|skip|don'?t)\b/i;
+const allowedTargetRepos = (repoTarget) => {
+  const raw = typeof repoTarget === 'string' ? repoTarget.trim().toLowerCase() : '';
+  if (!raw || !VALID_REPO_SPEC_RE.test(raw)) return new Set();
+  const out = new Set([raw]);
+  const slash = raw.indexOf('/');
+  if (slash > 0) {
+    out.add(raw.slice(slash + 1));
+  } else if (ESTATE_REPOS.has(raw)) {
+    out.add(`${ESTATE_OWNER}/${raw}`);
+  }
+  for (const alias of REPO_ALIASES.get(raw) || []) out.add(alias);
+  return out;
+};
+const isEstateRepoToken = (token) => {
+  const low = String(token || '').trim().toLowerCase();
+  if (!low || !VALID_REPO_SPEC_RE.test(low)) return false;
+  const slash = low.indexOf('/');
+  if (slash >= 0) return low.slice(0, slash) === ESTATE_OWNER && ESTATE_REPOS.has(low.slice(slash + 1));
+  return ESTATE_REPOS.has(low);
+};
+const isRecognizedRepoToken = (token, repoTarget) => {
+  const low = String(token || '').trim().toLowerCase();
+  if (!low || !VALID_REPO_SPEC_RE.test(low)) return false;
+  const target = typeof repoTarget === 'string' ? repoTarget.trim() : '';
+  if (target) {
+    const allowed = allowedTargetRepos(target);
+    if (allowed.size === 0) return false; // malformed repoTarget fails closed
+    return allowed.has(low) || isEstateRepoToken(low);
+  }
+  return isEstateRepoToken(low);
+};
+const matchesTargetRepo = (token, repoTarget) => {
+  const low = String(token || '').trim().toLowerCase();
+  if (!low || !VALID_REPO_SPEC_RE.test(low)) return false;
+  const target = typeof repoTarget === 'string' ? repoTarget.trim() : '';
+  if (target) return allowedTargetRepos(target).has(low);
+  return isEstateRepoToken(low);
+};
+
+// Disjoint, strictly ordered action clauses (no unordered filler bags, no duplicate named capture groups).
+// `reviews?|checks?|blockers?` are permitted ONLY as the direct object of `override`.
+const OVERRIDE_OBJ = String.raw`(?:(?:the|my|this|that) )?(?:(?:agent|guard|outside|independent) ){0,2}(?:reviews?|checks?|blockers?)`;
+const ACK_BASE = String.raw`(?:yes|yep|yeah|ok|okay|sure)`;
+const LEAD_OVERRIDE = String.raw`(?:${ACK_BASE}[,.!:]? (?:and )?)?(?:go ahead(?:[,.!:] (?:(?:and|to) )?| (?:and|to) ))?(?:please )?`;
+const LEAD_OWNER = String.raw`(?:(?:${ACK_BASE}|approved)[,.!:]? (?:and )?)?(?:go ahead(?:[,.!:] (?:(?:and|to) )?| (?:and|to) ))?(?:please )?`;
+const PERMISSION_HEAD = String.raw`(?:` +
+  String.raw`i (?:hereby )?give(?: you)?(?: my)?(?: explicit| full)? permission|` +
+  String.raw`you have my(?: explicit| full)? permission|` +
+  String.raw`i grant(?: you)?(?: my)?(?: explicit| full)? permission|` +
+  String.raw`permission granted|` +
+  String.raw`(?:explicit|full) permission` +
+  String.raw`)`;
+const makeClause = (prefix, { allowBareNumber = false, allowTrailingMerge = false } = {}) => ({
+  re: new RegExp(`^${prefix}(.+)$`, 'i'),
+  allowBareNumber,
+  allowTrailingMerge,
+});
+const buildCommonClauses = (lead) => [
+  // 1. override <review|check|blocker> on/for/of <explicit PR> [at <sha>] [and merge [it|them|both]]
+  makeClause(String.raw`${lead}(?:i )?override ${OVERRIDE_OBJ} (?:on|for|of) `, { allowBareNumber: false, allowTrailingMerge: true }),
+  // 2. override [<review|check|blocker>] and merge <PR|num> [at <sha>]
+  makeClause(String.raw`${lead}(?:i )?override (?:${OVERRIDE_OBJ} )?and merge `, { allowBareNumber: true, allowTrailingMerge: false }),
+  // 3. override <explicit PR> [at <sha>] [and merge [it|them|both]]
+  makeClause(String.raw`${lead}(?:i )?override `, { allowBareNumber: false, allowTrailingMerge: true }),
+  // 4. merge <PR|num> [at <sha>]
+  makeClause(String.raw`${lead}merge `, { allowBareNumber: true, allowTrailingMerge: false }),
+  // 5. [i] approve[d|s] (and merge | to merge | merging | [the] merge [of]) <PR|num> [at <sha>]
+  makeClause(String.raw`${lead}(?:i )?approve[ds]? (?:and merge|to merge|merging|(?:the )?merge(?: of)?) `, { allowBareNumber: true, allowTrailingMerge: false }),
+  // 6. [i] approve[d|s] <explicit PR> [at <sha>] [and merge [it|them|both]]
+  makeClause(String.raw`${lead}(?:i )?approve[ds]? `, { allowBareNumber: false, allowTrailingMerge: true }),
+  // 7. <permission> to merge <PR|num> [at <sha>]
+  makeClause(String.raw`${lead}${PERMISSION_HEAD} to merge `, { allowBareNumber: true, allowTrailingMerge: false }),
+  // 8a. <permission> to override <review|check|blocker> on/for/of <explicit PR> [at <sha>] [and merge ...]
+  makeClause(String.raw`${lead}${PERMISSION_HEAD} to override ${OVERRIDE_OBJ} (?:on|for|of) `, { allowBareNumber: false, allowTrailingMerge: true }),
+  // 8b. <permission> to override [<review|check|blocker>] and merge <PR|num> [at <sha>]
+  makeClause(String.raw`${lead}${PERMISSION_HEAD} to override (?:${OVERRIDE_OBJ} )?and merge `, { allowBareNumber: true, allowTrailingMerge: false }),
+  // 8c. <permission> to override <explicit PR> [at <sha>] [and merge ...]
+  makeClause(String.raw`${lead}${PERMISSION_HEAD} to override `, { allowBareNumber: false, allowTrailingMerge: true }),
+  // 9. <permission> for|on <explicit PR> [at <sha>] [and merge ...]
+  makeClause(String.raw`${lead}${PERMISSION_HEAD} (?:for|on) `, { allowBareNumber: false, allowTrailingMerge: true }),
+];
+const OVERRIDE_CLAUSES = buildCommonClauses(LEAD_OVERRIDE);
+const OWNER_CLAUSES = [
+  ...buildCommonClauses(LEAD_OWNER),
+  // 10. go ahead with / proceed with [merging | [the] merge of] <explicit PR> [at <sha>]
+  makeClause(String.raw`${LEAD_OWNER}(?:go ahead|proceed) with (?:(?:merging|(?:the )?merge of) )?`, { allowBareNumber: false, allowTrailingMerge: false }),
+  // 11. ship / land / apply <explicit PR> [at <sha>]
+  makeClause(String.raw`${LEAD_OWNER}(?:ship|land|apply) `, { allowBareNumber: false, allowTrailingMerge: false }),
+];
+
+const TRAILING_PUNCT_RE = /[.!]$/;
+const TRAILING_MOD_OVERRIDE_RE = /,? (?:please|now)$/i;
+const TRAILING_MOD_OWNER_RE = /,? (?:only|please|now)$/i;
+const TRAILING_MERGE_RE = / and merge(?: (?:it|them|both))?$/i;
+const TRAILING_SHA_RE = / at ([0-9a-f]{7,40})$/i;
+const LIST_SEP_RE = /(?: ?, ?(?:and|&) | ?, ?| (?:and|&) )/i;
+const PLAIN_PR_RE = /^(?:(prs?|pull requests?)(?: #?|#)|(#))?([1-9]\d*)$/i;
+const COMPACT_REPO_PR_RE = /^([a-z0-9._/-]{1,140})#([1-9]\d*)$/i;
+const SPACED_REPO_PR_RE = /^([a-z0-9._/-]{1,140}) (?:(prs?|pull requests?)(?: #?|#)|(#))?([1-9]\d*)$/i;
+
+const parseTargetTail = (rawTail, { allowOnly = false, allowTrailingMerge = false } = {}) => {
+  let tail = rawTail.trim();
+  if (!tail) return null;
+  tail = tail.replace(TRAILING_PUNCT_RE, '').trim();
+  tail = tail.replace(allowOnly ? TRAILING_MOD_OWNER_RE : TRAILING_MOD_OVERRIDE_RE, '').trim();
+  let sha = '';
+  const shaAfter = TRAILING_SHA_RE.exec(tail);
+  if (shaAfter) {
+    sha = shaAfter[1];
+    tail = tail.slice(0, shaAfter.index).trim();
+  }
+  if (allowTrailingMerge) {
+    const mergeTrail = TRAILING_MERGE_RE.exec(tail);
+    if (mergeTrail) {
+      tail = tail.slice(0, mergeTrail.index).trim();
+      if (!sha) {
+        const shaBefore = TRAILING_SHA_RE.exec(tail);
+        if (shaBefore) {
+          sha = shaBefore[1];
+          tail = tail.slice(0, shaBefore.index).trim();
+        }
+      }
+    }
+  }
+  tail = tail.replace(/^(?:the|this|that) /i, '').trim();
+  return tail ? { listText: tail, sha } : null;
+};
+
+const matchPrTargetList = (listText, prNumber, repoTarget, { allowBareNumber = false } = {}) => {
+  const items = listText.split(LIST_SEP_RE);
+  if (!items.length) return false;
+  let inheritedRepo = '';
+  let inheritedMarker = false;
+  let matched = false;
+  for (const rawItem of items) {
+    const item = rawItem.trim();
+    if (!item) return false;
+    let itemRepo = '';
+    let hasMarker = false;
+    let num = 0;
+    let m = PLAIN_PR_RE.exec(item);
+    if (m) {
+      hasMarker = Boolean(m[1] || m[2]);
+      num = Number(m[3]);
+    } else if ((m = COMPACT_REPO_PR_RE.exec(item))) {
+      itemRepo = m[1];
+      hasMarker = true;
+      num = Number(m[2]);
+    } else if ((m = SPACED_REPO_PR_RE.exec(item))) {
+      itemRepo = m[1];
+      hasMarker = Boolean(m[2] || m[3]);
+      num = Number(m[4]);
+    } else {
+      return false;
+    }
+    if (itemRepo) {
+      if (!isRecognizedRepoToken(itemRepo, repoTarget)) return false;
+      inheritedRepo = itemRepo;
+      inheritedMarker = hasMarker;
+    } else if (hasMarker) {
+      inheritedMarker = true;
+    }
+    if (!hasMarker && !allowBareNumber && !(inheritedMarker && !itemRepo)) return false;
+    if (num === prNumber) {
+      const effectiveRepo = itemRepo || inheritedRepo;
+      if (!effectiveRepo || matchesTargetRepo(effectiveRepo, repoTarget)) matched = true;
+    }
+  }
+  return matched;
+};
+
+const quotedShaMatchesHead = (quotedSha, head) => {
+  if (!quotedSha) return true;
+  if (typeof quotedSha !== 'string' || !/^[0-9a-f]{7,40}$/i.test(quotedSha)) return false;
+  const want = quotedSha.toLowerCase();
+  const heads = Array.isArray(head) ? head : [head];
+  return heads.some((h) => typeof h === 'string' && /^[0-9a-f]{40}$/i.test(h) && h.toLowerCase().startsWith(want));
+};
+
+const hasCommonGrantRejection = (text) =>
+  !text
+  || text.includes('?')
+  || RELAYED_GRANT_RE.test(text)
+  || REFUSAL_RE.test(plainQuotes(text))
+  || GRANT_CONDITION_RE.test(text)
+  || NON_MERGE_ACTION_RE.test(text)
+  || hasInvalidReviewUse(text)
+  || hasProhibitedAction(text);
+
+const matchGrantClauses = (text, clauses, prNumber, head, repoTarget, { allowOnly = false } = {}) => {
+  for (const { re, allowBareNumber, allowTrailingMerge } of clauses) {
+    const m = re.exec(text);
+    if (!m) continue;
+    const parsed = parseTargetTail(m[1], { allowOnly, allowTrailingMerge });
+    if (!parsed) continue;
+    if (!quotedShaMatchesHead(parsed.sha, head)) return false;
+    if (matchPrTargetList(parsed.listText, prNumber, repoTarget, { allowBareNumber })) return true;
+  }
+  return false;
+};
+
+const grantsOverride = (words, number, head = '', repo = '') => {
+  const prNumber = Number(number);
+  if (!Number.isInteger(prNumber) || prNumber <= 0) return false;
+  const text = String(words ?? '').trim().replace(/\s+/g, ' ');
+  if (hasCommonGrantRejection(text) || GRANT_EXCLUSION_RE.test(text)) return false;
+  return matchGrantClauses(text, OVERRIDE_CLAUSES, prNumber, head, repo, { allowOnly: false });
+};
+
 // Whole-sentence grant for owner-words paths: preserves #233's whole-sentence protection against wrong-PR clauses
 // ("Merge PR 9, revert PR 7") and conditionals ("merge PR 7 as soon as CI is green") while accepting Josh's plain
-// grants ("Yes, merge 7", "merge PRs 5, 6, and 7", "approved, merge PR 7", "go ahead with PR 7", "Yes, merge PR 7 only",
-// "Yes, merge PR 7, please", and "Approve <repo> PR #7 at <sha>").
-const WHOLE_OWNER_GRANT_RE = new RegExp(
-  String.raw`^(?:(?:yes|yep|yeah|ok|okay|sure|approved|go ahead)[,.!:]?\s+(?:(?:and|to)\s+)?)?(?:please\s+)?(?:` +
-  String.raw`(?:i )?approve[ds]?(?: merging| merge(?: of)?)?|` +
-  String.raw`go ahead with|` +
-  String.raw`proceed with|` +
-  String.raw`merge|ship|land|apply)` +
-  String.raw`(?:\s+(?:to|for|on|of|the|this|that|and|merge|override|blockers?))*` +
-  String.raw`(?:\s+` + REPO_ID_RE + String.raw`(?=\s+(?:prs?|pull requests?|#)))?` +
-  String.raw`\s+(` + PR_LIST + String.raw`)` +
-  String.raw`(?:\s+at\s+([0-9a-f]{7,40}))?` +
-  String.raw`(?:,?\s+(?:only|please|now))?[.!]?$`,
-  'i',
-);
-const grantsOwnerWords = (words, number, head = '') => {
-  if (!number) return false;
+// grants ("Yes, merge 7", "merge PRs 5, 6, and 7", "approved, merge PR 7", "Approved to merge PR 226",
+// "go ahead with PR 7", "Yes, merge PR 7 only", "Yes, merge PR 7, please", and "Approve <repo> PR #7 at <sha>").
+const grantsOwnerWords = (words, number, head = '', repo = '') => {
+  const prNumber = Number(number);
+  if (!Number.isInteger(prNumber) || prNumber <= 0) return false;
   const text = String(words ?? '').trim().replace(/\s+/g, ' ');
-  if (!text) return false;
-  if (grantsOverride(text, number, head)) return true;
-  if (text.includes('?') || RELAYED_GRANT_RE.test(text) || REFUSAL_RE.test(plainQuotes(text))
-      || GRANT_CONDITION_RE.test(text) || OWNER_APPROVAL_EXCLUSION_RE.test(plainQuotes(text))) {
-    return false;
-  }
-  if (NON_MERGE_STEP_RE.test(text) && !EXPLICIT_MERGE_VERB_RE.test(text)) return false;
-  if (/\bforce[\s._-]?push\b/i.test(text) || /\badmin[\s._-]?merge\b/i.test(text) || (/\bpush\b/i.test(text) && /\bmain\b/i.test(text))) {
-    return false;
-  }
-  const match = WHOLE_OWNER_GRANT_RE.exec(text);
-  if (!match) return false;
-  if (!quotedShaMatchesHead(match[2], head)) return false;
-  return listHasNumber(match[1], number);
+  if (hasCommonGrantRejection(text) || OWNER_APPROVAL_EXCLUSION_RE.test(plainQuotes(text))) return false;
+  return matchGrantClauses(text, OWNER_CLAUSES, prNumber, head, repo, { allowOnly: true });
 };
 // Two rounds at most (Josh, 22 Dec 2026 22:36 AWST). Once two commits have had an independent verdict and the last one
 // was CHANGES, the author fixes each must-fix, proves it with a test, and posts these column-0 lines in one comment:
@@ -181,6 +390,9 @@ export function validateConfig(config) {
   if (config.phiBasenameWord !== undefined && typeof config.phiBasenameWord !== 'boolean') throw new Error('guard-review config "phiBasenameWord" must be true or false');
   if (config.requireDifferentLogin !== undefined && typeof config.requireDifferentLogin !== 'boolean') throw new Error('guard-review config "requireDifferentLogin" must be true or false');
   if (config.scope !== undefined && config.scope !== 'guard' && config.scope !== 'all') throw new Error(`guard-review config scope "${config.scope}" is not "guard" or "all"`);
+  if (config.repo !== undefined && (typeof config.repo !== 'string' || !VALID_REPO_SPEC_RE.test(config.repo.trim()))) {
+    throw new Error('guard-review config "repo" must be a valid repository identifier');
+  }
   return config;
 }
 
@@ -271,7 +483,12 @@ export function guardPaths(files, config) {
 }
 
 // Lines are matched from column 0 (trailing spaces allowed): an indented or quoted line is not a verdict.
-const lines = (body) => String(body || '').replace(/\r/g, '').split('\n').map((l) => l.replace(/[ \t]+$/, ''));
+const trimTrailingSpaceTab = (s) => {
+  let i = s.length;
+  while (i > 0 && (s.charCodeAt(i - 1) === 32 || s.charCodeAt(i - 1) === 9)) i--;
+  return i === s.length ? s : s.slice(0, i);
+};
+const lines = (body) => String(body || '').replace(/\r/g, '').split('\n').map(trimTrailingSpaceTab);
 
 export function parseApproval(body) {
   for (const line of lines(body)) {
@@ -287,7 +504,7 @@ export const requestsChanges = (body) => lines(body).some((l) => CHANGES_RE.test
 // (see sameDiffHeads), so a merge from the base that leaves the PR's own change untouched keeps its verdicts.
 export function shaMatches(approved, head) {
   if (Array.isArray(head)) return head.some((h) => shaMatches(approved, h));
-  return Boolean(approved) && approved.length === 40 && Boolean(head) && head.toLowerCase() === approved.toLowerCase();
+  return typeof approved === 'string' && approved.length === 40 && typeof head === 'string' && head.toLowerCase() === approved.toLowerCase();
 }
 
 // Carry-over (Josh, 21 Dec 2026 21:00 AWST and 22 Dec 2026 22:36 AWST: an approval still counts after a clean update
@@ -379,24 +596,33 @@ export function ownerWordsPaths(files, config) {
 // Curly and look-alike apostrophes are read as a plain one first, so "don’t merge" is a refusal, as is any "n't".
 const REFUSAL_RE = /\?|n't\b|\b(?:no|not|nope|dont|wont|cant|cannot|never|stop|wait|hold|holding|held|reject|rejected|refuse|refused|decline|declined|deny|denied|cancel|cancelled|canceled|revoke|revoked|revert|reverted|reverting|block|blocked|blocking|pause|paused|pausing|drop|dropped|dropping|delete|deleted|deleting|defer|deferred|deferring|draft|drafted|drafting|if|unless|except|maybe|later|pending|after|when|once|assuming|provided|before|until|unsure)\b/i;
 const plainQuotes = (text) => String(text).replace(/[\u2018\u2019\u201b\u02bc\u2032\uff07`\u00b4]/g, "'");
-const ownerWordsLine = (ls, postedAt, cutoff = '', number = 0, head = '') => ls.some((l) => {
-  const m = JOSH_WORDS_RE.exec(l);
-  if (!m || REFUSAL_RE.test(plainQuotes(m[1]))) return false;
-  if (!grantsOwnerWords(m[1], number, head)) return false;
-  const posted = Date.parse(postedAt || '');
-  if (cutoff) {
-    const cut = Date.parse(cutoff);
-    if (!Number.isFinite(cut) || !Number.isFinite(posted) || !(posted > cut)) return false;
-    const spoken = spokenAt(m);
-    if (!Number.isFinite(spoken) || !(spoken > cut) || spoken > posted) return false;
-    return true;
-  }
-  const spoken = spokenAt(m);
-  if (Number.isNaN(spoken)) return false;
-  return Number.isNaN(posted) || spoken <= posted;
+const JOSH_WORDS_ANY_RE = /^JOSH-WORDS: "([^"]+)"/;
+const hasRefusalWordsLine = (ls) => ls.some((l) => {
+  const m = JOSH_WORDS_ANY_RE.exec(l);
+  return Boolean(m) && REFUSAL_RE.test(plainQuotes(m[1]));
 });
-export function hasOwnerWords(comments, reviews, head, cutoff = '', number = 0) {
-  if (typeof head !== 'string' || !/^[0-9a-f]{40}$/i.test(head) || !number) return false;
+const ownerWordsLine = (ls, postedAt, cutoff = '', number = 0, head = '', repo = '') => {
+  if (hasRefusalWordsLine(ls)) return false;
+  return ls.some((l) => {
+    const m = JOSH_WORDS_RE.exec(l);
+    if (!m || REFUSAL_RE.test(plainQuotes(m[1]))) return false;
+    if (!grantsOwnerWords(m[1], number, head, repo)) return false;
+    const posted = Date.parse(postedAt || '');
+    if (cutoff) {
+      const cut = Date.parse(cutoff);
+      if (!Number.isFinite(cut) || !Number.isFinite(posted) || !(posted > cut)) return false;
+      const spoken = spokenAt(m);
+      if (!Number.isFinite(spoken) || !(spoken > cut) || spoken > posted) return false;
+      return true;
+    }
+    const spoken = spokenAt(m);
+    if (Number.isNaN(spoken)) return false;
+    return Number.isNaN(posted) || spoken <= posted;
+  });
+};
+export function hasOwnerWords(comments, reviews, head, cutoff = '', number = 0, repo = '') {
+  const prNumber = Number(number);
+  if (typeof head !== 'string' || !/^[0-9a-f]{40}$/i.test(head) || !Number.isInteger(prNumber) || prNumber <= 0) return false;
   // Owner authorization on hard safety paths must come directly from a human repository OWNER
   // (never bigsimmo-agents[bot] or any other bot, even if OWNER association is set)
   // and match the exact current 40-char head SHA.
@@ -411,7 +637,7 @@ export function hasOwnerWords(comments, reviews, head, cutoff = '', number = 0) 
     if (requestsChanges(c.body)) return false;
     if (cutoff && !(Date.parse(c.created_at || '') > Date.parse(cutoff))) return false;
     const ls = lines(c.body);
-    if (!ownerWordsLine(ls, c.created_at, cutoff, number, head)) return false;
+    if (!ownerWordsLine(ls, c.created_at, cutoff, prNumber, head, repo)) return false;
     return ls.some((l) => {
       const m = OWNER_APPROVAL_RE.exec(l) || APPROVE_RE.exec(l);
       return Boolean(m) && shaMatches(m[1].toLowerCase(), head);
@@ -425,7 +651,7 @@ export function hasOwnerWords(comments, reviews, head, cutoff = '', number = 0) 
     if (cutoff && !(Date.parse(r.submitted_at || '') > Date.parse(cutoff))) return false;
     if (r.commit_id && !shaMatches(r.commit_id.toLowerCase(), head)) return false;
     const ls = lines(r.body);
-    if (!ownerWordsLine(ls, r.submitted_at, cutoff, number, head)) return false;
+    if (!ownerWordsLine(ls, r.submitted_at, cutoff, prNumber, head, repo)) return false;
     if (r.state === 'APPROVED' && shaMatches((r.commit_id || '').toLowerCase(), head)) return true;
     return ls.some((l) => {
       const m = OWNER_APPROVAL_RE.exec(l) || APPROVE_RE.exec(l);
@@ -537,24 +763,29 @@ export function mustFixClosed(comments, head, author, authorAgent, cutoff) {
 
 // Josh's quoted words must be a plain instruction to override this PR by number, at a stated time after the last verdict of any kind. The
 // note itself must also have been first posted after that verdict: editing an old note never makes it newer.
-export function ownerOverride(comments, head, author, after = '', number = 0) {
-  if (!head || !author || !number) return false;
+export function ownerOverride(comments, head, author, after = '', number = 0, repo = '') {
+  const prNumber = Number(number);
+  const validHeads = (Array.isArray(head) ? head : [head])
+    .filter((h) => typeof h === 'string' && /^[0-9a-f]{40}$/i.test(h));
+  if (!validHeads.length || !author || !Number.isInteger(prNumber) || prNumber <= 0) return false;
   const last = after ? Date.parse(after) : -Infinity;
   return comments.some((c) => {
     if (!TRUSTED_ASSOCIATIONS.has(c.author_association)) return false;
+    if (requestsChanges(c.body)) return false;
     const posted = Date.parse(c.created_at || '');
     if (after && !(posted > last)) return false;
     if ((c.user?.login || '').toLowerCase() !== author.toLowerCase()) return false;
     const ls = lines(c.body);
-    if (!ls.some((l) => {
+    if (hasRefusalWordsLine(ls)) return false;
+    const matchedShas = ls
+      .map((l) => OWNER_OVERRIDE_RE.exec(l)?.[1]?.toLowerCase())
+      .filter((s) => Boolean(s) && shaMatches(s, validHeads));
+    if (!matchedShas.length) return false;
+    return ls.some((l) => {
       const m = JOSH_WORDS_RE.exec(l);
-      if (!m || !grantsOverride(m[1], number, head)) return false;
+      if (!m || !grantsOverride(m[1], prNumber, matchedShas, repo)) return false;
       const spoken = spokenAt(m);
       return spoken > last && spoken <= posted;
-    })) return false;
-    return ls.some((l) => {
-      const m = OWNER_OVERRIDE_RE.exec(l);
-      return Boolean(m) && shaMatches(m[1].toLowerCase(), head);
     });
   });
 }
@@ -743,10 +974,11 @@ const clip = (s) => (s.length > 140 ? s.slice(0, 137) + '...' : s);
 // `patches` maps a changed path to its patch text. A protected path without one is judged by its path alone.
 // `prCommits` lists the PR's own commits; `changedSince` lists earlier heads proven to differ from this one in the
 // reviewed part. Left out, no round counts and no must-fix can be closed by its author.
-export function evaluate({ pr, files, comments, reviews, config, sameDiff = [], patches = new Map(), prCommits = [], changedSince = [] }) {
+export function evaluate({ pr, files, comments, reviews, config, sameDiff = [], patches = new Map(), prCommits = [], changedSince = [], repo = '' }) {
   const headSha = pr.head?.sha || '';
   if (!headSha) return { state: 'failure', description: 'no head sha' };
   const head = [headSha, ...sameDiff.filter((s) => /^[0-9a-f]{40}$/i.test(s))];
+  const targetRepo = resolveRepoTarget(pr, repo, config);
   if (!files.length || files.length >= 3000) return { state: 'failure', description: 'file list empty or truncated; cannot classify' };
   const risky = files.filter((f) => !harmlessPatch(f, patches.get(f), config));
   const guards = guardPaths(risky, config);
@@ -793,7 +1025,7 @@ export function evaluate({ pr, files, comments, reviews, config, sameDiff = [], 
   // Josh decides a disagreement: after two rounds his words, given after the last verdict, settle it, on any PR.
   if (!ownerWordsHold && !reviewer && (cutoff ? capped : !lowRisk)) {
     const lastVerdictAt = [cutoff, verdicts.at(-1)?.at || ''].sort().at(-1);
-    if (ownerOverride(comments, head, author, lastVerdictAt, pr.number) && selfReviewed(comments, head, author, authorAgent)) {
+    if (ownerOverride(comments, head, author, lastVerdictAt, pr.number, targetRepo) && selfReviewed(comments, head, author, authorAgent)) {
       return { state: 'success', description: clip(`OWNER-OVERRIDE (Josh's words) + SELF-REVIEW by ${authorAgent} for ${headSha.slice(0, 12)}`) };
     }
   }
@@ -813,7 +1045,7 @@ export function evaluate({ pr, files, comments, reviews, config, sameDiff = [], 
     if (!reviewer) {
       return { state: 'failure', description: clip(`owner-words path (${needsOwnerWords[0]}); needs independent REVIEW: APPROVE <head sha> + JOSH-WORDS`) };
     }
-    if (!hasOwnerWords(comments, reviews, headSha, cutoff, pr.number)) {
+    if (!hasOwnerWords(comments, reviews, headSha, cutoff, pr.number, targetRepo)) {
       return { state: 'failure', description: clip(`owner-words path (${needsOwnerWords[0]}); needs column-0 JOSH-WORDS bound to ${headSha.slice(0, 12)}`) };
     }
     return { state: 'success', description: clip(`independent approval by ${reviewer} + JOSH-WORDS for ${headSha.slice(0, 12)}`) };
@@ -1004,7 +1236,7 @@ export async function processPr({ repo, number, token, config, api, onlyIfChange
     const { same: sameDiff, changed: changedSince } = await compareHeads({ repo, token, api, pr, comments, reviews, config: cfg });
     const prCommits = citedShas(comments, reviews).length
       ? (await api.paged(`/repos/${repo}/pulls/${number}/commits`, token)).map((c) => c.sha || '') : [];
-    const result = evaluate({ pr, files, comments, reviews, config: cfg, sameDiff, patches, prCommits, changedSince });
+    const result = evaluate({ pr, files, comments, reviews, config: cfg, sameDiff, patches, prCommits, changedSince, repo });
     console.log(`PR #${number} head ${head}: ${result.state} (${result.description})`);
     if (current && current.state === result.state && current.description === result.description) return result;
     // Two runs can overlap. A verdict posted since this one read them must not be covered by an older success.
