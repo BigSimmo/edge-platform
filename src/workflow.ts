@@ -14,6 +14,7 @@ import {
   flushPcMailCommandQueue,
   probeEndpoint,
   sendTelegramAlert,
+  recoveredWords,
 } from "./monitor";
 
 /**
@@ -57,7 +58,7 @@ export class EdgeJobWorkflow extends WorkflowEntrypoint<Env, JobPayload> {
             const msg = `RED: ${r.target} unreachable from Cloudflare Edge. Where: ${r.url} (code=${r.code}, err=${r.error || "timeout"}, failures=${row.consecutive_failures}).`;
             if (await sendTelegramAlert(this.env, msg, { category: "outage", retryRefused: true })) sent.push(msg);
           } else if (transition === "recovered_alert") {
-            const msg = `OK: ${r.target} recovered. Where: ${r.url} (HTTP ${r.code}, ${r.latencyMs}ms).`;
+            const msg = `OK: ${r.target} ${recoveredWords(r)}. Where: ${r.url} (HTTP ${r.code}, ${r.latencyMs}ms).`;
             if (await sendTelegramAlert(this.env, msg, { category: "outage", retryRefused: true })) sent.push(msg);
           }
         }
@@ -65,14 +66,15 @@ export class EdgeJobWorkflow extends WorkflowEntrypoint<Env, JobPayload> {
 
       if (payload.notify === true && sent.length === 0) {
         const okCount = results.filter((r) => r.ok).length;
+        const downCount = results.filter((r) => !r.ok && !r.unverified).length;
         const summary = results
-          .map((r) => `${r.target}:${r.ok ? "OK" : "DOWN"}(${r.code},${r.latencyMs}ms)`)
+          .map((r) => `${r.target}:${r.ok ? "OK" : r.unverified ? "UNKNOWN" : "DOWN"}(${r.code},${r.latencyMs}ms)`)
           .join(", ");
         const msg = `Health audit: ${okCount}/${results.length} healthy [${summary}]`;
         if (
           await sendTelegramAlert(this.env, msg, {
-            // All healthy -> routine digest; any target down is an outage and goes out now.
-            category: okCount === results.length ? "health_audit" : "outage",
+            // Confirmed failures page immediately; unverified targets stay in the routine digest.
+            category: downCount === 0 ? "health_audit" : "outage",
             digestText: `Health audit: ${okCount}/${results.length} healthy`,
             retryRefused: true,
           })

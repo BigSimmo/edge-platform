@@ -112,6 +112,8 @@ export interface ProbeTarget {
   expectedStatuses: number[];
   expectJsonStatusOk?: boolean;
   expectJsonOk?: boolean;
+  /** When true (with expectJsonOk/expectJsonStatusOk), an HTTP 200 HTML response (e.g. login proxy) is reported as unverified "unknown" instead of "up" or "down". With expectBodyIncludes, a page without that marker is still "down". */
+  unverifiedOnHtml?: boolean;
   expectDeepHealth?: boolean;
   expectBodyIncludes?: string;
   tunneled?: boolean;
@@ -137,6 +139,8 @@ export interface ProbeResult {
   url: string;
   ok: boolean;
   status?: ProbeStatus;
+  /** True when the endpoint answered HTTP 200 with an unverified shell (e.g. login HTML) rather than a real health verdict; must not page as down. */
+  unverified?: boolean;
   code: number;
   latencyMs: number;
   error: string | null;
@@ -276,7 +280,7 @@ export interface EdgeHubStateRpc {
   markStuckAlertsTold(seqs: number[], sources: string[], nowMs: number): Promise<StuckAlertsTold>;
   restoreStuckAlertsTold(before: StuckAlertsTold): Promise<void>;
   claimCreateRetry(sourceKey: string, intentId: string): Promise<boolean>;
-  queueTelegramRetry(text: string): Promise<void>;
+  queueTelegramRetry(text: string): Promise<boolean>;
   requeueTelegramRetries(texts: string[]): Promise<void>;
   takeTelegramRetries(): Promise<{ texts: string[]; dropped: number }>;
   tunnelOutage(id: string, nowMs?: number): Promise<"down" | "degraded" | null>;
