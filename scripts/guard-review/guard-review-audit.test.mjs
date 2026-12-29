@@ -187,3 +187,70 @@ test('ADV-GOV-01 + AUT-GOV-11d: undated claude.ai links always fail closed; plai
     );
   }
 });
+
+test('ADV-GOV-02: hasOwnerWords rejects non-merge/opposite-intent phrases, wrong quoted SHA, and bare-word repo fillers while accepting owner/repo and comma-please', () => {
+  const cutoff = '2026-12-27T11:00:00Z';
+  const selfReview = comment(`SELF-REVIEW: PASS ${HEAD}\nREVIEWER: agent-one`, {
+    user: { login: 'shared-login', type: 'User' },
+  });
+
+  // All 14 non-merge & opposite-intent phrases must fail closed on both hasOwnerWords and OWNER-OVERRIDE.
+  for (const rejected of [
+    'Approve review of PR 7',
+    'Go ahead with review of PR 7',
+    'Proceed with the review of PR 7',
+    'Go ahead with testing PR 7',
+    'Approve reviewing PR 7',
+    'Go ahead with reverting PR 7',
+    'Approve reverting PR 7',
+    'Go ahead with blocking PR 7',
+    'Go ahead with pausing PR 7',
+    'Go ahead with dropping PR 7',
+    'Proceed with deleting PR 7',
+    'Proceed with auditing PR 7',
+    'Approve deferring PR 7',
+    'Approve drafting PR 7',
+    // Bare English single-word token before PR is not a valid repo identifier.
+    'Approve scrutinizing PR 7',
+    // Mismatched quoted SHA fails closed even when OWNER-APPROVAL carries current HEAD.
+    `Approve edge-platform PR #7 at ${OLD.slice(0, 7)}`,
+    `Approve BigSimmo/edge-platform PR #7 at ${OLD}`,
+    `Yes, merge PR 7 at ${OLD.slice(0, 12)}`,
+  ]) {
+    assert.equal(hasOwnerWords([mkWords(rejected)], [], HEAD, cutoff, 7), false, `ownerWords rejected: ${rejected}`);
+    const ov = comment(
+      `OWNER-OVERRIDE: ${HEAD}\nJOSH-WORDS: "${rejected}" (27 Dec 2026 20:00 AWST)`,
+      { created_at: '2026-12-27T12:05:00Z', user: { login: 'shared-login', type: 'User' } },
+    );
+    assert.equal(
+      evaluate({ pr: pr(), files: ['src/security.ts'], comments: [ov, selfReview], reviews: [], config }).state,
+      'failure',
+      `override rejected: ${rejected}`,
+    );
+  }
+
+  // Zero-friction legitimate phrasings: comma before please/now/only, owner/repo identifier, matching SHA.
+  for (const accepted of [
+    'Yes, merge PR 7, please',
+    'Yes, merge PR 7, now',
+    'Yes, merge PR 7, only',
+    'Approve BigSimmo/edge-platform PR #7',
+    `Approve BigSimmo/edge-platform PR #7 at ${HEAD.slice(0, 7)}`,
+    `Approve BigSimmo/edge-platform PR #7 at ${HEAD}`,
+    `Approve edge-platform PR #7 at ${HEAD.slice(0, 7)}`,
+    'Yes, merge edge-platform PR #7, please',
+  ]) {
+    assert.equal(hasOwnerWords([mkWords(accepted)], [], HEAD, cutoff, 7), true, `ownerWords accepted: ${accepted}`);
+  }
+
+  // Comma before please also works on OWNER-OVERRIDE.
+  const commaOverride = comment(
+    `OWNER-OVERRIDE: ${HEAD}\nJOSH-WORDS: "Yes, merge PR 7, please" (27 Dec 2026 20:00 AWST)`,
+    { created_at: '2026-12-27T12:05:00Z', user: { login: 'shared-login', type: 'User' } },
+  );
+  assert.equal(
+    evaluate({ pr: pr(), files: ['src/security.ts'], comments: [commaOverride, selfReview], reviews: [], config }).state,
+    'success',
+    'override accepts comma-please',
+  );
+});

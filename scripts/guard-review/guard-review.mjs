@@ -58,6 +58,11 @@ const GRANT_EXCLUSION_RE = /\b(?:skip|close|leave|ignore|instead|except|only|apa
 const PR_SEP = String.raw`(?:\s*,\s*(?:and|&)\s*|\s*,\s*|\s+(?:and|&)\s+)`;
 const PR_ITEM = String.raw`(?:(?:prs?|pull requests?)\s*)?#?\d+`;
 const PR_LIST = `${PR_ITEM}(?:${PR_SEP}${PR_ITEM})*`;
+const NON_MERGE_STEP_RE = /\b(?:review|reviewing|test|testing|audit|auditing|comment|commenting|read|reading)\b/i;
+const EXPLICIT_MERGE_VERB_RE = /\b(?:merge|merging|override|overriding)\b/i;
+// Strict repo identifier: must contain a hyphen (e.g. edge-platform) or slash (e.g. BigSimmo/edge-platform),
+// never a bare English word or action gerund such as "reverting" or "blocking".
+const REPO_ID_RE = String.raw`(?:[a-z0-9._]+-[a-z0-9._-]+|[a-z0-9._-]+\/[a-z0-9._-]+)`;
 // The whole sentence must be the grant. A later clause such as "PR 7 is broken", "revert PR 7",
 // "fixes #7", or "as soon as CI is green" is not permission for that PR.
 const WHOLE_GRANT_RE = new RegExp(
@@ -72,12 +77,15 @@ const WHOLE_GRANT_RE = new RegExp(
   String.raw`merge)` +
   String.raw`(?:\s+(?:to|for|on|of|the|this|that|and|merge|override|review|blockers?))*` +
   String.raw`\s+(` + PR_LIST + String.raw`)` +
-  String.raw`(?:\s+(?:please|now))?[.!]?$`,
+  String.raw`(?:\s+at\s+([0-9a-f]{7,40}))?` +
+  String.raw`(?:,?\s+(?:please|now))?[.!]?$`,
   'i',
 );
 const listHasNumber = (listText, number) =>
   (String(listText ?? '').match(/\d+/g) || []).some((n) => Number(n) === Number(number));
-const grantsOverride = (words, number) => {
+const quotedShaMatchesHead = (quotedSha, head) =>
+  !quotedSha || (typeof head === 'string' && head.length > 0 && head.toLowerCase().startsWith(quotedSha.toLowerCase()));
+const grantsOverride = (words, number, head = '') => {
   const text = String(words ?? '').trim().replace(/\s+/g, ' ');
   const named = listHasNumber(GRANT_RE.exec(text)?.[1], number);
   if (named) return true;
@@ -86,46 +94,49 @@ const grantsOverride = (words, number) => {
   }
   const match = WHOLE_GRANT_RE.exec(text);
   if (!match) return false;
-  // Permission to review or test the PR is a different step from overriding the review gate.
-  if (/\b(?:review|test|comment|read)\b/i.test(text) && !/\b(?:merge|override|overriding)\b/i.test(text)) return false;
+  // Permission to review, test, audit, comment on, or read the PR is not permission to override/merge it.
+  if (NON_MERGE_STEP_RE.test(text) && !EXPLICIT_MERGE_VERB_RE.test(text)) return false;
   // Typed permission can settle a review blocker. It cannot authorise a force-push, an admin merge, or a push to main.
   if (/\bforce[\s._-]?push\b/i.test(text) || /\badmin[\s._-]?merge\b/i.test(text) || (/\bpush\b/i.test(text) && /\bmain\b/i.test(text))) {
     return false;
   }
+  if (!quotedShaMatchesHead(match[2], head)) return false;
   return listHasNumber(match[1], number);
 };
-const OWNER_APPROVAL_EXCLUSION_RE = /\b(?:skip|close|closing|leave|ignore|instead|except|apart from|excluding|without)\b|\bbut\s+(?:not|check|wait|hold|first|leave|skip|don'?t)\b/i;
+const OWNER_APPROVAL_EXCLUSION_RE = /\b(?:skip|close|closing|leave|ignore|instead|except|apart from|excluding|without|revert|reverted|reverting|block|blocked|blocking|pause|paused|pausing|drop|dropped|dropping|delete|deleted|deleting|defer|deferred|deferring|draft|drafted|drafting)\b|\bbut\s+(?:not|check|wait|hold|first|leave|skip|don'?t)\b/i;
 // Whole-sentence grant for owner-words paths: preserves #233's whole-sentence protection against wrong-PR clauses
 // ("Merge PR 9, revert PR 7") and conditionals ("merge PR 7 as soon as CI is green") while accepting Josh's plain
 // grants ("Yes, merge 7", "merge PRs 5, 6, and 7", "approved, merge PR 7", "go ahead with PR 7", "Yes, merge PR 7 only",
-// and "Approve <repo> PR #7 at <sha>").
+// "Yes, merge PR 7, please", and "Approve <repo> PR #7 at <sha>").
 const WHOLE_OWNER_GRANT_RE = new RegExp(
   String.raw`^(?:(?:yes|yep|yeah|ok|okay|sure|approved|go ahead)[,.!:]?\s+(?:(?:and|to)\s+)?)?(?:please\s+)?(?:` +
   String.raw`(?:i )?approve[ds]?(?: merging| merge(?: of)?)?|` +
   String.raw`go ahead with|` +
   String.raw`proceed with|` +
   String.raw`merge|ship|land|apply)` +
-  String.raw`(?:\s+(?:to|for|on|of|the|this|that|and|merge|override|review|blockers?))*` +
-  String.raw`(?:\s+[a-z0-9._-]+(?=\s+(?:prs?|pull requests?|#)))?` +
+  String.raw`(?:\s+(?:to|for|on|of|the|this|that|and|merge|override|blockers?))*` +
+  String.raw`(?:\s+` + REPO_ID_RE + String.raw`(?=\s+(?:prs?|pull requests?|#)))?` +
   String.raw`\s+(` + PR_LIST + String.raw`)` +
-  String.raw`(?:\s+at\s+[0-9a-f]{7,40})?` +
-  String.raw`(?:\s+(?:only|please|now))?[.!]?$`,
+  String.raw`(?:\s+at\s+([0-9a-f]{7,40}))?` +
+  String.raw`(?:,?\s+(?:only|please|now))?[.!]?$`,
   'i',
 );
-const grantsOwnerWords = (words, number) => {
+const grantsOwnerWords = (words, number, head = '') => {
   if (!number) return false;
   const text = String(words ?? '').trim().replace(/\s+/g, ' ');
   if (!text) return false;
-  if (grantsOverride(text, number)) return true;
+  if (grantsOverride(text, number, head)) return true;
   if (text.includes('?') || RELAYED_GRANT_RE.test(text) || REFUSAL_RE.test(plainQuotes(text))
       || GRANT_CONDITION_RE.test(text) || OWNER_APPROVAL_EXCLUSION_RE.test(plainQuotes(text))) {
     return false;
   }
+  if (NON_MERGE_STEP_RE.test(text) && !EXPLICIT_MERGE_VERB_RE.test(text)) return false;
   if (/\bforce[\s._-]?push\b/i.test(text) || /\badmin[\s._-]?merge\b/i.test(text) || (/\bpush\b/i.test(text) && /\bmain\b/i.test(text))) {
     return false;
   }
   const match = WHOLE_OWNER_GRANT_RE.exec(text);
   if (!match) return false;
+  if (!quotedShaMatchesHead(match[2], head)) return false;
   return listHasNumber(match[1], number);
 };
 // Two rounds at most (Josh, 22 Dec 2026 22:36 AWST). Once two commits have had an independent verdict and the last one
@@ -366,12 +377,12 @@ export function ownerWordsPaths(files, config) {
 // Josh's words on an owner-words path must carry a real date, no later than the comment or review that quotes them, and
 // must not read as a refusal or a question ("no", "do not merge", "wait?"). The words are still copied in, not proven.
 // Curly and look-alike apostrophes are read as a plain one first, so "don’t merge" is a refusal, as is any "n't".
-const REFUSAL_RE = /\?|n't\b|\b(?:no|not|nope|dont|wont|cant|cannot|never|stop|wait|hold|holding|held|reject|rejected|refuse|refused|decline|declined|deny|denied|cancel|cancelled|canceled|revoke|revoked|if|unless|except|maybe|later|pending|after|when|once|assuming|provided|before|until|unsure)\b/i;
+const REFUSAL_RE = /\?|n't\b|\b(?:no|not|nope|dont|wont|cant|cannot|never|stop|wait|hold|holding|held|reject|rejected|refuse|refused|decline|declined|deny|denied|cancel|cancelled|canceled|revoke|revoked|revert|reverted|reverting|block|blocked|blocking|pause|paused|pausing|drop|dropped|dropping|delete|deleted|deleting|defer|deferred|deferring|draft|drafted|drafting|if|unless|except|maybe|later|pending|after|when|once|assuming|provided|before|until|unsure)\b/i;
 const plainQuotes = (text) => String(text).replace(/[\u2018\u2019\u201b\u02bc\u2032\uff07`\u00b4]/g, "'");
-const ownerWordsLine = (ls, postedAt, cutoff = '', number = 0) => ls.some((l) => {
+const ownerWordsLine = (ls, postedAt, cutoff = '', number = 0, head = '') => ls.some((l) => {
   const m = JOSH_WORDS_RE.exec(l);
   if (!m || REFUSAL_RE.test(plainQuotes(m[1]))) return false;
-  if (!grantsOwnerWords(m[1], number)) return false;
+  if (!grantsOwnerWords(m[1], number, head)) return false;
   const posted = Date.parse(postedAt || '');
   if (cutoff) {
     const cut = Date.parse(cutoff);
@@ -400,7 +411,7 @@ export function hasOwnerWords(comments, reviews, head, cutoff = '', number = 0) 
     if (requestsChanges(c.body)) return false;
     if (cutoff && !(Date.parse(c.created_at || '') > Date.parse(cutoff))) return false;
     const ls = lines(c.body);
-    if (!ownerWordsLine(ls, c.created_at, cutoff, number)) return false;
+    if (!ownerWordsLine(ls, c.created_at, cutoff, number, head)) return false;
     return ls.some((l) => {
       const m = OWNER_APPROVAL_RE.exec(l) || APPROVE_RE.exec(l);
       return Boolean(m) && shaMatches(m[1].toLowerCase(), head);
@@ -414,7 +425,7 @@ export function hasOwnerWords(comments, reviews, head, cutoff = '', number = 0) 
     if (cutoff && !(Date.parse(r.submitted_at || '') > Date.parse(cutoff))) return false;
     if (r.commit_id && !shaMatches(r.commit_id.toLowerCase(), head)) return false;
     const ls = lines(r.body);
-    if (!ownerWordsLine(ls, r.submitted_at, cutoff, number)) return false;
+    if (!ownerWordsLine(ls, r.submitted_at, cutoff, number, head)) return false;
     if (r.state === 'APPROVED' && shaMatches((r.commit_id || '').toLowerCase(), head)) return true;
     return ls.some((l) => {
       const m = OWNER_APPROVAL_RE.exec(l) || APPROVE_RE.exec(l);
@@ -537,7 +548,7 @@ export function ownerOverride(comments, head, author, after = '', number = 0) {
     const ls = lines(c.body);
     if (!ls.some((l) => {
       const m = JOSH_WORDS_RE.exec(l);
-      if (!m || !grantsOverride(m[1], number)) return false;
+      if (!m || !grantsOverride(m[1], number, head)) return false;
       const spoken = spokenAt(m);
       return spoken > last && spoken <= posted;
     })) return false;
