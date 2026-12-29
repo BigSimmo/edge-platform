@@ -87,6 +87,63 @@ const FILE_PROVENANCE_FIELDS: ReadonlySet<string> = new Set([
   "key", "r2_key", "source_key", "file", "filename", "file_name", "source_file", "source_path", "path", "file_path", "original_path", "drive_path",
 ]);
 
+function hexByte(value: string, offset: number): number {
+  return parseInt(value.slice(offset + 1, offset + 3), 16);
+}
+
+/**
+ * Decodes valid RFC 3629 UTF-8 sequences inside a contiguous `%XX` run while keeping malformed,
+ * overlong, surrogate, out-of-range, or truncated bytes literal (never stripping them, so
+ * malformed provenance keys cannot collapse into a `namesAFile` match).
+ */
+function decodeValidUtf8Run(run: string): string {
+  const len = run.length;
+  let out = "";
+  let i = 0;
+  while (i < len) {
+    const b0 = hexByte(run, i);
+    if (b0 <= 0x7f) {
+      out += String.fromCharCode(b0);
+      i += 3;
+      continue;
+    }
+    if (b0 >= 0xc2 && b0 <= 0xdf && i + 6 <= len) {
+      const b1 = hexByte(run, i + 3);
+      if ((b1 & 0xc0) === 0x80) {
+        out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
+        i += 6;
+        continue;
+      }
+    } else if (b0 >= 0xe0 && b0 <= 0xef && i + 9 <= len) {
+      const b1 = hexByte(run, i + 3);
+      const b2 = hexByte(run, i + 6);
+      if ((b1 & 0xc0) === 0x80 && (b2 & 0xc0) === 0x80 && (b0 !== 0xe0 || b1 >= 0xa0) && (b0 !== 0xed || b1 <= 0x9f)) {
+        out += String.fromCharCode(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f));
+        i += 9;
+        continue;
+      }
+    } else if (b0 >= 0xf0 && b0 <= 0xf4 && i + 12 <= len) {
+      const b1 = hexByte(run, i + 3);
+      const b2 = hexByte(run, i + 6);
+      const b3 = hexByte(run, i + 9);
+      if (
+        (b1 & 0xc0) === 0x80 &&
+        (b2 & 0xc0) === 0x80 &&
+        (b3 & 0xc0) === 0x80 &&
+        (b0 !== 0xf0 || b1 >= 0x90) &&
+        (b0 !== 0xf4 || b1 <= 0x8f)
+      ) {
+        out += String.fromCodePoint(((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f));
+        i += 12;
+        continue;
+      }
+    }
+    out += run.slice(i, i + 3);
+    i += 3;
+  }
+  return out;
+}
+
 function decodeOnce(value: string): string {
   try {
     return decodeURIComponent(value);
@@ -96,7 +153,7 @@ function decodeOnce(value: string): string {
       try {
         return decodeURIComponent(run);
       } catch {
-        return run.replace(/%[0-7][0-9a-fA-F]/g, (byte) => decodeURIComponent(byte));
+        return decodeValidUtf8Run(run);
       }
     });
   }
@@ -187,14 +244,15 @@ function stripStemExtensions(value: string): string {
   return end === value.length ? value : value.slice(0, end);
 }
 
+/** Linear copy-suffix strip; also closes embedded line-terminator bypasses left by `/__c_\d+.*$/`. */
+function stripCopySuffix(value: string): string {
+  const match = /__c_\d+/.exec(value);
+  return match ? value.slice(0, match.index) : value;
+}
+
 /** One part of a path or name, without its folder labels, file ending, copy number or code. */
 export const stemOf = (segment: string) =>
-  stripStemExtensions(
-    segment
-      .trim()
-      .toLowerCase()
-      .replace(/__c_\d+.*$/, ""),
-  )
+  stripStemExtensions(stripCopySuffix(segment.trim().toLowerCase()))
     .replace(/[\s-]+/g, "_")
     .replace(STORAGE_PREFIX, "")
     .replace(/^copy_of_/, "")
