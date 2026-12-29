@@ -23,7 +23,7 @@ import {
 import { ensureOpsSchema, logMonitorHistory, logWebhookAudit } from "./opsDb";
 import { transcribeAndStructureVoice } from "./voice";
 import { sendApprovalChatAction } from "./telegram";
-import { heldByStop, KV_SAME_KEY_WAIT_MS, readEstopState, releaseGlobalEstop, resumeButtonData, setGlobalEstop, STOP_CHANGED, STOP_NOT_SET, STOP_UNREADABLE } from "./estop";
+import { heldByStop, KV_SAME_KEY_WAIT_MS, readEstopState, readStopGate, releaseGlobalEstop, resumeButtonData, setGlobalEstop, STOP_CHANGED, STOP_NOT_SET, STOP_UNREADABLE } from "./estop";
 
 const MAX_TELEGRAM_AUDIO_BYTES = 8 * 1024 * 1024;
 const KILL_SWITCH_KEY = "config:remote_pc_bridge_enabled";
@@ -241,7 +241,7 @@ async function buildStatusCard(env: Env, recheck: boolean): Promise<string> {
   const [summary, killSwitch, estop, crashes] = await Promise.all([
     state.getSummary(),
     readKillSwitchState(env),
-    readEstopState(env),
+    readStopGate(env),
     getD124hCrashCounts(env),
   ]);
 
@@ -256,7 +256,9 @@ async function buildStatusCard(env: Env, recheck: boolean): Promise<string> {
   const estopText = estop.corrupt
     ? `CORRUPT (STOP — fail-closed: ${estop.reason})`
     : estop.stopped
-      ? `ACTIVE (${estop.state?.mode || "until_cleared"}, ${estop.effective_expiry ? `expires ${estop.effective_expiry}` : "holds until you lift it"})`
+      ? !estop.state?.active || estop.expired
+        ? `ACTIVE (${estop.reason || "stop just pressed, or newest stop could not be checked"})`
+        : `ACTIVE (${estop.state.mode || "until_cleared"}, ${estop.effective_expiry ? `expires ${estop.effective_expiry}` : "holds until you lift it"})`
       : "CLEAR";
   const killText = killSwitch.remote_pc_bridge_enabled ? "ENABLED" : "PAUSED (KILLED)";
   const crashText = crashes.available
@@ -645,11 +647,13 @@ export async function handleBotMessage(env: Env, msgObj: Record<string, unknown>
       return jsonResponse({ ok: true, handled: "status" });
     }
     case "stop": {
-      const current = await readEstopState(env);
+      const current = await readStopGate(env);
       const currentLabel = current.corrupt
         ? "CORRUPT (STOP)"
         : current.stopped
-          ? `ACTIVE (${current.state?.stop_id || "estop"})`
+          ? !current.state?.active || current.expired
+            ? `ACTIVE (${current.reason || "pending/unchecked"})`
+            : `ACTIVE (${current.state.stop_id || "estop"})`
           : "CLEAR";
       const customReason = redactSecrets(arg.trim()).slice(0, 300);
       let confirmData = "bot:estop:stop:confirm";

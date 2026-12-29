@@ -1932,6 +1932,190 @@ describe("Telegram Bot Commands & Voice Notes (DM-locked)", () => {
     }
   });
 
+  it("shows ACTIVE with reason on /status and /stop during KV lag or DO fault while keeping /go on readEstopState", async () => {
+    const live = createMemoryKV();
+    let staleValue: string | null | undefined = undefined;
+    let faultRecentStop = false;
+    const kv = {
+      ...live,
+      async get(k: string) {
+        if (k === ESTOP_KV_KEY && staleValue !== undefined) return staleValue;
+        return live.get(k);
+      },
+    } as unknown as KVNamespace;
+    const { env } = createFakeEnv({
+      TELEGRAM_APPROVAL_CHAT_ID: "7094862245",
+      OAUTH_KV: kv,
+      SS_TELEGRAM_APPROVAL_BOT_TOKEN: { async get() { return "222:APPROVAL_BOT"; } },
+    });
+    const realHubState = env.HUB_STATE;
+    env.HUB_STATE = {
+      idFromName: (name: string) => realHubState.idFromName(name),
+      get: (id: DurableObjectId) => {
+        const stub = realHubState.get(id) as unknown as Record<string, unknown> & { recentStop(): Promise<string | null> };
+        return new Proxy(stub, {
+          get(target, prop, receiver) {
+            if (prop === "recentStop" && faultRecentStop) {
+              return async () => {
+                throw new Error("do down");
+              };
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        }) as unknown as DurableObjectStub;
+      },
+    } as unknown as DurableObjectNamespace;
+
+    const sent: Array<Record<string, unknown>> = [];
+    const origFetch = globalThis.fetch;
+    const reason = "A stop was just pressed, or the newest stop could not be checked";
+    const who = { chat: { id: 7094862245 }, from: { id: 7094862245 } };
+    const send = async (text: string) => {
+      const res = await handleTelegramWebhook(tgReq({ message: { message_id: 1, ...who, text } }), env);
+      assert.equal(res.status, 200);
+      return { body: (await res.json()) as { ok?: boolean; handled?: string; stopped?: boolean }, msg: sent.at(-1)! };
+    };
+    const assertNoGoButton = (msg: Record<string, unknown>) => {
+      assert.match(String(msg.text), /isn't on, so nothing was changed/);
+      assert.doesNotMatch(JSON.stringify(msg), /bot:estop:go:confirm/);
+    };
+
+    try {
+      globalThis.fetch = async (_input, init) => {
+        sent.push(JSON.parse(String(init?.body || "{}")) as Record<string, unknown>);
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200 });
+      };
+
+      // Capture an expired timed stop before any until_cleared stop is recorded in DO.
+      const expiredSetup = await setGlobalEstop(env, {
+        setBy: "test",
+        source: "edge-api",
+        durationMs: 60_000,
+        nowMs: Date.now() - 120_000,
+      });
+      assert.ok(expiredSetup.ok);
+      const expiredJson = (await live.get(ESTOP_KV_KEY))!;
+      const expiredStopId = expiredSetup.state.stop_id;
+      const expiredIso = expiredSetup.state.expires_at!;
+
+      // Active non-expired stop still renders mode/expiry on /status and stop_id on /stop.
+      const activeStop = await setGlobalEstop(env, { setBy: "test", source: "telegram" });
+      assert.ok(activeStop.ok);
+      assert.match(String((await send("/status")).msg.text), /Global ESTOP: ACTIVE \(until_cleared, holds until you lift it\)/);
+      assert.match(String((await send("/stop")).msg.text), new RegExp(`Global ESTOP is currently ACTIVE \\(${activeStop.state.stop_id}\\)\\.`));
+
+      // Lift it and capture the released record; then press a newer stop so DO is ahead of stale KV reads.
+      const rel = await releaseGlobalEstop(env, {
+        releasedBy: "josh",
+        source: "telegram",
+        expectTag: await estopResumeTag(await readEstopState(env)),
+      });
+      assert.ok(rel.ok);
+      const releasedJson = (await live.get(ESTOP_KV_KEY))!;
+      const releasedStopId = rel.state.stop_id;
+      const newerStop = await setGlobalEstop(env, { setBy: "test", source: "telegram" });
+      assert.ok(newerStop.ok);
+
+      // 1. KV lag: clear KV (null).
+      staleValue = null;
+      assert.equal((await readEstopState(env)).stopped, false);
+      const clearStatus = String((await send("/status")).msg.text);
+      assert.ok(clearStatus.includes(`Global ESTOP: ACTIVE (${reason})`), clearStatus);
+      assert.doesNotMatch(clearStatus, /Global ESTOP: CLEAR|until_cleared|holds until you lift it/);
+      const clearStop = String((await send("/stop")).msg.text);
+      assert.ok(clearStop.includes(`Global ESTOP is currently ACTIVE (${reason}).`), clearStop);
+      assert.doesNotMatch(clearStop, /CLEAR/);
+      const clearGo = await send("/go");
+      assert.equal(clearGo.body.stopped, false);
+      assertNoGoButton(clearGo.msg);
+
+      // 2. KV lag: previously released stop (!state.active).
+      staleValue = releasedJson;
+      const relEval = await readEstopState(env);
+      assert.equal(relEval.stopped, false);
+      assert.equal(relEval.state?.active, false);
+      const relStatus = String((await send("/status")).msg.text);
+      assert.ok(relStatus.includes(`Global ESTOP: ACTIVE (${reason})`), relStatus);
+      assert.doesNotMatch(relStatus, /Global ESTOP: CLEAR|until_cleared|holds until you lift it|expires /);
+      const relStop = String((await send("/stop")).msg.text);
+      assert.ok(relStop.includes(`Global ESTOP is currently ACTIVE (${reason}).`), relStop);
+      assert.ok(!relStop.includes(releasedStopId), relStop);
+      const relGo = await send("/go");
+      assert.equal(relGo.body.stopped, false);
+      assertNoGoButton(relGo.msg);
+
+      // 3. KV lag: expired timed stop (expired === true, stale mode/effective_expiry/stop_id).
+      staleValue = expiredJson;
+      const expEval = await readEstopState(env);
+      assert.equal(expEval.stopped, false);
+      assert.equal(expEval.expired, true);
+      assert.equal(expEval.state?.mode, "timed");
+      const expStatus = String((await send("/status")).msg.text);
+      assert.ok(expStatus.includes(`Global ESTOP: ACTIVE (${reason})`), expStatus);
+      assert.doesNotMatch(expStatus, /Global ESTOP: CLEAR|timed/);
+      assert.ok(!expStatus.includes(expiredIso), expStatus);
+      const expStop = String((await send("/stop")).msg.text);
+      assert.ok(expStop.includes(`Global ESTOP is currently ACTIVE (${reason}).`), expStop);
+      assert.ok(!expStop.includes(expiredStopId), expStop);
+
+      // Clear DO recent stop, then verify DO fault (recentStop throws) fails closed on /status and /stop
+      // while /go still enforces NO_STOP_SET when KV is clear or released.
+      staleValue = undefined;
+      assert.ok(
+        (await releaseGlobalEstop(env, {
+          releasedBy: "josh",
+          source: "telegram",
+          expectTag: await estopResumeTag(await readEstopState(env)),
+        })).ok,
+      );
+      assert.match(String((await send("/status")).msg.text), /Global ESTOP: CLEAR/);
+
+      faultRecentStop = true;
+      for (const [label, snap, staleId] of [
+        ["clear", null, ""],
+        ["released", releasedJson, releasedStopId],
+        ["expired", expiredJson, expiredStopId],
+      ] as const) {
+        staleValue = snap;
+        const st = String((await send("/status")).msg.text);
+        assert.ok(st.includes(`Global ESTOP: ACTIVE (${reason})`), `${label}: ${st}`);
+        assert.doesNotMatch(st, /Global ESTOP: CLEAR|until_cleared|timed|holds until you lift it/);
+        if (label === "expired") assert.ok(!st.includes(expiredIso), st);
+
+        const sp = String((await send("/stop")).msg.text);
+        assert.ok(sp.includes(`Global ESTOP is currently ACTIVE (${reason}).`), `${label}: ${sp}`);
+        if (staleId) assert.ok(!sp.includes(staleId), `${label}: ${sp}`);
+
+        if (label !== "expired") {
+          const go = await send("/go");
+          assert.equal(go.body.stopped, false, label);
+          assertNoGoButton(go.msg);
+        }
+      }
+      faultRecentStop = false;
+
+      // HUB_STATE completely unavailable: /stop fails closed with reason; /go still rejects with NO_STOP_SET.
+      const savedHubState = env.HUB_STATE;
+      env.HUB_STATE = undefined as unknown as Env["HUB_STATE"];
+      for (const [label, snap, staleId] of [
+        ["clear", null, ""],
+        ["released", releasedJson, releasedStopId],
+      ] as const) {
+        staleValue = snap;
+        const sp = String((await send("/stop")).msg.text);
+        assert.ok(sp.includes(`Global ESTOP is currently ACTIVE (${reason}).`), `${label}: ${sp}`);
+        if (staleId) assert.ok(!sp.includes(staleId), `${label}: ${sp}`);
+
+        const go = await send("/go");
+        assert.equal(go.body.stopped, false, label);
+        assertNoGoButton(go.msg);
+      }
+      env.HUB_STATE = savedHubState;
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
   it("the hub's own record of the newest stop forgets only the stop that was lifted, and lapses after five minutes", async () => {
     const store = new Map<string, unknown>();
     const storage = { async get(k: string) { return store.get(k); }, async put(k: string, v: unknown) { store.set(k, v); }, async delete(k: string) { return store.delete(k); } };
