@@ -465,6 +465,13 @@ const ESTOP_GATED_MCP_TOOLS = new Set([
 
 // Matches family/name equivalences in src/switchboardStops.ts without conflating cloud vs local siblings.
 const AGENT_STOP_ALIASES: Record<string, readonly string[]> = {
+  // CLOUD_MCP_SETUP.md has OpenClaw Cloud send the bare "openclaw" label, so a stop on openclaw-cloud must reach it.
+  openclaw: ["openclaw-cloud"],
+  // Search-only labels belong to the same agents and also carry gated tools.
+  "openclaw-search": ["openclaw", "openclaw-cloud"],
+  "hermes-cloud-search": ["hermes-cloud", "hermes"],
+  "grok-search": ["grok", "grok-bot", "grokbot"],
+  "dot-search": ["dot"],
   "openclaw-cloud": ["openclaw"],
   "openclaw-local": ["openclaw"],
   "hermes-cloud": ["hermes"],
@@ -487,7 +494,8 @@ function expandAgentStopIds(rawClientHeader: string, clientProfile: string): str
     ids.add(id);
     for (const alias of AGENT_STOP_ALIASES[id] ?? []) ids.add(alias);
   };
-  add(clientProfile);
+  // openclaw-local shares the "openclaw" profile with its cloud sibling: use its own label only, which still adds "openclaw".
+  if (rawClientHeader !== "openclaw-local") add(clientProfile);
   if (rawClientHeader) add(rawClientHeader);
   return [...ids];
 }

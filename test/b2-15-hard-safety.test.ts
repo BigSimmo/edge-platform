@@ -311,6 +311,32 @@ describe("B2-15 hard-safety suite", () => {
     }
   });
 
+  it("SAFE-EST-05: a stop reaches the labels CLOUD_MCP_SETUP.md tells each cloud agent to send, and not its local sibling", async () => {
+    const cases: [stop: string, label: string, blocked: boolean][] = [
+      ["openclaw-cloud", "openclaw", true],
+      ["openclaw-cloud", "openclaw-search", true],
+      ["openclaw-cloud", "openclaw-local", false],
+      ["openclaw-local", "openclaw-local", true],
+      ["openclaw-local", "openclaw", false],
+      ["openclaw", "openclaw-local", true],
+      ["hermes-cloud", "hermes-cloud-search", true],
+      ["hermes-cloud", "hermes-local", false],
+      ["grok-bot", "grok-search", true],
+      ["codex", "openclaw", false],
+    ];
+    for (const [stop, label, blocked] of cases) {
+      const { kv } = memKV();
+      const env = {
+        OAUTH_KV: kv,
+        EDGE_HUB_TOKEN: TOKEN,
+        HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null }) },
+      } as unknown as Env;
+      assert.equal((await stopAgent(env, { agent: stop, setBy: "test" })).ok, true);
+      const res = await mcpCall(env, "edge_inbox_enqueue", { title: "t", body: "b" }, { "x-edge-client-id": label });
+      assert.equal(/estop_blocked \(agent_stopped\)/.test(res.result?.content?.[0]?.text ?? ""), blocked, `stop ${stop}, label ${label}`);
+    }
+  });
+
   it("SAFE-EST-07: rejects impossible calendar dates in estop records while accepting valid leap/offset timestamps", async () => {
     const makeRec = async (overrides: Record<string, unknown>) => {
       const base = {
