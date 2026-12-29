@@ -65,11 +65,17 @@ test('ADV-GOV-01: hasOwnerWords requires PR/grant binding and accepts Josh typed
     'I give explicit permission to force-push PR 7',
     'I give explicit permission to admin merge PR 7',
     'I give explicit permission to push PR 7 to main',
+    'Merge PR 9, revert PR 7',
+    'merge PR 7 as soon as CI is green',
+    'Approve PR 9; PR 7 is broken',
+    'Approve PR 9, fixes #7',
   ]) {
     assert.equal(hasOwnerWords([mkWords(text)], [], HEAD, cutoff, 7), false, text);
   }
   for (const text of [
     'Yes, merge PR 7',
+    'Yes, merge 7',
+    'merge PRs 5, 6, and 7',
     'Yes, merge PR 7 only',
     'override review on PR 7',
     'I give explicit permission to merge PR 7',
@@ -77,7 +83,8 @@ test('ADV-GOV-01: hasOwnerWords requires PR/grant binding and accepts Josh typed
     'you have my explicit permission to merge PR 7',
     'override the blocker and merge PR 7',
     'I give explicit permission to merge PRs 6 and 7',
-    'I approve the clinical filter update on PR 7',
+    'I approve PR 7',
+    `Approve edge-platform PR #7 at ${HEAD}`,
   ]) {
     assert.equal(hasOwnerWords([mkWords(text)], [], HEAD, cutoff, 7), true, text);
   }
@@ -138,11 +145,34 @@ test('ADV-GOV-01: hasOwnerWords requires created_at/submitted_at > cutoff and sp
   );
 });
 
-test('ADV-GOV-01 + AUT-GOV-11d: claude.ai links fail closed under cutoff; NOT_REVIEWER_NAMES rejected', () => {
+test('ADV-GOV-01 + AUT-GOV-11d: undated claude.ai links always fail closed; plain override grants accepted; NOT_REVIEWER_NAMES rejected', () => {
   const cutoff = '2026-12-27T11:00:00Z';
   const linked = mkWords('Yes, merge PR 7', 'https://claude.ai/chat/abc-123');
-  assert.equal(hasOwnerWords([linked], [], HEAD, '', 7), true);
-  assert.equal(hasOwnerWords([linked], [], HEAD, cutoff, 7), false);
+  assert.equal(hasOwnerWords([linked], [], HEAD, '', 7), false, 'claude.ai link rejected without cutoff');
+  assert.equal(hasOwnerWords([linked], [], HEAD, cutoff, 7), false, 'claude.ai link rejected with cutoff');
+  const linkedOverride = comment(
+    `OWNER-OVERRIDE: ${HEAD}\nJOSH-WORDS: "Yes, merge PR 7" (https://claude.ai/chat/abc-123)`,
+    { created_at: '2026-12-27T12:05:00Z', user: { login: 'shared-login', type: 'User' } },
+  );
+  const selfReview = comment(`SELF-REVIEW: PASS ${HEAD}\nREVIEWER: agent-one`, {
+    user: { login: 'shared-login', type: 'User' },
+  });
+  assert.equal(
+    evaluate({ pr: pr(), files: ['src/security.ts'], comments: [linkedOverride, selfReview], reviews: [], config }).state,
+    'failure',
+    'claude.ai link rejected on OWNER-OVERRIDE',
+  );
+  for (const plain of ['Yes, merge 7', 'merge PRs 5, 6, and 7']) {
+    const ov = comment(
+      `OWNER-OVERRIDE: ${HEAD}\nJOSH-WORDS: "${plain}" (27 Dec 2026 20:00 AWST)`,
+      { created_at: '2026-12-27T12:05:00Z', user: { login: 'shared-login', type: 'User' } },
+    );
+    assert.equal(
+      evaluate({ pr: pr(), files: ['src/security.ts'], comments: [ov, selfReview], reviews: [], config }).state,
+      'success',
+      `OWNER-OVERRIDE accepts ${plain}`,
+    );
+  }
   for (const badName of ['approved', 'none', 'lgtm', 'verified', 'na', 'request-changes', 'Approve']) {
     assert.equal(
       evaluate({
