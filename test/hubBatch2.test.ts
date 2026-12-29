@@ -153,4 +153,19 @@ describe("batch2 review fixes", () => {
     const recs = askRecords({ tiles: { agents: { items: [{ agent: "codex", observed: "ok", host: "h", note: "Patient: Jane Citizen admitted" }] } } });
     assert.doesNotMatch(JSON.stringify(recs), /Jane/);
   });
+  it("check-in host is screened by the patient filter while normal and empty hosts keep expected output", () => {
+    const normal = askRecords({ tiles: { agents: { items: [{ agent: "codex", observed: "ok", host: "josh-pc" }] } } });
+    assert.equal(normal[0].detail, "josh-pc");
+    const empty = askRecords({ tiles: { agents: { items: [{ agent: "codex", observed: "ok", host: "" }] } } });
+    assert.equal(empty[0].detail, "host not reported");
+    const missing = askRecords({ tiles: { agents: { items: [{ agent: "codex", observed: "ok" }] } } });
+    assert.equal(missing[0].detail, "host not reported");
+    const summary = { tiles: { agents: { items: [{ agent: "codex", observed: "ok", host: "Jane Citizen UMRN A1234567" }] } } };
+    const phiRecs = askRecords(summary);
+    assert.equal(phiRecs[0].detail, "[host withheld: possible patient detail]");
+    assert.doesNotMatch(JSON.stringify(phiRecs), /Jane|A1234567/);
+    const askRes = askHub(summary, "codex");
+    assert.equal(askRes.matches[0].detail, "[host withheld: possible patient detail]");
+    assert.doesNotMatch(JSON.stringify(askRes), /Jane|A1234567/);
+  });
 });
