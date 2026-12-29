@@ -12,11 +12,16 @@ export interface AskRecord { source: string; type: string; id: string; name: str
 const clean = (v: unknown, n: number): string => redactSecrets(String(v ?? "")).replace(/\s+/g, " ").trim().slice(0, n);
 const list = (v: unknown): Array<Record<string, unknown>> => (Array.isArray(v) ? v.filter((x) => x && typeof x === "object") as Array<Record<string, unknown>> : []);
 
-/** Free-text check-in notes: secret-redacted, and withheld entirely if the patient filter flags possible patient detail. */
-export function safeNote(v: unknown, n: number): string {
+/** Free-text check-in field: secret-redacted, and withheld entirely if the patient filter flags possible patient detail. */
+function safeField(v: unknown, n: number, withheld: string): string {
   const text = clean(v, n);
   if (!text) return "";
-  return checkStoreSendPatientData(text).blocked ? "[note withheld: possible patient detail]" : text;
+  return checkStoreSendPatientData(text).blocked ? withheld : text;
+}
+
+/** Free-text check-in notes: secret-redacted, and withheld entirely if the patient filter flags possible patient detail. */
+export function safeNote(v: unknown, n: number): string {
+  return safeField(v, n, "[note withheld: possible patient detail]");
 }
 
 export const ASK_CACHE_TTL_MS = 30_000;
@@ -46,7 +51,7 @@ export function askRecords(summary: Record<string, any>): AskRecord[] {
     }
   }
   for (const c of list(summary.tiles?.agents?.items)) {
-    out.push({ source: "check-ins", type: "agent", id: clean(c.agent, 60), name: clean(c.agent, 60), status: clean(c.observed, 12), detail: `${clean(c.host, 40) || "host not reported"}${c.note ? ` · ${safeNote(c.note, 120)}` : ""}` });
+    out.push({ source: "check-ins", type: "agent", id: clean(c.agent, 60), name: clean(c.agent, 60), status: clean(c.observed, 12), detail: `${safeField(c.host, 40, "[host withheld: possible patient detail]") || "host not reported"}${c.note ? ` · ${safeNote(c.note, 120)}` : ""}` });
   }
   for (const c of list(summary.tiles?.connections?.items)) {
     out.push({ source: "check-ins", type: "connection", id: clean(c.name, 60), name: clean(c.name, 60), status: clean(c.status, 12), detail: clean(c.via, 60) });
