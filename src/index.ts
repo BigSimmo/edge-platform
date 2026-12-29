@@ -237,6 +237,9 @@ export default {
     if ((method === "GET" || method === "POST") && path === "/api/approvals") {
       return await handleApprovals(request, env, url);
     }
+    if (method === "POST" && path === "/api/approvals/claim") {
+      return await handleApprovals(request, env, url);
+    }
     const refusal = /^\/api\/approvals\/([A-Za-z0-9][A-Za-z0-9_.:-]{0,127})\/refusal$/.exec(path);
     if (method === "POST" && refusal) return await handleApprovals(request, env, url, refusal[1]);
 
