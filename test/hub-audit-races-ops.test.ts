@@ -338,7 +338,7 @@ describe("hub audit races, validation, and ops hardening", () => {
     const { kv, resetCounts } = createMemoryKV();
     const stateStub = { async recentStop() { return null; } };
     const expiries = Array.from({ length: 12 }, (_, i) => ({
-      id: `renewals:item-${i}`,
+      id: `credentials:item-${i}`,
       expiresOn: `2026-12-${String(20 + i).padStart(2, "0")}`,
     }));
     let created = 0;

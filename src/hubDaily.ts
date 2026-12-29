@@ -49,9 +49,12 @@ export function perthDay(nowMs: number): string {
   return new Date(nowMs + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
+/** Personal/billing renewals belong in Todoist Renewals & bills + Google Calendar Subscriptions, never Paperclip (29 Dec 2026). */
+const isInfraExpiry = (id: string) => !id.startsWith("renewals:");
+
 export function expiryTasks(rows: RegistryChecks["expiries"], day: string): Task[] {
   // Soonest first, so the daily cap always takes the most urgent ones.
-  return [...rows].sort((a, b) => a.expiresOn.localeCompare(b.expiresOn)).flatMap(({ id, expiresOn }) => {
+  return [...rows].filter(({ id }) => isInfraExpiry(id)).sort((a, b) => a.expiresOn.localeCompare(b.expiresOn)).flatMap(({ id, expiresOn }) => {
     const days = (Date.parse(expiresOn) - Date.parse(day)) / DAY;
     if (days > 30) return [];
     const threshold = days <= 14 ? 14 : 30;
@@ -66,7 +69,7 @@ export function expiryTasks(rows: RegistryChecks["expiries"], day: string): Task
 
 /** A passed date left unchanged would never warn again, so say once a month that the list needs new dates. */
 export function outOfDateTask(rows: RegistryChecks["expiries"], day: string): Task[] {
-  const old = rows.filter(({ expiresOn }) => (Date.parse(expiresOn) - Date.parse(day)) / DAY < -7).map(({ id }) => id);
+  const old = rows.filter(({ id, expiresOn }) => isInfraExpiry(id) && (Date.parse(expiresOn) - Date.parse(day)) / DAY < -7).map(({ id }) => id);
   if (!old.length) return [];
   const month = day.slice(0, 7);
   return [{
