@@ -91,6 +91,32 @@ function createMemoryD1(): D1Database {
   } as unknown as D1Database;
 }
 
+/** The real hub state object over an in-memory database. */
+function createHubState(env: Env, db = new DatabaseSync(":memory:")): EdgeHubState {
+  const kvStore = new Map<string, unknown>();
+  const ctx = {
+    blockConcurrencyWhile<T>(fn: () => T): T { return fn(); },
+    storage: {
+      get: async (k: string) => kvStore.get(k),
+      put: async (k: string, v: unknown) => { kvStore.set(k, v); },
+      delete: async (k: string) => { kvStore.delete(k); },
+      transactionSync<T>(fn: () => T): T { return fn(); },
+      sql: {
+        exec(query: string, ...args: unknown[]) {
+          if (/CREATE TABLE/i.test(query)) {
+            db.exec(query);
+            return { toArray: () => [], one: () => undefined };
+          }
+          const s = db.prepare(query);
+          const rows = /^\s*(SELECT|PRAGMA|WITH)\b/i.test(query) ? s.all(...(args as [])) : (s.run(...(args as [])), []);
+          return { toArray: () => rows, one: () => rows[0] };
+        },
+      },
+    },
+  } as unknown as DurableObjectState;
+  return new EdgeHubState(ctx, env);
+}
+
 function createMemoryR2(): R2Bucket {
   const store = new Map<string, { data: Uint8Array; httpMetadata?: { contentType?: string } }>();
   return {
@@ -3058,7 +3084,7 @@ describe("Lane C hardening: D1 pruning, inbox TTL, /webhooks/cloudflare, opencla
     const oc = targets.find((t) => t.name === "openclaw-cloud");
     assert.equal(oc?.expectJsonOk, true);
     assert.equal(oc?.unverifiedOnHtml, true);
-    assert.equal(oc?.expectBodyIncludes, undefined);
+    assert.equal(oc?.expectBodyIncludes, "OpenClaw");
 
     const origFetch = globalThis.fetch;
     try {
@@ -3152,30 +3178,9 @@ describe("Lane C hardening: D1 pruning, inbox TTL, /webhooks/cloudflare, opencla
   it("unverified probe results stay unknown without down_alert, incident paging, or health-audit outage", async () => {
     const db = new DatabaseSync(":memory:");
     try {
-      const kvStore = new Map<string, unknown>();
-      const ctx = {
-        blockConcurrencyWhile<T>(fn: () => T): T { return fn(); },
-        storage: {
-          get: async (k: string) => kvStore.get(k),
-          put: async (k: string, v: unknown) => { kvStore.set(k, v); },
-          delete: async (k: string) => { kvStore.delete(k); },
-          transactionSync<T>(fn: () => T): T { return fn(); },
-          sql: {
-            exec(query: string, ...args: unknown[]) {
-              if (/CREATE TABLE/i.test(query)) {
-                db.exec(query);
-                return { toArray: () => [], one: () => undefined };
-              }
-              const s = db.prepare(query);
-              const rows = /^\s*(SELECT|PRAGMA|WITH)\b/i.test(query) ? s.all(...(args as [])) : (s.run(...(args as [])), []);
-              return { toArray: () => rows, one: () => rows[0] };
-            },
-          },
-        },
-      } as unknown as DurableObjectState;
       const opsDb = createMemoryD1();
       const { env: baseEnv } = createFakeEnv({ OPS_DB: opsDb, TELEGRAM_BOT_TOKEN: "t", TELEGRAM_CHAT_ID: "123" });
-      const state = new EdgeHubState(ctx, baseEnv);
+      const state = createHubState(baseEnv, db);
       const env = {
         ...baseEnv,
         HUB_STATE: { idFromName: () => "primary", get: () => state },
@@ -3203,6 +3208,12 @@ describe("Lane C hardening: D1 pruning, inbox TTL, /webhooks/cloudflare, opencla
       const incidentRes = await runRepairThenAlert(env, [unverified], Date.now());
       assert.equal(incidentRes?.repairs ?? 0, 0);
       assert.equal(incidentRes?.alerts ?? 0, 0);
+
+      // The retry list says whether it kept the message: 20 at most, and a repeat counts as kept.
+      for (let i = 0; i < 20; i++) assert.equal(await state.queueTelegramRetry(`m${i}`), true);
+      assert.equal(await state.queueTelegramRetry("m0"), true);
+      assert.equal(await state.queueTelegramRetry("one too many"), false);
+      await state.takeTelegramRetries();
 
       // Health audit workflow formats unverified as UNKNOWN and queues routine digest instead of outage page.
       const telegramSent: string[] = [];
@@ -3241,6 +3252,59 @@ describe("Lane C hardening: D1 pruning, inbox TTL, /webhooks/cloudflare, opencla
       }
     } finally {
       db.close();
+    }
+  });
+
+  it("ends an openclaw-cloud outage when its login page answers again, so the next outage still alerts", async () => {
+    const { env: baseEnv } = createFakeEnv({ OPS_DB: createMemoryD1(), TELEGRAM_BOT_TOKEN: "t", TELEGRAM_CHAT_ID: "123" });
+    const state = createHubState(baseEnv);
+    const env = { ...baseEnv, HUB_STATE: { idFromName: () => "primary", get: () => state } } as unknown as Env;
+    const target = buildMonitorTargets(env).find((t) => t.name === "openclaw-cloud")!;
+    const origFetch = globalThis.fetch;
+    const telegram: string[] = [];
+    let page = () => new Response("bad gateway", { status: 503 });
+    const login = () => new Response("<!DOCTYPE html><title>OpenClaw</title>", { status: 200, headers: { "content-type": "text/html" } });
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input instanceof Request ? input.url : input).startsWith("https://api.telegram.org/")) {
+        telegram.push(JSON.parse(String(init?.body)).text);
+        return Response.json({ ok: true, result: { message_id: 1 } });
+      }
+      return page();
+    }) as typeof fetch;
+    let now = Date.now();
+    const cycle = async () => runRepairThenAlert(env, [await probeEndpoint(target, env)], now += 5 * 60_000);
+    try {
+      assert.equal((await cycle())?.alerts, 1);
+      page = login;
+      assert.equal((await cycle())?.recovered, 1);
+      assert.match(telegram.at(-1)!, /^OK: monitor:openclaw-cloud is answering again, but its health can't be confirmed\.$/);
+      page = () => new Response("bad gateway", { status: 503 });
+      assert.equal((await cycle())?.alerts, 1);
+      page = login;
+      assert.equal((await cycle())?.recovered, 1);
+
+      // A blip that is over by the repair's re-check is not an outage.
+      const blip = await probeEndpoint({ ...target, url: "https://joshsimpson.me/" }, env);
+      const failed = { ...blip, ok: false, status: "down" as const, unverified: undefined, code: 503 };
+      assert.equal((await runRepairThenAlert(env, [failed], now += 5 * 60_000))?.alerts, 0);
+
+      // The monitor's own down flag is released the same way.
+      assert.equal((await state.updateMonitorResult(failed)).transition, "none");
+      assert.equal((await state.updateMonitorResult(failed)).transition, "down_alert");
+      const back = await state.updateMonitorResult(blip);
+      assert.equal(back.transition, "recovered_alert");
+      assert.equal(classifyMonitor(back.row, Date.now()), "unknown");
+      await state.updateMonitorResult(failed);
+      assert.equal((await state.updateMonitorResult(failed)).transition, "down_alert");
+
+      // A page that isn't OpenClaw's (say a parked domain) is still a failure.
+      page = () => new Response("<html><title>Parked Domain</title></html>", { status: 200, headers: { "content-type": "text/html" } });
+      const parked = await probeEndpoint(target, env);
+      assert.equal(parked.status, "down");
+      assert.equal(parked.unverified, undefined);
+      assert.match(parked.error || "", /Missing expected marker/);
+    } finally {
+      globalThis.fetch = origFetch;
     }
   });
 });

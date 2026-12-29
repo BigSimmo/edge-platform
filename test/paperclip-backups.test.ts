@@ -547,6 +547,40 @@ describe("Paperclip missed-backup alarm", () => {
     }
   });
 
+  it("BKP-DR-06: spaces the two state writes for KV's one-write-per-second limit, and keeps the recovery when the retry list is full", async () => {
+    for (const kept of [true, false]) {
+      const { kv, store } = memoryKV();
+      const origPut = kv.put.bind(kv);
+      let lastPut = -Infinity;
+      kv.put = (async (k: string, v: string) => {
+        if (performance.now() - lastPut < 1000) throw new Error("KV PUT failed: 429 Too Many Requests");
+        lastPut = performance.now();
+        await origPut(k, v);
+      }) as KVNamespace["put"];
+      const deps = env(bucket([{ key: "daily/new.tar.gz.age", hoursAgo: 1, size: 8_000_000 }]).r2, kv);
+      deps.HUB_STATE = {
+        idFromName: () => "primary",
+        get: () => ({ queueTelegramRetry: async () => kept }),
+      } as unknown as Env["HUB_STATE"];
+      store.set(PAPERCLIP_BACKUP_STATE_KEY, JSON.stringify({
+        alerted_problem: "stale",
+        alerted_key: "daily/old.tar.gz.age",
+        alerted_at: new Date(NOW).toISOString(),
+        alerted_uploaded_ms: NOW - 40 * HOUR,
+        last_result_ok: false,
+        last_checked_at: new Date(NOW).toISOString(),
+        last_newest_key: "daily/old.tar.gz.age",
+      }));
+      await withTelegram(async () => {
+        await checkPaperclipBackupFreshness(deps, { nowMs: NOW + HOUR });
+      }, false);
+      const saved = JSON.parse(store.get(PAPERCLIP_BACKUP_STATE_KEY)!);
+      assert.equal(saved.recovery_queued, false);
+      assert.equal(saved.last_result_ok, true);
+      assert.equal(saved.alerted_problem, kept ? null : "stale");
+    }
+  });
+
   it("follows R2 list pagination to find the newest object", async () => {
     const { kv } = memoryKV();
     const many = Array.from({ length: 25 }, (_, i) => ({

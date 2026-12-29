@@ -105,6 +105,7 @@ export function buildMonitorTargets(env: Env, auth?: MonitorAuthHeaders): ProbeT
       expectedStatuses: [200],
       expectJsonOk: true,
       unverifiedOnHtml: true,
+      expectBodyIncludes: "OpenClaw",
     },
     {
       name: "mail-mcp",
@@ -408,39 +409,36 @@ export async function probeEndpoint(target: ProbeTarget, env?: Env): Promise<Pro
 
     const needsJson = Boolean(target.expectJsonStatusOk || target.expectJsonOk || target.expectDeepHealth);
     if (ok && needsJson) {
-      const contentType = resp.headers.get("content-type") || "";
-      if (target.unverifiedOnHtml && /text\/html|application\/xhtml\+xml/i.test(contentType)) {
-        await resp.body?.cancel?.().catch(() => {});
-        ok = false;
-        unverified = true;
-        error = "Unverified HTML login response (JSON health endpoint not configured)";
-      } else {
-        try {
-          const rawText = await readCappedText(resp, 64 * 1024);
-          if (rawText === null) {
-            ok = false;
-            error = "Health JSON response too large";
-          } else if (target.unverifiedOnHtml && /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(rawText)) {
-            ok = false;
-            unverified = true;
-            error = "Unverified HTML login response (JSON health endpoint not configured)";
-          } else {
-            const body = JSON.parse(rawText) as { status?: string; ok?: boolean; com_ok?: boolean };
-            if (target.expectJsonStatusOk && body?.status !== "ok") {
-              ok = false;
-              error = `Health JSON status=${String(body?.status ?? "missing")}`;
-            } else if (target.expectDeepHealth && (body?.ok !== true || body?.com_ok !== true)) {
-              ok = false;
-              error = `Deep health ok=${String(body?.ok ?? "missing")} com_ok=${String(body?.com_ok ?? "missing")}`;
-            } else if (target.expectJsonOk && body?.ok !== true) {
-              ok = false;
-              error = `Health JSON ok=${String(body?.ok ?? "missing")}`;
-            }
-          }
-        } catch {
+      const htmlType = target.unverifiedOnHtml === true &&
+        /text\/html|application\/xhtml\+xml/i.test(resp.headers.get("content-type") || "");
+      try {
+        const rawText = await readCappedText(resp, htmlType ? REAL_ACTION_MAX_BODY_BYTES : 64 * 1024);
+        if (rawText === null) {
           ok = false;
-          error = "Invalid JSON health body";
+          error = "Health JSON response too large";
+        } else if (htmlType || (target.unverifiedOnHtml && /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(rawText))) {
+          ok = false;
+          // Only the service's own page is "unknown"; any other page (say a parked domain) is a failure.
+          unverified = !target.expectBodyIncludes || rawText.includes(target.expectBodyIncludes);
+          error = unverified
+            ? "Unverified HTML login response (JSON health endpoint not configured)"
+            : `Missing expected marker '${target.expectBodyIncludes}'`;
+        } else {
+          const body = JSON.parse(rawText) as { status?: string; ok?: boolean; com_ok?: boolean };
+          if (target.expectJsonStatusOk && body?.status !== "ok") {
+            ok = false;
+            error = `Health JSON status=${String(body?.status ?? "missing")}`;
+          } else if (target.expectDeepHealth && (body?.ok !== true || body?.com_ok !== true)) {
+            ok = false;
+            error = `Deep health ok=${String(body?.ok ?? "missing")} com_ok=${String(body?.com_ok ?? "missing")}`;
+          } else if (target.expectJsonOk && body?.ok !== true) {
+            ok = false;
+            error = `Health JSON ok=${String(body?.ok ?? "missing")}`;
+          }
         }
+      } catch {
+        ok = false;
+        error = "Invalid JSON health body";
       }
     } else if (ok && target.expectBodyIncludes) {
       try {
@@ -816,6 +814,11 @@ async function mostlyFailing(env: Env, targets: ReadonlySet<string>): Promise<st
   }
 }
 
+/** A login page shows the service is reachable again, not that it is healthy. */
+export function recoveredWords(r: ProbeResult | undefined): string {
+  return r?.unverified ? "is answering again, but its health can't be confirmed" : "recovered";
+}
+
 export async function runMonitorCycle(
   env: Env,
   options: { flushInboxIfHealthy?: boolean; notifyOnTransition?: boolean; repairThenAlert?: boolean; onLostAlert?: () => void } = {},
@@ -850,7 +853,7 @@ export async function runMonitorCycle(
         const msg = `RED: ${r.target} unreachable from Cloudflare Edge. Where: ${r.url} (code=${r.code}, err=${r.error || "timeout"}, failures=${row.consecutive_failures}).`;
         if (await sendTelegramAlert(env, msg, { category: "outage", retryRefused: true })) alertsSent.push(msg);
       } else if (transition === "recovered_alert") {
-        const msg = `OK: ${r.target} recovered. Where: ${r.url} (HTTP ${r.code}, ${r.latencyMs}ms).`;
+        const msg = `OK: ${r.target} ${recoveredWords(r)}. Where: ${r.url} (HTTP ${r.code}, ${r.latencyMs}ms).`;
         if (await sendTelegramAlert(env, msg, { category: "outage", retryRefused: true })) alertsSent.push(msg);
       }
     }

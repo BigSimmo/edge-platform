@@ -816,12 +816,15 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
     return true;
   }
 
-  async queueTelegramRetry(text: string): Promise<void> {
+  /** False when the list is full and the alert was not kept. */
+  async queueTelegramRetry(text: string): Promise<boolean> {
     const kept = (await this.ctx.storage.get<{ texts: string[]; dropped: number }>(TELEGRAM_RETRY)) ?? { texts: [], dropped: 0 };
-    if (kept.texts.includes(text)) return;
-    if (kept.texts.length < TELEGRAM_RETRY_MAX) kept.texts.push(text);
+    if (kept.texts.includes(text)) return true;
+    const room = kept.texts.length < TELEGRAM_RETRY_MAX;
+    if (room) kept.texts.push(text);
     else kept.dropped++;
     await this.ctx.storage.put(TELEGRAM_RETRY, kept);
+    return room;
   }
 
   /** Puts back alerts that were taken but not tried. */
@@ -977,13 +980,14 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
     let transition: "down_alert" | "recovered_alert" | "none" = "none";
 
     const retired = isRetiredMonitorTarget(res.target);
-    if (opts.lookOnly || retired || unverified) {
-      // leave the change unclaimed (retired/unverified targets never emit down or recovered alert transitions)
+    if (opts.lookOnly || retired) {
+      // leave the change unclaimed (and retired targets never emit alert transitions)
       if (retired) alertedDown = 0;
-    } else if (!res.ok && consecutiveFailures >= failuresBeforeAlert(res.target) && alertedDown === 0) {
+    } else if (!res.ok && !unverified && consecutiveFailures >= failuresBeforeAlert(res.target) && alertedDown === 0) {
       alertedDown = 1;
       transition = "down_alert";
-    } else if (res.ok && alertedDown === 1) {
+    } else if ((res.ok || unverified) && alertedDown === 1) {
+      // An unverified page is reachable, so it ends an outage already told; otherwise the next outage would be silent.
       alertedDown = 0;
       transition = "recovered_alert";
     }

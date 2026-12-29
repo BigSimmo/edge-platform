@@ -58,6 +58,8 @@ export async function checkHubSnapshotFreshness(env: Env, nowMs = Date.now()): P
 
 export type PaperclipBackupProblem = "binding_missing" | "no_backups" | "stale" | "too_small" | null;
 
+const KV_SAME_KEY_WRITE_GAP_MS = 1_100;
+
 export interface PaperclipBackupCheckResult {
   ok: boolean;
   problem: PaperclipBackupProblem;
@@ -266,6 +268,7 @@ export async function checkPaperclipBackupFreshness(
     toldSize >= PAPERCLIP_BACKUP_MIN_BYTES &&
     (result.newestSizeBytes ?? 0) < Math.max(PAPERCLIP_BACKUP_MIN_BYTES, toldSize * PAPERCLIP_BACKUP_MIN_SIZE_RATIO);
   let recoveryQueued = false;
+  let preWriteAt: number | null = null;
   const priorRecoveryQueued = prior?.recovery_queued === true;
   if (!result.ok) {
     if (!alreadyAlerted || collapsed) {
@@ -280,6 +283,7 @@ export async function checkPaperclipBackupFreshness(
       try {
         // Write-ahead KV flag FIRST: if this put throws, we never enqueue a retry (prevents duplicates).
         await env.OAUTH_KV.put(PAPERCLIP_BACKUP_STATE_KEY, JSON.stringify({ ...prior, recovery_queued: true }));
+        preWriteAt = performance.now();
         flagged = true;
       } catch {
         console.error("[paperclip-backups] failed to persist recovery_queued flag; skipping retry queue");
@@ -326,6 +330,11 @@ export async function checkPaperclipBackupFreshness(
       next.alerted_at = prior.alerted_at;
       next.alerted_uploaded_ms = prior.alerted_uploaded_ms ?? null;
       next.alerted_size_bytes = prior.alerted_size_bytes ?? null;
+    }
+    if (preWriteAt !== null) {
+      // KV refuses a second write to the same key within a second.
+      const waitMs = KV_SAME_KEY_WRITE_GAP_MS - (performance.now() - preWriteAt);
+      if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
     await env.OAUTH_KV.put(PAPERCLIP_BACKUP_STATE_KEY, JSON.stringify(next));
   }

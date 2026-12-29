@@ -14,6 +14,7 @@ import {
   flushPcMailCommandQueue,
   probeEndpoint,
   sendTelegramAlert,
+  recoveredWords,
 } from "./monitor";
 
 /**
@@ -57,7 +58,7 @@ export class EdgeJobWorkflow extends WorkflowEntrypoint<Env, JobPayload> {
             const msg = `RED: ${r.target} unreachable from Cloudflare Edge. Where: ${r.url} (code=${r.code}, err=${r.error || "timeout"}, failures=${row.consecutive_failures}).`;
             if (await sendTelegramAlert(this.env, msg, { category: "outage", retryRefused: true })) sent.push(msg);
           } else if (transition === "recovered_alert") {
-            const msg = `OK: ${r.target} recovered. Where: ${r.url} (HTTP ${r.code}, ${r.latencyMs}ms).`;
+            const msg = `OK: ${r.target} ${recoveredWords(r)}. Where: ${r.url} (HTTP ${r.code}, ${r.latencyMs}ms).`;
             if (await sendTelegramAlert(this.env, msg, { category: "outage", retryRefused: true })) sent.push(msg);
           }
         }
