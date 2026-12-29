@@ -247,13 +247,12 @@ export async function verifyDashboardAuth(
 }
 
 /**
- * Auth for the hub hostname. When HUB_ACCESS_AUD is set, the hub has its own owner-only Access app:
+ * Auth for the hub hostname. The hub has its own owner-only Access app (HUB_ACCESS_AUD):
  * only a valid Access assertion for that audience that carries a person's email is accepted
- * (no service tokens, no Bearer fallback). When it is unset, the shared dashboard auth applies.
- * (B1 follow-up: fail closed on HUB_HOST without HUB_ACCESS_AUD once test/agentStop.test.ts is updated.)
+ * (no service tokens, no Bearer fallback). Fails closed (401) when HUB_ACCESS_AUD is unset.
  */
 export async function verifyHubAuth(request: Request, env: Env): Promise<DashboardAuthResult | Response> {
-  return env.HUB_ACCESS_AUD?.trim() ? verifyOwnerHubAuth(request, env) : verifyDashboardAuth(request, env);
+  return verifyOwnerHubAuth(request, env);
 }
 
 export async function verifyOwnerHubAuth(request: Request, env: Env): Promise<DashboardAuthResult | Response> {

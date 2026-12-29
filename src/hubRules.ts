@@ -390,7 +390,7 @@ export function buildRulesReport(input: ReportInputs, nowMs: number): RulesRepor
   });
   const manualOpen = input.manual.filter((i) => !i.ticked_at).length;
   return {
-    ok: !waiting && input.source.state !== "error" && problems === 0 && manualOpen === 0 && agents.length > 0,
+    ok: !waiting && input.entries.length > 0 && input.source.state !== "error" && problems === 0 && manualOpen === 0 && agents.length > 0,
     as_of: new Date(nowMs).toISOString(),
     source: input.source,
     totals: { files: files.size, agents: reported.size, problems: problems + manualOpen },
@@ -416,11 +416,14 @@ export async function loadRulesReport(env: Env, checkins: CheckinView[], repairs
  * Keeps rule_drift in step with reality so "how long it has differed" survives between page loads.
  * Called from the cron (and after a source pull). Rows appear when a file starts to differ and vanish when it aligns.
  */
-export async function reconcileRuleDrift(env: Env, checkins: CheckinView[], nowMs = Date.now()): Promise<{ differing: number }> {
+export type ReconcileRuleDriftResult = { differing: number; skipped?: "db_unavailable" | "checkins_unavailable" | "missing_source" };
+
+export async function reconcileRuleDrift(env: Env, checkins: CheckinView[] | null, nowMs = Date.now()): Promise<ReconcileRuleDriftResult> {
+  if (checkins === null) return { differing: 0, skipped: "checkins_unavailable" };
   const db = await rulesDb(env);
-  if (!db) return { differing: 0 };
+  if (!db) return { differing: 0, skipped: "db_unavailable" };
   const entries = (await db.prepare("SELECT path, sha FROM rule_source WHERE stale = 0 LIMIT ?").bind(MAX_SOURCE_FILES).all<{ path: string; sha: string }>()).results ?? [];
-  if (entries.length === 0) return { differing: 0 };
+  if (entries.length === 0) return { differing: 0, skipped: "missing_source" };
   const existing = new Map<string, string>(((await db.prepare("SELECT agent, file, since FROM rule_drift LIMIT 5000").all<DriftRow>()).results ?? []).map((d) => [`${d.agent}\u0000${d.file}`, d.since] as const));
   const nowIso = new Date(nowMs).toISOString();
   const keep = new Set<string>();

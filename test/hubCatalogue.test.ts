@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { afterEach, it } from "node:test";
 import worker from "../src/index.ts";
 import { CATALOGUE_URL, loadCatalogue, parseCatalogue } from "../src/hubCatalogue.ts";
@@ -106,27 +107,44 @@ it("guards Catalogue on both dashboard hosts and makes HEAD a read-free probe", 
   assert.doesNotThrow(() => new Function(HUB_JS));
   assert.match(HUB_JS, /\['s',catalogueCard\(\)\]/);
   assert.match(HUB_JS, /getJ\('\/hub-api\/catalogue'/);
+  const team = "catalogue-fixture.cloudflareaccess.com";
+  const aud = "owner-audience";
+  const certsUrl = `https://${team}/cdn-cgi/access/certs`;
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const signed = b64({ alg: "RS256", kid: "cat-fixture" }) + "." + b64({
+    aud, email: "fixture-owner@example.test", iss: `https://${team}`, exp: Math.floor(Date.now() / 1000) + 60,
+  });
+  const ownerJwt = signed + "." + sign("sha256", Buffer.from(signed), privateKey).toString("base64url");
   let reads = 0;
-  globalThis.fetch = async () => {
+  globalThis.fetch = async (url) => {
+    if (String(url) === certsUrl) {
+      return Response.json({ keys: [{ ...publicKey.export({ format: "jwk" }), kid: "cat-fixture", alg: "RS256" }] });
+    }
     reads++;
     return new Response(JSON.stringify({ ...sample, runAt: new Date(Date.now() - 60_000).toISOString() }));
   };
-  const configured = { ...env, EDGE_HUB_TOKEN: "fixture-dashboard" } as Env;
-  const get = (host: string, method: string, authenticated = false, config = configured) =>
-    worker.fetch(new Request("https://" + host + path, {
-      method, headers: authenticated ? { authorization: "Bearer fixture-dashboard" } : undefined,
-    }), config, {} as ExecutionContext);
-  for (const host of ["hub.joshsimpson.me", "edge.joshsimpson.me"]) {
+  const configured = { ...env, EDGE_HUB_TOKEN: "fixture-dashboard", ACCESS_TEAM_DOMAIN: team, HUB_ACCESS_AUD: aud } as Env;
+  const get = (host: string, method: string, auth: "none" | "bearer" | "access" = "none", config = configured) => {
+    const headers = auth === "access"
+      ? { "cf-access-jwt-assertion": ownerJwt }
+      : auth === "bearer"
+        ? { authorization: "Bearer fixture-dashboard" }
+        : undefined;
+    return worker.fetch(new Request("https://" + host + path, { method, headers }), config, {} as ExecutionContext);
+  };
+  for (const [host, auth] of [["hub.joshsimpson.me", "access"], ["edge.joshsimpson.me", "bearer"]] as const) {
     assert.equal((await get(host, "GET")).status, 401);
-    const head = await get(host, "HEAD", true);
+    const head = await get(host, "HEAD", auth);
     assert.equal(head.status, 200);
     assert.equal(head.headers.get("cache-control"), "no-store");
     assert.equal(await head.text(), "");
   }
-  assert.equal((await get("hub.joshsimpson.me", "GET", true, { ...configured, HUB_ACCESS_AUD: "owner-audience" })).status, 401);
-  assert.equal((await get("hub.joshsimpson.me", "POST", true)).status, 404);
+  assert.equal((await get("hub.joshsimpson.me", "GET", "bearer")).status, 401);
+  assert.equal((await get("hub.joshsimpson.me", "GET", "bearer", { ...configured, HUB_ACCESS_AUD: undefined })).status, 401);
+  assert.equal((await get("hub.joshsimpson.me", "POST", "access")).status, 404);
   assert.equal(reads, 0);
-  const response = await get("hub.joshsimpson.me", "GET", true);
+  const response = await get("hub.joshsimpson.me", "GET", "access");
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("cache-control"), "no-store");
   const view = await response.json() as { status: string; data?: { mode?: string } };

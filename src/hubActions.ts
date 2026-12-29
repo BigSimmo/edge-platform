@@ -40,7 +40,7 @@ const clean = (v: unknown, n: number): string => redactSecrets(String(v ?? "")).
 export function buildActionTask(verb: ActionVerb, item: ActionItem): { title: string; description: string } {
   const title = clean(`${ACTION_VERBS[verb].prefix}: ${item.title}`, 140);
   const reason = clean(item.reason, 300);
-  return { title, description: `${reason || "No further detail."}\n\n_Created from a hub button (${verb}). Do not change any system without the owner's approval._` };
+  return { title, description: `${reason || "No further detail."}\n\n_Created from a hub button (${verb}). For reversible live changes, take a backup, note a one-step undo, and verify after. Guards, permanent deletes, spending, billing, credentials, secrets, and PHI/clinical hard lines still require the owner's explicit approval._` };
 }
 
 /** Pure: CSRF checks that need no secrets. Returns an error code or null. */
