@@ -86,10 +86,10 @@ function setup(mock: MockTracker) {
     },
   } as unknown as DurableObjectState, env);
 
-  const request = (path: string, body?: unknown, authenticated = true) => worker.fetch(
+  const request = (path: string, body?: unknown, authenticated = true, claimKey = "") => worker.fetch(
     new Request(new URL(path, "http://[::1]"), {
       method: body === undefined ? "GET" : "POST",
-      headers: authenticated ? { authorization: "Bearer " + auth } : {},
+      headers: authenticated ? { authorization: "Bearer " + auth, "X-Approval-Claim-Key": claimKey } : {},
       body: typeof body === "string" ? body : body === undefined ? undefined : JSON.stringify(body),
     }), env, {} as ExecutionContext,
   );
@@ -104,6 +104,53 @@ it("accepts a Python-signed record and uses its ID only once under concurrent su
   assert.equal(db.prepare("SELECT count(*) AS n FROM approvals").get()?.n, 1);
   const conflict = await request(route, signed({ words: "Different synthetic words" }));
   assert.equal(conflict.status, 409);
+});
+
+it("binds a single claim to a live Telegram decision across competing recipients", async ({ mock }) => {
+  const { request: send, db, env } = setup(mock);
+  const target = "fixture-service", step = "check";
+  const credential = crypto.randomUUID();
+  const request = (path: string, body?: unknown, authenticated = true) => send(path, body, authenticated, credential);
+  const record = signed({ channel: "telegram", chat: "telegram:private", scope: { targets: [target], steps: [step] } });
+  const body = { id: fixture.id, sig: record.sig, target, step };
+  const path = route + "/claim";
+  assert.equal((await request(path, body, false)).status, 401);
+  assert.equal((await request(path, {})).status, 400);
+  assert.equal((await request(route, record)).status, 201);
+  assert.equal((await request(path, body)).status, 403);
+  env.APPROVAL_CLAIM_KEYS = JSON.stringify({ [target]: createHash("sha256").update(credential).digest("hex") });
+  assert.equal((await send(path, body)).status, 403);
+  assert.equal((await send(path, body, true, crypto.randomUUID())).status, 403);
+  assert.equal((await request(path, { ...body, target: "other" })).status, 403);
+  assert.equal((await request(path, body)).status, 503); // no notary schema
+  db.exec(`CREATE TABLE notary_asks(record_id TEXT, status TEXT, target TEXT, step TEXT);
+    CREATE TABLE notary_withdrawn(rec_id TEXT);`);
+  assert.equal((await request(path, body)).status, 409);
+  db.prepare("INSERT INTO notary_asks VALUES (?, 'used', ?, ?)").run(body.id, target, step);
+  for (const change of [{ step: "other" }, { sig: "other" }, { id: "other" }]) {
+    assert.equal((await request(path, { ...body, ...change })).status, 409);
+  }
+  const trusted = env.APPROVAL_PUBLIC_KEYS;
+  env.APPROVAL_PUBLIC_KEYS = "{}";
+  assert.equal((await request(path, body)).status, 409);
+  env.APPROVAL_PUBLIC_KEYS = trusted;
+  db.prepare("INSERT INTO notary_withdrawn VALUES (?)").run(body.id);
+  assert.equal((await request(path, body)).status, 409);
+  db.exec("DELETE FROM notary_withdrawn");
+  // Simulate D1 receiving a queued statement after the deadline while
+  // the Worker's request clock is still inside the validity interval.
+  let databaseNow = Date.parse(record.expires_at) / 1000;
+  db.function("unixepoch", { varargs: true }, () => databaseNow);
+  assert.equal((await request(path, body)).status, 409);
+  databaseNow = now / 1000;
+  const replies = await Promise.all(Array.from({ length: 20 }, () => request(path, body)));
+  assert.equal(replies.filter(r => r.status === 201).length, 1);
+  assert.equal(replies.filter(r => r.status === 409).length, 19);
+  assert.deepEqual(await (await request(route + "?target=fixture-service&step=check")).json(), { records: [] });
+  assert.equal((await request(path, body)).status, 409);
+  db.exec("DELETE FROM approvals");
+  assert.equal((await request(route, record)).status, 201);
+  assert.equal((await request(path, body)).status, 409);
 });
 
 it("requires agent authentication on all approval routes", async ({ mock }) => {

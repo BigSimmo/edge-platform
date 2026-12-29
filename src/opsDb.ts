@@ -93,6 +93,11 @@ const SCHEMA_STATEMENTS = [
     record_json TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS approvals_expiry ON approvals (expires_at_us)`,
+  // Independent of approvals so revocation can remove a record without erasing its use.
+  `CREATE TABLE IF NOT EXISTS approval_claims (
+    approval_id TEXT PRIMARY KEY NOT NULL,
+    expires_at_us INTEGER NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS approval_refusals (
     approval_id TEXT NOT NULL REFERENCES approvals (id),
     agent TEXT NOT NULL,
@@ -273,7 +278,7 @@ export function validateReadOnlySelectSql(rawSql: string, requestedLimit?: numbe
   if (/share_links|r2_key|sqlite_dbpage/i.test(trimmed)) {
     throw new Error("Share links are not readable through this tool");
   }
-  if (/\b(approvals|approval_refusals|alert_held|alert_prefs_log|hub_action_dedupe|hub_action_rate|incident_locks)\b/i.test(trimmed)) {
+  if (/\b(approvals|approval_claims|approval_refusals|alert_held|alert_prefs_log|hub_action_dedupe|hub_action_rate|incident_locks)\b/i.test(trimmed)) {
     throw new Error("Internal approval, alert, and lock tables are not readable through this tool");
   }
   const limit =

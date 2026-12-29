@@ -440,6 +440,8 @@ export interface Env {
   TAIL_MONITOR?: Fetcher;
   EDGE_HUB_TOKEN: string;
   APPROVAL_PUBLIC_KEYS?: string;
+  /** Optional secret JSON mapping exact target -> SHA-256 hex of a dedicated recipient key. */
+  APPROVAL_CLAIM_KEYS?: string;
   /** Optional second accepted bearer during a token rotation grace window. Unset = current behaviour. */
   EDGE_HUB_TOKEN_NEXT?: string;
   /** Optional secret: JSON {"<search profile>":"<bearer>"}. Only hermes-cloud-search, openclaw-search, dot-search and grok-search; each bearer works only for search_everywhere on /mcp. Never set in cloudflare.config.ts. */
