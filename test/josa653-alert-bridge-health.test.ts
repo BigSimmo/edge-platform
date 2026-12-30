@@ -344,13 +344,30 @@ describe("JOSA-653 health", () => {
     assert.equal(calls.filter((c) => c.path.endsWith("/comments")).length, 0);
   });
 
+  it("reports a fresh but undersized encrypted backup as unhealthy without calling it stale", async () => {
+    const f = createRealStateFixture();
+    (f.env as any).PAPERCLIP_SERVICE = paperclipStub([], []);
+    const nowMs = Date.now();
+    (f.env as any).PAPERCLIP_BACKUPS_R2 = {
+      async list() {
+        return { objects: [{ key: "daily/paperclip-cloud-20261231-030000.tar.gz.age", uploaded: new Date(nowMs), size: 109 }], truncated: false };
+      },
+    };
+    const r = await collectHealth(f.env, { nowMs });
+    assert.equal(r.backup.problem, "too_small");
+    assert.equal(r.backup.stale, false);
+    assert.equal(r.backup.ok, false);
+    assert.ok(r.problems.some((problem) => problem.includes("backup") && problem.includes("small")));
+    assert.equal(r.ok, false);
+  });
+
   it("keeps the error start (no TTL) and flags backlog and a stale backup using raw ages", async () => {
     const f = createRealStateFixture();
     (f.env as any).PAPERCLIP_SERVICE = paperclipStub([], []);
     const nowMs = Date.now();
     (f.env as any).PAPERCLIP_BACKUPS_R2 = {
       async list() {
-        return { objects: [{ key: "daily/a.gz", uploaded: new Date(nowMs - (36 * 3600 * 1000 + 1000)), size: 100 }], truncated: false };
+        return { objects: [{ key: "daily/paperclip-cloud-20261231-030000.tar.gz.age", uploaded: new Date(nowMs - (36 * 3600 * 1000 + 1000)), size: 100 }], truncated: false };
       },
     };
     for (let i = 0; i < 51; i++) await f.state.enqueueItem({ id: `q${i}`, source: "x", title: "t", body: "b", target: "inbox" });

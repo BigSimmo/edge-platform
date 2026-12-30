@@ -125,6 +125,37 @@ const healthy = [
 ];
 
 describe("Paperclip missed-backup alarm", () => {
+  it("selects the encrypted dump across pages even when a checksum lands later", async () => {
+    const newest = healthy[1];
+    const b = bucket([
+      { ...newest, hoursAgo: 5, key: newest.key + ".sha256", size: 109 },
+      { ...newest, hoursAgo: 4, key: "daily/manifest.json", size: 50_000_000 },
+      { ...newest, hoursAgo: 3, key: "daily/tmp/retry.tar.gz.age" },
+      { ...newest, hoursAgo: 2, key: newest.key + ".tmp" },
+      ...healthy,
+    ], 2);
+    const { kv, store } = memoryKV();
+    const r = await checkPaperclipBackupFreshness(env(b.r2, kv), { nowMs: NOW, notify: false });
+    assert.equal(r.ok, true);
+    assert.equal(r.problem, null);
+    assert.equal(r.objectCount, healthy.length);
+    assert.equal(r.newestKey, newest.key);
+    assert.equal(r.newestSizeBytes, newest.size);
+    assert.equal(r.ageHours, newest.hoursAgo);
+    assert.equal(r.recentMaxSizeBytes, healthy[0].size);
+    assert.equal(store.size, 0);
+  });
+
+  it("never treats a fresh checksum as evidence of a successful backup", async () => {
+    const newest = healthy[1];
+    const sidecar = { key: newest.key + ".sha256", hoursAgo: 1, size: 109 };
+    const check = (...objects: typeof healthy) =>
+      checkPaperclipBackupFreshness(env(bucket([sidecar, ...objects]).r2, memoryKV().kv), { nowMs: NOW, notify: false });
+    assert.equal((await check()).problem, "no_backups");
+    assert.equal((await check({ ...newest, hoursAgo: 30 })).problem, "stale");
+    assert.equal((await check({ ...newest, size: 109 })).problem, "too_small");
+  });
+
   it("keeps the upload receipt separate from the daily monitor's own freshness", async () => {
     const { kv, store } = memoryKV();
     const b = bucket(healthy);
@@ -212,7 +243,7 @@ describe("Paperclip missed-backup alarm", () => {
 
   it("never calls a run of empty backups recovered, and needs a newer sound one", async () => {
     const { kv } = memoryKV();
-    const night = (i: number, size: number) => ({ key: `daily/night-${String(i).padStart(2, "0")}`, hoursAgo: 1 + (20 - i) * 24, size });
+    const night = (i: number, size: number) => ({ key: `daily/night-${String(i).padStart(2, "0")}.tar.gz.age`, hoursAgo: 1 + (20 - i) * 24, size });
     const upTo = (objects: ReturnType<typeof night>[], i: number) =>
       env(bucket(objects.map((o) => ({ ...o, hoursAgo: o.hoursAgo - (20 - i) * 24 }))).r2, kv);
     const nights = [night(0, 22_000_000), ...Array.from({ length: 10 }, (_, i) => night(i + 1, 200))];
@@ -225,7 +256,7 @@ describe("Paperclip missed-backup alarm", () => {
       const old = await checkPaperclipBackupFreshness(env(bucket([night(20, 22_000_000)].map((o) => ({ ...o, hoursAgo: 20 }))).r2, kv), { nowMs: NOW });
       assert.equal(old.recoverySent, false);
       assert.equal(sent.length, 1, "one message for the whole run of bad nights");
-      const fresh = await checkPaperclipBackupFreshness(env(bucket([{ key: "daily/new", hoursAgo: 0.5, size: 21_000_000 }]).r2, kv), { nowMs: NOW });
+      const fresh = await checkPaperclipBackupFreshness(env(bucket([{ key: "daily/new.tar.gz.age", hoursAgo: 0.5, size: 21_000_000 }]).r2, kv), { nowMs: NOW });
       assert.equal(fresh.recoverySent, true);
       assert.equal(sent.filter((t) => t.startsWith("OK:")).length, 1);
     });
@@ -237,7 +268,7 @@ describe("Paperclip missed-backup alarm", () => {
     await withTelegram(async (sent) => {
       const problems: unknown[] = [];
       for (let i = 0; i < sizes.length; i++) {
-        const files = sizes.slice(0, i + 1).map((size, n) => ({ key: `daily/n${n}`, hoursAgo: 1 - n * 24, size }));
+        const files = sizes.slice(0, i + 1).map((size, n) => ({ key: `daily/n${n}.tar.gz.age`, hoursAgo: 1 - n * 24, size }));
         problems.push((await checkPaperclipBackupFreshness(env(bucket(files).r2, kv), { nowMs: NOW + i * 24 * HOUR })).problem);
       }
       assert.equal(problems[13], "too_small", "six nights are not yet a week");
@@ -249,7 +280,7 @@ describe("Paperclip missed-backup alarm", () => {
   it("tells of a further collapse while a smaller size is still being flagged, and retries if that failed to send", async () => {
     const { kv } = memoryKV();
     const run = (sizes: number[]) =>
-      checkPaperclipBackupFreshness(env(bucket(sizes.map((size, n) => ({ key: `daily/n${n}`, hoursAgo: 1 + (sizes.length - 1 - n) * 24, size }))).r2, kv), { nowMs: NOW });
+      checkPaperclipBackupFreshness(env(bucket(sizes.map((size, n) => ({ key: `daily/n${n}.tar.gz.age`, hoursAgo: 1 + (sizes.length - 1 - n) * 24, size }))).r2, kv), { nowMs: NOW });
     await withTelegram(async (sent) => {
       await run([22_000_000]);
       await run([22_000_000, 10_000_000]);
@@ -268,7 +299,7 @@ describe("Paperclip missed-backup alarm", () => {
     const sizes = [22_000_000, 10_000_000, 6_000_000, 3_500_000, 2_000_000, 1_200_000];
     await withTelegram(async (sent) => {
       for (let i = 0; i < sizes.length; i++) {
-        const files = sizes.slice(0, i + 1).map((size, n) => ({ key: `daily/n${n}`, hoursAgo: 1 + (i - n) * 24, size }));
+        const files = sizes.slice(0, i + 1).map((size, n) => ({ key: `daily/n${n}.tar.gz.age`, hoursAgo: 1 + (i - n) * 24, size }));
         await checkPaperclipBackupFreshness(env(bucket(files).r2, kv), { nowMs: NOW });
       }
       assert.equal(sent.length, 3, "at 10 MB, 3.5 MB and 1.2 MB");
@@ -279,7 +310,7 @@ describe("Paperclip missed-backup alarm", () => {
     const { kv } = memoryKV();
     const alertNights: number[] = [];
     for (let i = 0; i < sizes.length; i++) {
-      const files = sizes.slice(0, i + 1).map((size, n) => ({ key: `daily/n${n}`, hoursAgo: 1 - n * 24, size }));
+      const files = sizes.slice(0, i + 1).map((size, n) => ({ key: `daily/n${n}.tar.gz.age`, hoursAgo: 1 - n * 24, size }));
       const before = sent.length;
       await checkPaperclipBackupFreshness(env(bucket(files).r2, kv), { nowMs: NOW + i * 24 * HOUR });
       if (sent.length > before) alertNights.push(i);
@@ -309,7 +340,7 @@ describe("Paperclip missed-backup alarm", () => {
 
   it("always tells of a new missed night, after good and bad files took turns or a recovery message failed", async () => {
     const day = (kv: KVNamespace, sizes: Array<number | null>, i: number) => {
-      const files = sizes.slice(0, i + 1).flatMap((size, n) => (size === null ? [] : [{ key: `daily/n${n}`, hoursAgo: 1 - n * 24, size }]));
+      const files = sizes.slice(0, i + 1).flatMap((size, n) => (size === null ? [] : [{ key: `daily/n${n}.tar.gz.age`, hoursAgo: 1 - n * 24, size }]));
       return checkPaperclipBackupFreshness(env(bucket(files).r2, kv), { nowMs: NOW + i * 24 * HOUR });
     };
     const B = 100_000_000;
@@ -329,7 +360,7 @@ describe("Paperclip missed-backup alarm", () => {
 
   it("fails an empty file even with nothing to compare it with", async () => {
     await withTelegram(async () => {
-      const r = await checkPaperclipBackupFreshness(env(bucket([{ key: "daily/x", hoursAgo: 1, size: 200 }]).r2, memoryKV().kv), { nowMs: NOW });
+      const r = await checkPaperclipBackupFreshness(env(bucket([{ key: "daily/x.tar.gz.age", hoursAgo: 1, size: 200 }]).r2, memoryKV().kv), { nowMs: NOW });
       assert.equal(r.problem, "too_small");
     });
   });

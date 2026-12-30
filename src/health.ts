@@ -404,6 +404,7 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
   const backupStale = backupAgeMs !== null && backupAgeMs > HEALTH_BACKUP_MAX_AGE_HOURS * 3_600_000;
   if (backup === null) problems.push("backup check failed");
   else if (backupAge === null) problems.push(`backup age unknown (${backup.problem})`);
+  else if (backup.problem === "too_small") problems.push("newest backup is too small");
   else if (backupStale) problems.push(`newest backup ${backupAge}h old`);
 
   const queued = summary.inboxQueued;
@@ -441,7 +442,7 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
       ageHours: backupAge,
       newestUploadedAt: backup?.newestUploadedAt ?? null,
       problem: backup?.problem ?? (backup === null ? "check_failed" : null),
-      ok: backup !== null && backupAgeMs !== null && !backupStale,
+      ok: backup !== null && backupAgeMs !== null && !backupStale && backup.problem !== "too_small",
       stale: backupStale,
     },
     inbox: { queued, overLimit, known: summaryRes.ok, stalledWithoutAttempts, stalledDeliverable, expiredTtl: summaryRes.ok ? (summary.inboxExpired ?? null) : null, expiredRecent: summaryRes.ok ? (summary.inboxExpiredRecent ?? 0) : null, deadLetterBacklog },
@@ -620,7 +621,7 @@ export function renderHealthHtml(r: HealthReport): Response {
 <h1>${r.ok ? "All clear" : "Needs attention"} <small>${esc(r.generatedAt)}</small></h1>
 <table>${agents || row("Agents", r.agents.error || "none", !r.agents.ok)}
 ${row("PC", `${r.pc.status}${r.pc.lastSeenAt ? ` · last seen ${r.pc.lastSeenAt}` : ""}${r.pc.cpuPercent !== null ? ` · CPU ${r.pc.cpuPercent}%` : ""}`)}
-${row("Newest backup", r.backup.ageHours === null ? `unknown (${r.backup.problem})` : `${r.backup.ageHours}h old`, !r.backup.ok)}
+${row("Newest backup", r.backup.ageHours === null ? `unknown (${r.backup.problem})` : `${r.backup.ageHours}h old${r.backup.problem === "too_small" ? ", too small" : ""}`, !r.backup.ok)}
 ${row("Inbox backlog", String(r.inbox.queued), r.inbox.overLimit)}
 ${r.monitors.map((m) => row(`Monitor ${m.target}`, m.status, m.status !== "retired" && m.status !== "up")).join("")}</table>`;
   return new Response(html, {
