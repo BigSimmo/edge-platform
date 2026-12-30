@@ -498,3 +498,67 @@ test("GET /api/health does not cache non-200, non-JSON, malformed JSON, or bodie
     assert.equal(upstreamCalls.length, 2);
   }
 });
+
+test("GET /api/health times out with 504 upstream_timeout and cancels stalled 200 JSON body stream", async () => {
+  const cases: Array<{ name: string; initialChunk?: Uint8Array }> = [
+    { name: "stalls before first byte" },
+    { name: "stalls after partial JSON < 16 KiB", initialChunk: new TextEncoder().encode('{"ok":') },
+  ];
+
+  for (const tc of cases) {
+    resetHealthCache();
+    upstreamCalls = [];
+    let cancelled = false;
+    let cancelReason: unknown;
+
+    mockUpstream(() => {
+      const stalledStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (tc.initialChunk) {
+            controller.enqueue(tc.initialChunk);
+          }
+          // Intentionally never enqueue more bytes or close.
+        },
+        cancel(reason) {
+          cancelled = true;
+          cancelReason = reason;
+        },
+      });
+      return new Response(stalledStream, {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const resp = await handleProxyRequest(
+      new Request("https://paperclip-mcp.joshsimpson.me/api/health"),
+      bindings,
+      { now: () => 1000, sleep: async () => {}, timeoutMs: 40 },
+    );
+
+    assert.equal(resp.status, 504, tc.name);
+    assert.deepEqual(await resp.json(), { error: "upstream_timeout" }, tc.name);
+    assert.equal(resp.headers.get("cache-control"), "no-store", tc.name);
+    assert.match(resp.headers.get("server-timing") || "", /proxy;dur=.*upstream;dur=/, tc.name);
+    assert.equal(upstreamCalls.length, 1, tc.name);
+    assert.equal(cancelled, true, `${tc.name}: expected upstream stream to be cancelled`);
+    assert.equal((cancelReason as { name?: string })?.name, "AbortError", tc.name);
+
+    // Ensure the timed-out response did not populate the health cache.
+    mockUpstream(() =>
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const followUp = await handleProxyRequest(
+      new Request("https://paperclip-mcp.joshsimpson.me/api/health"),
+      bindings,
+      { now: () => 1001, sleep: async () => {}, timeoutMs: 40 },
+    );
+    assert.equal(followUp.status, 200, tc.name);
+    assert.equal(followUp.headers.get("x-proxy-cache"), "MISS", tc.name);
+    assert.deepEqual(await followUp.json(), { ok: true }, tc.name);
+    assert.equal(upstreamCalls.length, 2, tc.name);
+  }
+});

@@ -40,6 +40,7 @@ export interface ProxyBindings extends FallbackBindings {
 export interface ProxyOptions {
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  timeoutMs?: number;
 }
 
 interface CachedHealthEntry {
@@ -131,11 +132,76 @@ interface BoundedReadResult {
   streamBody: ReadableStream<Uint8Array> | undefined;
 }
 
+function createAbortError(message = "Upstream request timed out"): Error {
+  const err = new Error(message);
+  err.name = "AbortError";
+  return err;
+}
+
+function getAbortError(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error && isTimeoutError(reason)) {
+    return reason;
+  }
+  return createAbortError();
+}
+
+interface TimeoutScope {
+  signal: AbortSignal | undefined;
+  cleanup: () => void;
+}
+
+function createTimeoutScope(timeoutMs: number): TimeoutScope {
+  if (!(timeoutMs > 0)) {
+    return { signal: undefined, cleanup: () => {} };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(createAbortError()), timeoutMs);
+  return {
+    signal: controller.signal,
+    cleanup: () => clearTimeout(timer),
+  };
+}
+
+function readWithAbort(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  signal?: AbortSignal,
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+  if (!signal) {
+    return reader.read();
+  }
+  if (signal.aborted) {
+    return Promise.reject(getAbortError(signal));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = (): void => {
+      reject(getAbortError(signal));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    reader.read().then(
+      (result) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(result);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 async function readSmallBodyOrStream(
   body: ReadableStream<Uint8Array> | null,
   contentLengthRaw: string | null,
   maxBytes: number,
+  signal?: AbortSignal,
 ): Promise<BoundedReadResult> {
+  if (signal?.aborted) {
+    const abortErr = getAbortError(signal);
+    await body?.cancel?.(abortErr).catch(() => {});
+    throw abortErr;
+  }
   if (contentLengthRaw !== null) {
     const parsedLen = Number(contentLengthRaw);
     if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
@@ -159,7 +225,7 @@ async function readSmallBodyOrStream(
 
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readWithAbort(reader, signal);
       if (done) {
         break;
       }
@@ -173,6 +239,9 @@ async function readSmallBodyOrStream(
       }
     }
   } catch (err) {
+    if (signal?.aborted) {
+      await reader.cancel(err).catch(() => {});
+    }
     releaseOnce();
     throw err;
   }
@@ -216,23 +285,6 @@ async function readSmallBodyOrStream(
     },
   });
   return { bufferedBytes: null, streamBody };
-}
-
-async function fetchWithOptionalTimeout(
-  url: string,
-  init: RequestInit,
-  timeoutMs: number,
-): Promise<Response> {
-  if (!(timeoutMs > 0)) {
-    return fetch(url, init);
-  }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 function isJsonContentType(contentTypeHeader: string): boolean {
@@ -432,7 +484,7 @@ export async function handleProxyRequest(
   }
 
   const canRetry = (method === "GET" || method === "HEAD") && !isSse;
-  const timeoutMs = isSse ? 0 : NON_SSE_TIMEOUT_MS;
+  const timeoutMs = isSse ? 0 : (options?.timeoutMs ?? NON_SSE_TIMEOUT_MS);
   const init: RequestInit = {
     method,
     headers,
@@ -442,28 +494,44 @@ export async function handleProxyRequest(
 
   const upstreamStartMs = nowPerf();
   let upstreamMs = 0;
+  let activeTimeout: TimeoutScope | undefined;
+  const clearActiveTimeout = (): void => {
+    activeTimeout?.cleanup();
+    activeTimeout = undefined;
+  };
+  const fetchAttempt = async (): Promise<Response> => {
+    clearActiveTimeout();
+    activeTimeout = createTimeoutScope(timeoutMs);
+    return fetch(upstreamUrl.toString(), {
+      ...init,
+      ...(activeTimeout.signal ? { signal: activeTimeout.signal } : {}),
+    });
+  };
 
   try {
     let upstreamResponse: Response;
     let retried = false;
     try {
-      upstreamResponse = await fetchWithOptionalTimeout(upstreamUrl.toString(), init, timeoutMs);
+      upstreamResponse = await fetchAttempt();
     } catch (err) {
+      clearActiveTimeout();
       if (!canRetry) throw err;
       retried = true;
       await sleep(RETRY_DELAY_MS);
-      upstreamResponse = await fetchWithOptionalTimeout(upstreamUrl.toString(), init, timeoutMs);
+      upstreamResponse = await fetchAttempt();
     }
 
     if (canRetry && !retried && (upstreamResponse.status === 502 || upstreamResponse.status === 503)) {
+      clearActiveTimeout();
       await upstreamResponse.body?.cancel?.().catch(() => {});
       await sleep(RETRY_DELAY_MS);
-      upstreamResponse = await fetchWithOptionalTimeout(upstreamUrl.toString(), init, timeoutMs);
+      upstreamResponse = await fetchAttempt();
     }
 
     upstreamMs = Math.max(0, nowPerf() - upstreamStartMs);
 
     if (canQueueFallback && OFFLINE_STATUS_CODES.has(upstreamResponse.status)) {
+      clearActiveTimeout();
       const queuedResponse = await tryQueuePaperclipFallback(bindings, incomingUrl.pathname, bufferedBodyText);
       if (queuedResponse) {
         await upstreamResponse.body?.cancel?.().catch(() => {});
@@ -478,7 +546,9 @@ export async function handleProxyRequest(
           upstreamResponse.body,
           upstreamResponse.headers.get("content-length"),
           MAX_HEALTH_CACHE_BYTES,
+          activeTimeout?.signal,
         );
+        clearActiveTimeout();
         const responseHeaders = new Headers(upstreamResponse.headers);
         responseHeaders.set("x-proxy-cache", "MISS");
         const totalMs = Math.max(0, nowPerf() - requestStartMs);
@@ -516,6 +586,7 @@ export async function handleProxyRequest(
 
     return withTimingHeaders(upstreamResponse, requestStartMs, nowPerf, upstreamMs);
   } catch (err) {
+    clearActiveTimeout();
     upstreamMs = Math.max(0, nowPerf() - upstreamStartMs);
     if (canQueueFallback) {
       const queuedResponse = await tryQueuePaperclipFallback(bindings, incomingUrl.pathname, bufferedBodyText);
@@ -531,5 +602,7 @@ export async function handleProxyRequest(
       Math.max(0, totalMs - upstreamMs),
       upstreamMs,
     );
+  } finally {
+    clearActiveTimeout();
   }
 }
