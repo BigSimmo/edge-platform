@@ -508,7 +508,7 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
         // Same transaction as the drain count: a later no-op drain cannot be overtaken by an earlier open.
         this.insertAlertEventSync(
           buildExpiredInboxAlert(expiredIds.length, nowMs, isHealthOnly(this.env)),
-          { suppressRepeatOpen: true },
+          { suppressRepeatOpen: true, refreshOpenDetail: true },
         );
       }
 
@@ -627,8 +627,9 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
   /**
    * Durable, idempotent event insert (unique event_id). A resolve is only recorded while the source's latest
    * event is an open; `suppressRepeatOpen` additionally drops an open that repeats an already-open source.
+   * `refreshOpenDetail` records that repeat when the detail changed, so a counted incident can catch up.
    */
-  async recordAlertEvent(ev: AlertEventInput, opts: { suppressRepeatOpen?: boolean } = {}): Promise<{ inserted: boolean }> {
+  async recordAlertEvent(ev: AlertEventInput, opts: { suppressRepeatOpen?: boolean; refreshOpenDetail?: boolean } = {}): Promise<{ inserted: boolean }> {
     return this.ctx.storage.transactionSync(() => this.insertAlertEventSync(ev, opts));
   }
 
@@ -647,12 +648,15 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
     return r ? { eventId: r.event_id, createdAt: r.created_at } : null;
   }
 
-  private insertAlertEventSync(ev: AlertEventInput, opts: { suppressRepeatOpen?: boolean } = {}): { inserted: boolean } {
+  private insertAlertEventSync(ev: AlertEventInput, opts: { suppressRepeatOpen?: boolean; refreshOpenDetail?: boolean } = {}): { inserted: boolean } {
     const last = this.ctx.storage.sql
-      .exec<{ op: string }>("SELECT op FROM alert_events WHERE source_key = ? ORDER BY seq DESC LIMIT 1", ev.sourceKey)
+      .exec<{ op: string; detail: string }>("SELECT op, detail FROM alert_events WHERE source_key = ? ORDER BY seq DESC LIMIT 1", ev.sourceKey)
       .toArray()[0];
     if (ev.op === "resolve" && last?.op !== "open") return { inserted: false };
-    if (ev.op === "open" && opts.suppressRepeatOpen && last?.op === "open") return { inserted: false };
+    if (ev.op === "open" && opts.suppressRepeatOpen && last?.op === "open") {
+      // Expiry drains keep one incident, but a changed count is recorded so the ticket can catch up.
+      if (!(opts.refreshOpenDetail && last.detail !== ev.detail)) return { inserted: false };
+    }
     this.ctx.storage.sql.exec(
       `INSERT OR IGNORE INTO alert_events (event_id, source_key, op, kind, title, detail, priority, inbox_item_id, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,

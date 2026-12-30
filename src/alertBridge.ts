@@ -320,6 +320,30 @@ async function mayRetryCreate(ctx: PaperclipCtx, ev: AlertEventInput & { created
   return getHubState(ctx.env).claimCreateRetry(ev.sourceKey, intentId);
 }
 
+/** Keep one open ticket, and rewrite its count when a later open carries a new detail. */
+async function refreshOpenAlertDetail(ctx: PaperclipCtx, issueId: string, detail: string): Promise<{ outcome: EventOutcome; error?: string } | null> {
+  const cur = await pcFetch(ctx, `/api/issues/${encodeURIComponent(issueId)}`);
+  if (!cur.ok) {
+    await drop(cur);
+    return { outcome: "error", error: `read_http_${cur.status}` };
+  }
+  const row = (await cur.json().catch(() => null)) as { description?: unknown } | null;
+  const description = typeof row?.description === "string" ? row.description : "";
+  if (description.includes(detail)) return null;
+  const markerAt = description.indexOf(MARKER_PREFIX);
+  const next = markerAt >= 0 ? `${detail}\n\n${description.slice(markerAt)}` : `${detail}\n\n${description}`.trim();
+  const resp = await pcFetch(ctx, `/api/issues/${encodeURIComponent(issueId)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ description: next }),
+  });
+  if (!resp.ok) {
+    await drop(resp);
+    return { outcome: "error", error: `update_http_${resp.status}` };
+  }
+  await drop(resp);
+  return null;
+}
+
 async function processEvent(ctx: PaperclipCtx, ev: AlertEventInput & { createdAt?: string }, token: string): Promise<{ outcome: EventOutcome; error?: string }> {
   const state = getHubState(ctx.env);
   const src = (await state.getAlertSource(ev.sourceKey))!;
@@ -338,6 +362,10 @@ async function processEvent(ctx: PaperclipCtx, ev: AlertEventInput & { createdAt
   if (ev.op === "open") {
     // For an agent alert the task may have been closed by hand while a close was waiting, so the check below reads it first.
     if (src.state === "open" && !(agentAlert && src.issueId)) {
+      if (src.issueId) {
+        const refreshed = await refreshOpenAlertDetail(ctx, src.issueId, ev.detail);
+        if (refreshed) return refreshed;
+      }
       await state.saveAlertSource(ev.sourceKey, token, { count: src.count + 1, lastAt: now });
       return { outcome: "repeat" };
     }
