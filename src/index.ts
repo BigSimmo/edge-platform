@@ -417,6 +417,8 @@ export default {
     }
 
     if (method === "POST" && path === "/api/digest/send") {
+      const estopBlocked = await checkEstopHttpGate(env);
+      if (estopBlocked) return estopBlocked;
       return jsonResponse(await sendCommandDigest(env));
     }
 

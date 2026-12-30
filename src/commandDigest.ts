@@ -7,6 +7,7 @@ import { collectHealth } from "./health";
 import { buildHubSummary } from "./hub";
 import { redactSecrets } from "./security";
 import { sendTelegramMessage } from "./telegram";
+import { readStopGate } from "./estop";
 import { shouldHold } from "./quietHours";
 import type { Env } from "./types";
 
@@ -76,6 +77,11 @@ function morningDue(nowMs: number): boolean {
 }
 
 export async function sendCommandDigest(env: Env, nowMs = Date.now()): Promise<{ sent: boolean; digest: CommandDigest }> {
+  // A digest is not emergency paging. Active or unreadable ESTOP must not send Telegram.
+  const gate = await readStopGate(env, nowMs);
+  if (gate.stopped || gate.corrupt) {
+    return { sent: false, digest: await buildCommandDigest(env, nowMs, false) };
+  }
   // Telegram is Josh's own channel, so it keeps screened titles. The HTTP result is the shared ID-only digest.
   const ownerDigest = await buildCommandDigest(env, nowMs, true);
   const sent = await sendTelegramMessage(env, ownerDigest.text);

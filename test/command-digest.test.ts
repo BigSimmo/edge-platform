@@ -3,11 +3,28 @@ import { describe, it } from "node:test";
 import worker from "../src/index.ts";
 import { buildCommandDigest, sendCommandDigest } from "../src/commandDigest.ts";
 import { compactIssue, PAPERCLIP_CACHE_KEY } from "../src/paperclipIssueCache.ts";
+import { ESTOP_KV_KEY, setGlobalEstop } from "../src/estop.ts";
 import type { Env } from "../src/types.ts";
 
 const TITLE = "Owner-only fixture";
 
-function envWithOwnerTask(): Env {
+function memoryKv(initial: Record<string, string> = {}) {
+  const store = new Map(Object.entries(initial));
+  return {
+    store,
+    kv: {
+      get: async (key: string) => store.get(key) ?? null,
+      put: async (key: string, value: string) => {
+        store.set(key, value);
+      },
+      delete: async (key: string) => {
+        store.delete(key);
+      },
+    },
+  };
+}
+
+function envWithOwnerTask(extra: Record<string, string> = {}): Env {
   const now = Date.now();
   const issue = compactIssue({
     id: "internal-8",
@@ -18,23 +35,42 @@ function envWithOwnerTask(): Env {
     updatedAt: new Date(now - 60_000).toISOString(),
   });
   const snapshot = { built_at: now, count: 1, withheld: 0, issues: issue ? [issue] : [], open_work_withheld: [] };
+  const { kv } = memoryKv({ [PAPERCLIP_CACHE_KEY]: JSON.stringify(snapshot), ...extra });
   return {
     EDGE_HUB_TOKEN: "test-edge-hub-token",
-    OAUTH_KV: {
-      get: async (key: string) => (key === PAPERCLIP_CACHE_KEY ? JSON.stringify(snapshot) : null),
-      put: async () => {},
-      delete: async () => {},
-    },
+    TELEGRAM_BOT_TOKEN: "digest-test-token",
+    TELEGRAM_CHAT_ID: "12345",
+    OAUTH_KV: kv,
     HUB_STATE: {
       idFromName: () => "primary",
       get: () => ({
         getSummary: async () => ({ monitors: [], inboxQueued: 0 }),
         getInboxStuck: async () => ({ count: 0, oldestAgeMs: null, breakdown: { paperclip: 0, pc_mail_cmd: 0, alert_events_pending: 0, alert_sources: [] } }),
         listBackupSnapshots: async () => [],
+        recentStop: async () => null,
+        noteStop: async () => null,
       }),
     },
     PAPERCLIP_PUBLIC_URL: "https://paperclip.example.test",
   } as unknown as Env;
+}
+
+async function withTelegramSpy<T>(fn: (calls: string[]) => Promise<T>): Promise<T> {
+  const calls: string[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("api.telegram.org")) {
+      calls.push(typeof init?.body === "string" ? init.body : "");
+      return Response.json({ ok: true, result: { message_id: 1 } });
+    }
+    return original(input, init);
+  }) as typeof fetch;
+  try {
+    return await fn(calls);
+  } finally {
+    globalThis.fetch = original;
+  }
 }
 
 describe("command digest", () => {
@@ -49,23 +85,73 @@ describe("command digest", () => {
     assert.match(shared.text, /JOSA-8/);
     assert.deepEqual(shared.waiting_ids, ["JOSA-8"]);
 
-    const sent = await sendCommandDigest(env, now);
-    assert.equal(sent.sent, false);
-    assert.doesNotMatch(JSON.stringify(sent), /Owner-only fixture/);
-    assert.match(sent.digest.text, /JOSA-8/);
+    await withTelegramSpy(async (calls) => {
+      const sent = await sendCommandDigest(env, now);
+      assert.equal(sent.sent, true);
+      assert.equal(calls.length, 1);
+      assert.match(calls[0], /Owner-only fixture/);
+      assert.doesNotMatch(JSON.stringify(sent), /Owner-only fixture/);
+      assert.match(sent.digest.text, /JOSA-8/);
 
+      const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
+      const res = await worker.fetch(
+        new Request("https://edge.joshsimpson.me/api/digest/send", {
+          method: "POST",
+          headers: { authorization: "Bearer test-edge-hub-token" },
+        }),
+        env,
+        ctx,
+      );
+      assert.equal(res.status, 200);
+      const body = await res.text();
+      assert.doesNotMatch(body, /Owner-only fixture/);
+      assert.match(body, /JOSA-8/);
+      assert.equal(calls.length, 2);
+    });
+  });
+
+  it("does not Telegram the digest while ESTOP is active or unreadable, and still serves the read-only digest", async () => {
     const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
-    const res = await worker.fetch(
-      new Request("https://edge.joshsimpson.me/api/digest/send", {
-        method: "POST",
-        headers: { authorization: "Bearer test-edge-hub-token" },
-      }),
-      env,
-      ctx,
-    );
-    assert.equal(res.status, 200);
-    const body = await res.text();
-    assert.doesNotMatch(body, /Owner-only fixture/);
-    assert.match(body, /JOSA-8/);
+    const stopped = envWithOwnerTask();
+    await setGlobalEstop(stopped, { reason: "test-stop", setBy: "josh", source: "telegram" });
+    const corrupt = envWithOwnerTask({ [ESTOP_KV_KEY]: "{corrupt" });
+
+    for (const [label, env, error] of [
+      ["active", stopped, "estop_active"],
+      ["corrupt", corrupt, "estop_corrupt_stop"],
+    ] as const) {
+      await withTelegramSpy(async (calls) => {
+        const sent = await sendCommandDigest(env);
+        assert.equal(sent.sent, false, label);
+        assert.equal(calls.length, 0, label);
+        assert.doesNotMatch(JSON.stringify(sent), /Owner-only fixture/);
+
+        const send = await worker.fetch(
+          new Request("https://edge.joshsimpson.me/api/digest/send", {
+            method: "POST",
+            headers: { authorization: "Bearer test-edge-hub-token" },
+          }),
+          env,
+          ctx,
+        );
+        assert.equal(send.status, 423, label);
+        const blocked = (await send.json()) as { error: string };
+        assert.equal(blocked.error, error, label);
+        assert.equal(calls.length, 0, label);
+
+        const read = await worker.fetch(
+          new Request("https://edge.joshsimpson.me/api/digest", {
+            headers: { authorization: "Bearer test-edge-hub-token" },
+          }),
+          env,
+          ctx,
+        );
+        assert.equal(read.status, 200, label);
+        const body = await read.text();
+        assert.doesNotMatch(body, /Owner-only fixture/);
+        assert.match(body, /JOSA-8/);
+        assert.equal(calls.length, 0, label);
+      });
+    }
   });
 });
