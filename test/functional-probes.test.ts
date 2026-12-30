@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  PAPERCLIP_READ_TIMEOUT_MS,
+  probePaperclipRead,
+  probePrivateLibrarySearch,
+  probePublicRagSearch,
+  runFunctionalProbes,
+} from "../src/functionalProbes.ts";
+import type { Env } from "../src/types.ts";
+
+const paperclipEnv = (over: Partial<Env> = {}): Env =>
+  ({
+    PAPERCLIP_PUBLIC_URL: "https://paperclip.example.test",
+    PAPERCLIP_COMPANY_ID: "co-1",
+    PAPERCLIP_API_KEY: "pc-key",
+    ...over,
+  }) as Env;
+
+describe("functional synthetic probes", () => {
+  it("fails public RAG when the binding reports library_off or searched:false", async () => {
+    const off = await probePublicRagSearch({
+      PUBLIC_RAG_SEARCH: { search: async () => ({ ok: false, status: "library_off", searched: false }) },
+    } as unknown as Env);
+    assert.equal(off.ok, false);
+    assert.match(off.error ?? "", /library_off/);
+
+    const searched = await probePublicRagSearch({
+      PUBLIC_RAG_SEARCH: { search: async () => ({ chunks: [] }) },
+    } as unknown as Env);
+    assert.equal(searched.ok, true);
+  });
+
+  it("fails private library search unless the gateway says state ok", async () => {
+    const missed = await probePrivateLibrarySearch({
+      GATEWAY_READS: { searchLibrary: async () => ({ state: "error", items: [] }) },
+    } as unknown as Env);
+    assert.equal(missed.ok, false);
+
+    const ok = await probePrivateLibrarySearch({
+      GATEWAY_READS: { searchLibrary: async () => ({ state: "ok", items: [] }) },
+    } as unknown as Env);
+    assert.equal(ok.ok, true);
+  });
+
+  it("requires a Paperclip agents list under the 3s budget", async () => {
+    const orig = globalThis.fetch;
+    try {
+      globalThis.fetch = async () => Response.json([{ id: "a1", name: "hermes-cloud" }]);
+      const ok = await probePaperclipRead(paperclipEnv());
+      assert.equal(ok.ok, true);
+      assert.ok(ok.latencyMs <= PAPERCLIP_READ_TIMEOUT_MS + 50);
+
+      globalThis.fetch = async () => Response.json({ status: "ok" });
+      const notList = await probePaperclipRead(paperclipEnv());
+      assert.equal(notList.ok, false);
+
+      globalThis.fetch = async () => {
+        await new Promise((r) => setTimeout(r, PAPERCLIP_READ_TIMEOUT_MS + 200));
+        return Response.json([{ id: "a1" }]);
+      };
+      const slow = await probePaperclipRead(paperclipEnv());
+      assert.equal(slow.ok, false);
+      assert.match(slow.error ?? "", /timed out|slower than/);
+    } finally {
+      globalThis.fetch = orig;
+    }
+  });
+
+  it("runs the three functional probes together", async () => {
+    const orig = globalThis.fetch;
+    try {
+      globalThis.fetch = async () => Response.json([{ id: "a1" }]);
+      const results = await runFunctionalProbes({
+        ...paperclipEnv(),
+        PUBLIC_RAG_SEARCH: { search: async () => ({ chunks: [{}] }) },
+        GATEWAY_READS: { searchLibrary: async () => ({ state: "ok", items: [] }) },
+      } as unknown as Env);
+      assert.deepEqual(results.map((r) => r.target).sort(), [
+        "clinical-rag-private-search",
+        "clinical-rag-public-search",
+        "paperclip-hub-read",
+      ]);
+      assert.ok(results.every((r) => r.ok));
+    } finally {
+      globalThis.fetch = orig;
+    }
+  });
+});

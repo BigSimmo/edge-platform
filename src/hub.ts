@@ -454,10 +454,18 @@ export async function buildHubSummary(env: Env, nowMs = Date.now(), owner = fals
   };
 
   const stuckV = stuckRes.value;
-  const inbox: Tile & { queued: number | null; stuck: { count: number | null; oldest_age_min: number | null }; stuck_breakdown: InboxStuckBreakdown | null } = {
-    ok: summary.value !== null && (summary.value.inboxQueued ?? 0) <= 50 && stuckV?.count === 0,
+  const deadLetterBacklog = await Promise.resolve()
+    .then(async () => {
+      const count = (await env.RECOVERY_QUEUE?.metrics?.())?.backlogCount;
+      return typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : null;
+    })
+    .catch(() => null);
+  const inbox: Tile & { queued: number | null; expired_ttl: number | null; dead_letter: number | null; stuck: { count: number | null; oldest_age_min: number | null }; stuck_breakdown: InboxStuckBreakdown | null } = {
+    ok: summary.value !== null && (summary.value.inboxQueued ?? 0) <= 50 && stuckV?.count === 0 && (deadLetterBacklog ?? 0) === 0,
     as_of: nowIso,
     queued: summary.value?.inboxQueued ?? null,
+    expired_ttl: summary.value && "inboxExpired" in summary.value ? (summary.value.inboxExpired ?? null) : null,
+    dead_letter: deadLetterBacklog,
     // null = the check failed; never report that as 0 stuck.
     stuck: { count: stuckV?.count ?? null, oldest_age_min: stuckV?.oldestAgeMs == null ? null : Math.round(stuckV.oldestAgeMs / 60000) },
     stuck_breakdown: stuckV?.breakdown ?? null,
@@ -501,11 +509,15 @@ export async function buildHubSummary(env: Env, nowMs = Date.now(), owner = fals
   const libraryDailyRow = allCheckins.find((c) => c.agent === "library-daily-test") ?? null;
   const libraryMonitor = monitorItems.find((m) => m.target === "clinical-rag") ?? null;
   const libraryTools = monitorItems.find((m) => m.target === "clinical-rag-tools") ?? null;
+  const libraryPublicSearch = monitorItems.find((m) => m.target === "clinical-rag-public-search") ?? null;
+  const libraryPrivateSearch = monitorItems.find((m) => m.target === "clinical-rag-private-search") ?? null;
   const library = {
     binding_configured: Boolean(env.PUBLIC_RAG_SEARCH),
     written_answers_off: env.RAG_WRITTEN_ANSWERS === "off",
     monitor_status: libraryMonitor?.status ?? null,
     tools_status: libraryTools?.status ?? null,
+    public_search_status: libraryPublicSearch?.status ?? null,
+    private_search_status: libraryPrivateSearch?.status ?? null,
     daily_test: libraryDailyRow
       ? { status: libraryDailyRow.observed, last_seen_at: libraryDailyRow.last_seen_at, note: libraryDailyRow.note }
       : null,

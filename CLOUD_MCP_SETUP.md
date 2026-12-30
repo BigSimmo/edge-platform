@@ -26,22 +26,52 @@ The hub reads `x-edge-client-id` first. Use that exact header name. Values are t
 | Search-only OpenClaw | `openclaw-search` |
 | Search-only Grok | `grok-search` |
 | Search-only Dot | `dot-search` |
+| Read-only Antigravity Cloud | `antigravity-cloud` |
+| Search-only Antigravity Cloud | `antigravity-cloud-search` |
 | Local Antigravity | `antigravity-local` |
 | Local Codex | `codex-local` |
 | Local Hermes | `hermes-local` |
 | Local Claude | `claude-local` |
 | Local PC operator | `pc-operator` |
 
-Accepted aliases (same profile as the canonical id): `cloud-hermes` → `hermes-cloud`; `openclaw-cloud` and `openclaw-local` → `openclaw`; `grok-cli`, `grok-bot`, and `grokbot` → `grok`; `openai-dot` and `chatgpt-dot` → `dot`; `antigravity` → `antigravity-local`; `claude-cli` → `claude-local`; `codex` → `codex-local`.
+Accepted aliases (same profile as the canonical id): `cloud-hermes` → `hermes-cloud`; `openclaw-cloud` and `openclaw-local` → `openclaw`; `grok-cli`, `grok-bot`, and `grokbot` → `grok`; `openai-dot` and `chatgpt-dot` → `dot`; `antigravity-remote` → `antigravity-cloud`; `antigravity` → `antigravity-local`; `claude-cli` → `claude-local`; `codex` → `codex-local`.
 
-Cloud profiles (`hermes-cloud`, `openclaw`, `grok`, `dot`, the four `*-search` labels, and `anonymous`) never receive `patient_lookup` or `edge_pc_cmd_enqueue`. Do not set a local profile id (`pc-operator`, `hermes-local`, `antigravity-local`, `claude-local`, `codex-local`) on a cloud host. Those local ids are the only profiles that can see those two tools.
+Cloud profiles (`hermes-cloud`, `openclaw`, `grok`, `dot`, `antigravity-cloud`, the five `*-search` labels, and `anonymous`) never receive `patient_lookup` or `edge_pc_cmd_enqueue`. Do not set a local profile id (`pc-operator`, `hermes-local`, `antigravity-local`, `claude-local`, `codex-local`) on a cloud host. Those local ids are the only profiles that can see those two tools.
 
 A missing or unknown header still authenticates with the bearer token and silently scopes the caller as `anonymous`. After wiring a client, confirm `tools/list` includes the tools that profile is meant to have (for Hermes Cloud and OpenClaw Cloud: `search_everywhere`, `mail_outlook_search`, and `edge_pc_readonly_cmd` when that command is enabled). The hub has no mail read or draft tool: cloud agents read and draft mail through the Josh Mail MCP (`https://mcp.joshsimpson.me/mail/mcp`).
 
 ### Scoped per-agent bearers (preferred over the shared token)
 
-- **Search-only (`EDGE_CLIENT_TOKENS`):** JSON map of `{"<search-profile>":"<bearer>"}` limited to `hermes-cloud-search`, `openclaw-search`, `dot-search`, and `grok-search`. Exposes `search_everywhere` only; headers cannot override the bound profile.
-- **Heartbeat-only (`HUB_CHECKIN_KEYS`):** JSON map of `{"<agent>":"<lowercase hex sha256>"}`. When the agent maps to a heartbeat-allowlisted profile (`hermes-cloud`, `openclaw`, `grok`, or local profiles), the bearer works on `/mcp` strictly for `edge_checkin` bound to that exact agent id.
+- **Search-only (`EDGE_CLIENT_TOKENS`):** JSON map of `{"<search-profile>":"<bearer>"}` limited to `hermes-cloud-search`, `openclaw-search`, `dot-search`, `grok-search`, and `antigravity-cloud-search`. Exposes `search_everywhere` only; headers cannot override the bound profile. Out-of-scope REST routes return `401` (identical to unknown tokens).
+- **Heartbeat-only (`HUB_CHECKIN_KEYS`):** JSON map of `{"<agent>":"<lowercase hex sha256>"}`. When the agent maps to a heartbeat-allowlisted profile (`hermes-cloud`, `openclaw`, `grok`, or local profiles), the bearer works on `/mcp` strictly for `edge_checkin` bound to that exact agent id. Out-of-scope REST routes return `401` (identical to unknown tokens).
+- **Read-only hub (`HUB_READ_KEYS`):** JSON map of `{"<agent>":"<lowercase hex sha256>"}` bound strictly to read-only profiles (`antigravity-cloud`, alias `antigravity-remote`, `antigravity-cloud-search`, or `dot-search`). Rejects malformed entries, duplicate agent keys, duplicate hashes, and collisions with `EDGE_HUB_TOKEN` / `EDGE_HUB_TOKEN_NEXT` / other scoped-key secrets. Grants `GET /api/status`, `GET /api/brief`, `GET /api/incidents`, `GET /api/estop`, `GET /api/capabilities`, and `POST /mcp` (restricted to `READ_TOKEN_TOOLS` intersected with the bound profile; `edge_checkin` is locked to the token's own agent id for `antigravity-cloud`). All other protected REST routes return `403` with `{"error":"token_scope_denied","scope":"hub_read","profile":"...","allowed":[...]}`; out-of-scope MCP tool calls keep JSON-RPC `-32003` and add `data: {"error":"token_scope_denied","profile":"...","allowed":[...]}`.
+
+### Consolidated endpoint & auth-scope map
+
+| Host / Endpoint | Service | Auth Mechanism | Scope & Notes |
+| --- | --- | --- | --- |
+| `https://edge.joshsimpson.me/health` | `josh-edge-hub` | Unauthenticated (`GET`/`HEAD`) | Minimal liveness check only (`ok`, `service`, `inboxDrainCompletedAt`) |
+| `https://edge.joshsimpson.me/api/estop/state` | `josh-edge-hub` | Unauthenticated (`GET`) | Fail-closed ESTOP relay status only (`stopped`, `corrupt`, `effective_expiry`, `server_time`) |
+| `https://edge.joshsimpson.me/api/capabilities` | `josh-edge-hub` | `EDGE_HUB_TOKEN` or `HUB_READ_KEYS` (`GET`) | Returns `auth_scope`, `profile`, allowed `endpoints`, and live `buildCapabilityMap` availability |
+| `https://edge.joshsimpson.me/api/{status,brief,incidents,estop}` | `josh-edge-hub` | `EDGE_HUB_TOKEN` or `HUB_READ_KEYS` (`GET`); `HUB_TEXT_KEYS` allows `brief` & `incidents` only | Read-only hub status/brief/incidents/ESTOP snapshots (`HUB_READ_KEYS` gets `403 token_scope_denied` on other routes) |
+| `https://edge.joshsimpson.me/api/*` (writes, approvals, checkin, voice, backups, shares) | `josh-edge-hub` | `EDGE_HUB_TOKEN` (or route-specific `HUB_CHECKIN_KEYS`, `HUB_RECEIPT_KEYS`, `HUB_ASK_KEYS`, `HUB_VOICE_KEYS`, `HUB_TEXT_KEYS`) | Non-read scoped keys return `401` off their exact route; `HUB_READ_KEYS` returns `403 token_scope_denied` |
+| `https://edge.joshsimpson.me/mcp` | `josh-edge-hub` | `EDGE_HUB_TOKEN`, `EDGE_CLIENT_TOKENS`, `HUB_CHECKIN_KEYS`, or `HUB_READ_KEYS` (`POST`) | Profile-scoped MCP tool allowlist; scoped tokens receive `-32003` + `data.error = "token_scope_denied"` on disallowed calls |
+| `https://hub.joshsimpson.me/*` | `josh-edge-hub` | Owner Cloudflare Access JWT (`HUB_ACCESS_AUD`, email required; `/health` & PWA icons public) | Read-only owner hub UI & `/hub-api/*` plus stop-only `POST /dashboard-api/estop/stop`; no bearer fallback, no `/mcp`, no `/api/*` |
+| `https://paperclip-mcp.joshsimpson.me` | `paperclip-hub` | `PAPERCLIP_API_KEY` + CF Access service token (`CF_ACCESS_CLIENT_ID`/`SECRET`) | Paperclip API / MCP relay (`PAPERCLIP_PUBLIC_URL` in `cloudflare.config.ts`) |
+| `https://paperclip.joshsimpson.me` | Paperclip UI | Owner Cloudflare Access / Paperclip sign-in | Human web UI for Paperclip tasks, issues, and approvals |
+| `https://mcp.joshsimpson.me` | `josh-mcp-gateway` | Gateway auth / Access (`/health` probed by monitor; `/mail/mcp` for mail read/draft) | Central MCP gateway for mail read/draft and connected services |
+
+### Runtime config & `PAPERCLIP_RUNTIME_PULSE`
+
+Secret bindings (`EDGE_CLIENT_TOKENS`, `HUB_CHECKIN_KEYS`, `HUB_ASK_KEYS`, `HUB_VOICE_KEYS`, `HUB_TEXT_KEYS`, `HUB_RECEIPT_KEYS`, `HUB_READ_KEYS`, `APPROVAL_PUBLIC_KEYS`, `APPROVAL_CLAIM_KEYS`) are declared in `cloudflare.config.ts` as value-free `bindings.secret()` references so deploys never silently detach live secrets.
+
+`PAPERCLIP_RUNTIME_PULSE` is declared via `bindings.text(pulseMode)` and defaults to `"off"` so a deploy from a shell without the variable fails safe. To enable the private R2 Paperclip runtime pulse in `collectHealth` (requires `ALERTS_TO_PAPERCLIP="health-only"` and `PAPERCLIP_BACKUPS_R2` containing `health/paperclip-runtime-v1`), deploy with:
+
+```bash
+PAPERCLIP_RUNTIME_PULSE=enabled npm run deploy
+```
+
+Note: keep `BASE_READ_TOOLS` / `READ_TOKEN_TOOLS` aligned when reviewing tool exposure; `edge_monitor_check` is part of `BASE_READ_TOOLS` and refreshes stored monitor rows with `flushInboxIfHealthy: false, notifyOnTransition: false`.
 
 ### `search_everywhere` cloud fallbacks and retired sources
 

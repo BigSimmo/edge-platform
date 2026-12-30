@@ -100,6 +100,9 @@ export const CLIENT_TOOL_ALLOWLISTS: Record<ClientProfileId, ReadonlySet<string>
   "openclaw-search": new Set<string>([...GENERAL_CLOUD_TOOLS, ...CLOUD_SEARCH_TOOLS]),
   "grok-search": new Set<string>([...GENERAL_CLOUD_TOOLS, ...CLOUD_SEARCH_TOOLS]),
   "dot-search": new Set<string>([...BASE_READ_TOOLS, ...CLOUD_SEARCH_TOOLS]),
+  // Read-only cloud Antigravity profiles (zero write, ESTOP, approval, mail, or PC command tools).
+  "antigravity-cloud": new Set<string>([...BASE_READ_TOOLS, ...HEARTBEAT_TOOLS, ...CLOUD_SEARCH_TOOLS]),
+  "antigravity-cloud-search": new Set<string>([...BASE_READ_TOOLS, ...CLOUD_SEARCH_TOOLS]),
   "pc-operator": new Set<string>([
     ...GENERAL_CLOUD_TOOLS,
     ...HEARTBEAT_TOOLS,
@@ -150,6 +153,9 @@ const CLIENT_ALIASES: Record<string, ClientProfileId> = {
   "openclaw-search": "openclaw-search",
   "dot-search": "dot-search",
   "grok-search": "grok-search",
+  "antigravity-cloud": "antigravity-cloud",
+  "antigravity-remote": "antigravity-cloud",
+  "antigravity-cloud-search": "antigravity-cloud-search",
   "pc-operator": "pc-operator",
   "hermes-local": "hermes-local",
   "antigravity-local": "antigravity-local",
@@ -166,6 +172,7 @@ const SEARCH_TOKEN_PROFILES = new Set<ClientProfileId>([
   "openclaw-search",
   "dot-search",
   "grok-search",
+  "antigravity-cloud-search",
 ]);
 /** Tools a search bearer may list or call. The bearer alone decides the profile; headers are ignored. */
 export const SEARCH_TOKEN_TOOLS: ReadonlySet<string> = new Set<string>(["search_everywhere"]);
@@ -177,6 +184,33 @@ export interface VerifiedCheckinBinding {
   profile: ClientProfileId;
 }
 const checkinTokenBindings = new WeakMap<Request, VerifiedCheckinBinding>();
+
+/** Profiles a per-agent read bearer (HUB_READ_KEYS) may bind to. Strictly read-only profiles only. */
+const READ_TOKEN_PROFILES: ReadonlySet<ClientProfileId> = new Set<ClientProfileId>([
+  "antigravity-cloud",
+  "antigravity-cloud-search",
+  "dot-search",
+]);
+/** Tools a HUB_READ_KEYS bearer may list or call on /mcp (further intersected with its bound profile allowlist). */
+export const READ_TOKEN_TOOLS: ReadonlySet<string> = new Set<string>([
+  ...BASE_READ_TOOLS,
+  ...HEARTBEAT_TOOLS,
+  ...CLOUD_SEARCH_TOOLS,
+]);
+/** REST routes a HUB_READ_KEYS bearer may call. All other /api/* routes return 403 token_scope_denied. */
+export const READ_TOKEN_REST_ROUTES = [
+  "GET /api/status",
+  "GET /api/brief",
+  "GET /api/incidents",
+  "GET /api/estop",
+  "GET /api/capabilities",
+] as const;
+export interface VerifiedReadBinding {
+  agent: string;
+  profile: ClientProfileId;
+}
+const readTokenBindings = new WeakMap<Request, VerifiedReadBinding>();
+const SHA256_HEX64 = /^[0-9a-f]{64}$/;
 
 /**
  * F10: authenticate a per-agent search bearer from EDGE_CLIENT_TOKENS. Returns the bound search profile, or null.
@@ -261,11 +295,111 @@ export function getVerifiedCheckinBinding(request: Request): VerifiedCheckinBind
   return checkinTokenBindings.get(request) ?? null;
 }
 
+/**
+ * F3: authenticate a per-agent read-only bearer from HUB_READ_KEYS.
+ * Uses parseCheckinKeys + SHA-256 + timingSafeEqualStr, rejecting malformed entries, duplicate agent keys,
+ * duplicate hashes, collisions with the master or other scoped-key secrets, and non-read profiles.
+ * Headers never select or widen the bound profile or agent id.
+ */
+export async function authenticateReadToken(
+  request: Request,
+  env: Pick<
+    Env,
+    | "HUB_READ_KEYS"
+    | "EDGE_HUB_TOKEN"
+    | "SS_EDGE_HUB_TOKEN"
+    | "EDGE_HUB_TOKEN_NEXT"
+    | "EDGE_CLIENT_TOKENS"
+    | "HUB_CHECKIN_KEYS"
+    | "HUB_ASK_KEYS"
+    | "HUB_VOICE_KEYS"
+    | "HUB_TEXT_KEYS"
+    | "HUB_RECEIPT_KEYS"
+  >,
+): Promise<VerifiedReadBinding | null> {
+  const raw = (env.HUB_READ_KEYS || "").trim();
+  if (!raw) return null;
+  let parsedRaw: unknown;
+  try {
+    parsedRaw = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsedRaw || typeof parsedRaw !== "object" || Array.isArray(parsedRaw)) return null;
+  // Reject malformed entries or case-insensitive duplicate agent names before using parseCheckinKeys.
+  const seenAgents = new Set<string>();
+  const rawEntries = Object.entries(parsedRaw as Record<string, unknown>);
+  if (rawEntries.length === 0) return null;
+  for (const [agent, hash] of rawEntries) {
+    const normalizedAgent = agent.trim().toLowerCase();
+    if (!normalizedAgent || seenAgents.has(normalizedAgent) || typeof hash !== "string" || !SHA256_HEX64.test(hash.trim().toLowerCase())) {
+      return null;
+    }
+    seenAgents.add(normalizedAgent);
+  }
+  const keys = parseCheckinKeys(env.HUB_READ_KEYS);
+  if (!keys || keys.size !== seenAgents.size) return null;
+  const bearer = /^Bearer\s+(.+)$/i.exec((request.headers.get("authorization") || "").trim())?.[1].trim() ?? "";
+  if (!bearer) return null;
+  const shared = await resolveSecret(env.EDGE_HUB_TOKEN, env.SS_EDGE_HUB_TOKEN);
+  const next = (env.EDGE_HUB_TOKEN_NEXT || "").trim();
+  if ((shared && timingSafeEqualStr(bearer, shared)) || (next && timingSafeEqualStr(bearer, next))) {
+    return null;
+  }
+  // Refuse bearers that collide with any search token in EDGE_CLIENT_TOKENS.
+  const rawSearchTokens = (env.EDGE_CLIENT_TOKENS || "").trim();
+  if (rawSearchTokens) {
+    try {
+      const parsedSearch = JSON.parse(rawSearchTokens);
+      if (parsedSearch && typeof parsedSearch === "object" && !Array.isArray(parsedSearch)) {
+        for (const tok of Object.values(parsedSearch as Record<string, unknown>)) {
+          if (typeof tok === "string" && tok && timingSafeEqualStr(bearer, tok)) return null;
+        }
+      }
+    } catch {
+      // Ignore malformed unrelated secret when checking for collision.
+    }
+  }
+  const suppliedHash = await sha256Hex(bearer);
+  // Refuse bearers that collide with any hash in another scoped-key secret.
+  let crossScopeCollision = false;
+  for (const otherRaw of [env.HUB_CHECKIN_KEYS, env.HUB_ASK_KEYS, env.HUB_VOICE_KEYS, env.HUB_TEXT_KEYS, env.HUB_RECEIPT_KEYS]) {
+    const otherKeys = parseCheckinKeys(otherRaw);
+    if (!otherKeys) continue;
+    for (const otherHash of otherKeys.values()) {
+      if (timingSafeEqualStr(suppliedHash, otherHash)) crossScopeCollision = true;
+    }
+  }
+  if (crossScopeCollision) return null;
+  const seenHashes = new Set<string>();
+  const matchedAgents: string[] = [];
+  for (const [agent, expectedHash] of keys.entries()) {
+    // Fail closed if two configured entries share the same hash (ambiguous identity).
+    if (seenHashes.has(expectedHash)) return null;
+    seenHashes.add(expectedHash);
+    if (timingSafeEqualStr(suppliedHash, expectedHash)) matchedAgents.push(agent);
+  }
+  if (matchedAgents.length !== 1) return null;
+  const matchedAgent = matchedAgents[0].trim().toLowerCase();
+  const profile = CLIENT_ALIASES[matchedAgent];
+  if (!profile || !READ_TOKEN_PROFILES.has(profile)) return null;
+  const binding: VerifiedReadBinding = { agent: matchedAgent, profile };
+  readTokenBindings.set(request, binding);
+  return binding;
+}
+
+/** Returns the verified per-agent read binding for this request, or null otherwise. */
+export function getVerifiedReadBinding(request: Request): VerifiedReadBinding | null {
+  return readTokenBindings.get(request) ?? null;
+}
+
 export function resolveClientProfile(request: Request): ClientProfileId {
   const bound = searchTokenProfiles.get(request);
   if (bound) return bound;
   const checkinBound = checkinTokenBindings.get(request);
   if (checkinBound) return checkinBound.profile;
+  const readBound = readTokenBindings.get(request);
+  if (readBound) return readBound.profile;
   const raw = (
     request.headers.get("x-edge-client-id") ||
     request.headers.get("x-client-id") ||
