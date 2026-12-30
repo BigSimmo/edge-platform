@@ -26,8 +26,8 @@ export const PAPERCLIP_BACKUP_STATE_KEY = "paperclip_backup_freshness_v1";
 const RECENT_WINDOW = 7;
 const STEADY_WEEK_RATIO = 0.9;
 const HUB_SNAPSHOT_ALERT_KEY = "hub_snapshot_alert_active";
-// The PC uploads weekly. Allow two hours for the scheduled upload to finish.
-const HUB_SNAPSHOT_MAX_AGE_HOURS = 7 * 24 + 2;
+// The PC still uploads weekly. Keep the weekly window until Estate_Edge_Hub_Backup is actually daily.
+export const HUB_SNAPSHOT_MAX_AGE_HOURS = 7 * 24 + 2;
 
 export async function checkHubSnapshotFreshness(env: Env, nowMs = Date.now()): Promise<void> {
   const kv = env.OAUTH_KV;

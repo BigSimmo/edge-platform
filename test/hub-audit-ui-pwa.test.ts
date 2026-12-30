@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { HUB_CSS, HUB_JS } from "../src/hubPage.ts";
-import { HUB_OFFLINE_HTML, HUB_SW_JS, HUB_SW_SHELL, OFFLINE_CSP, OFFLINE_STYLE_SHA256 } from "../src/hubPwa.ts";
+import { HUB_OFFLINE_HTML, HUB_SW_JS, HUB_SW_SHELL, HUB_SW_VERSION, servePwaAsset, OFFLINE_CSP, OFFLINE_STYLE_SHA256 } from "../src/hubPwa.ts";
 import { renderAlertsPage } from "../src/hubAlerts.ts";
 
 describe("hub audit UI, PWA, alerts, docs, and PowerShell fixes", () => {
@@ -55,18 +55,21 @@ describe("hub audit UI, PWA, alerts, docs, and PowerShell fixes", () => {
     assert.ok(OFFLINE_CSP.includes(`'sha256-${actualHash}'`));
 
     const added: string[] = [];
+    const saved = new Map<string, Response>();
+    const removed: string[] = [];
     const listeners: Record<string, Function> = {};
     const caches = {
       open: async () => ({
-        add: async (u: string) => {
-          if (u === "/icon-512.png") throw new Error("blocked");
+        put: async (u: string, res: Response) => {
           added.push(u);
+          saved.set(u, res);
         },
         addAll: async () => { throw new Error("must not call addAll"); },
       }),
-      match: async () => undefined,
-      keys: async () => [],
-      delete: async () => true,
+      match: async (req: Request, opts: { cacheName: string }) => opts.cacheName === HUB_SW_VERSION
+        ? saved.get(new URL(req.url).pathname) : new Response("stale login"),
+      keys: async () => ["hub-shell-v3", HUB_SW_VERSION, "unrelated"],
+      delete: async (key: string) => removed.push(key),
     };
     const self = {
       addEventListener: (name: string, fn: Function) => { listeners[name] = fn; },
@@ -74,13 +77,33 @@ describe("hub audit UI, PWA, alerts, docs, and PowerShell fixes", () => {
       skipWaiting() {},
       clients: { claim() {} },
     };
-    new Function("self", "caches", "fetch", HUB_SW_JS)(self, caches, async () => { throw new Error("offline"); });
+    const manifest = "/manifest.webmanifest";
+    let signedIn = false;
+    const fetchAsset = async (input: string | Request, opts?: RequestInit) => {
+      if (typeof input !== "string" && input.mode === "navigate") throw new Error("offline");
+      const path = typeof input === "string" ? input : new URL(input.url).pathname;
+      if (typeof input === "string" && opts?.redirect !== "error") throw new Error("unexpected redirect policy");
+      if (!signedIn && path === manifest) return new Response("login", { headers: { "content-type": "text/html" } });
+      if (path === "/icon-512.png") throw new Error("blocked");
+      if (path === "/icon-192.png") return new Response("login", { status: 403, headers: { "content-type": "image/png" } });
+      return servePwaAsset(path, "hub.joshsimpson.me", "GET")!;
+    };
+    new Function("self", "caches", "fetch", HUB_SW_JS)(self, caches, fetchAsset);
 
     let waited: Promise<unknown> | null = null;
     listeners.install({ waitUntil: (p: Promise<unknown>) => { waited = p; } });
     assert.ok(waited);
     await waited;
-    assert.deepEqual(added.sort(), HUB_SW_SHELL.filter((u) => u !== "/icon-512.png").sort());
+    assert.deepEqual(added.sort(), HUB_SW_SHELL.filter((u) => ![manifest, "/icon-512.png", "/icon-192.png"].includes(u)).sort());
+    listeners.activate({ waitUntil: (p: Promise<unknown>) => { waited = p; } });
+    await waited;
+    assert.deepEqual(removed, ["hub-shell-v3"]);
+    signedIn = true;
+    const recovered = await new Promise<Response>((respondWith) => {
+      listeners.fetch({ request: new Request(self.location.origin + manifest), respondWith });
+    });
+    assert.equal((await recovered.json() as { start_url: string }).start_url, "/");
+    assert.equal(saved.has(manifest), false);
 
     let offlineResp: Promise<Response> | null = null;
     listeners.fetch({
@@ -101,7 +124,7 @@ describe("hub audit UI, PWA, alerts, docs, and PowerShell fixes", () => {
     assert.match(html, /viewport-fit=cover/);
     assert.match(html, /<meta name="color-scheme" content="light dark">/);
     assert.equal((html.match(/name="theme-color"/g) ?? []).length, 2);
-    assert.match(html, /<link rel="manifest" href="\/manifest\.webmanifest">/);
+    assert.ok(html.includes('<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">'));
     assert.match(html, /overflow-x:hidden/);
     assert.match(html, /env\(safe-area-inset-top\)/);
     assert.match(html, /env\(safe-area-inset-bottom\)/);

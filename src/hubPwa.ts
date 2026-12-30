@@ -1,12 +1,12 @@
 /**
  * PWA assets for the hub (installable iPhone web app). None of these contain data.
- * /manifest.webmanifest, /icon.svg and /apple-touch-icon.png are public (iOS fetches them without cookies);
+ * The Worker serves static assets without app data. Cloudflare Access protects them at the edge.
  * /sw.js is served behind the same auth as /hub.
  */
 import { HUB_ICON_192_B64, HUB_ICON_512_B64, HUB_ICON_MASKABLE_512_B64 } from "./hubIcons";
 import { EMERGENCY_FOOT, EMERGENCY_STEPS, EMERGENCY_TITLE } from "./hubEmergency";
 
-export const HUB_SW_VERSION = "hub-shell-v3";
+export const HUB_SW_VERSION = "hub-shell-v4";
 export const HUB_PUBLIC_ASSET_PATHS = new Set(["/manifest.webmanifest", "/icon.svg", "/apple-touch-icon.png", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png"]);
 
 export const HUB_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180"><rect width="180" height="180" fill="#0e1217"/><rect x="52" y="48" width="20" height="84" rx="3" fill="#e5e9ef"/><rect x="108" y="48" width="20" height="84" rx="3" fill="#e5e9ef"/><rect x="52" y="80" width="76" height="16" fill="#b08d57"/></svg>`;
@@ -67,11 +67,18 @@ const OFFLINE = __OFFLINE__;
 const OFFLINE_CSP = __OFFLINE_CSP__;
 self.addEventListener("install", (e) => {
   self.skipWaiting();
-  e.waitUntil(caches.open(CACHE).then((c) => Promise.allSettled(SHELL.map((u) => c.add(u)))).catch(() => {}));
+  e.waitUntil(caches.open(CACHE).then((c) => Promise.allSettled(SHELL.map(async (u) => {
+    const res = await fetch(u, { redirect: "error", cache: "no-store" });
+    const expected = u.endsWith(".png") ? "image/png" : u.endsWith(".svg") ? "image/svg+xml" : "application/manifest+json";
+    // A successful HTML login response must never replace a manifest or icon.
+    if (res.status === 200 && !res.redirected && res.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === expected) {
+      await c.put(u, res);
+    }
+  }))).catch(() => {}));
 });
 self.addEventListener("activate", (e) => {
   e.waitUntil(
-    caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()),
+    caches.keys().then((ks) => Promise.all(ks.filter((k) => k.startsWith("hub-shell-v") && k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()),
   );
 });
 self.addEventListener("fetch", (e) => {
@@ -85,7 +92,7 @@ self.addEventListener("fetch", (e) => {
     return;
   }
   if (SHELL.includes(url.pathname)) {
-    e.respondWith(caches.match(req).then((hit) => hit || fetch(req)));
+    e.respondWith(caches.match(req, { cacheName: CACHE }).catch(() => undefined).then((hit) => hit || fetch(req)));
   }
 });
 `.replace("__VERSION__", HUB_SW_VERSION).replace("__SHELL__", JSON.stringify(HUB_SW_SHELL)).replace("__OFFLINE__", () => JSON.stringify(HUB_OFFLINE_HTML)).replace("__OFFLINE_CSP__", () => JSON.stringify(OFFLINE_CSP));

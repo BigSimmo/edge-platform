@@ -28,7 +28,9 @@ describe("hub PWA polish", () => {
   it("service worker never caches /hub-api, navigations or private data", () => {
     assert.match(HUB_SW_JS, /startsWith\("\/hub-api\/"\)\) return/);
     assert.match(HUB_SW_JS, /req\.method !== "GET"/);
-    assert.doesNotMatch(HUB_SW_JS, /cache\.put|\.put\(/);
+    const fetchHandler = HUB_SW_JS.slice(HUB_SW_JS.indexOf('self.addEventListener("fetch"'));
+    assert.ok(fetchHandler.startsWith('self.addEventListener("fetch"'));
+    assert.doesNotMatch(fetchHandler, /\.(?:put|add|addAll)\(/);
     const shell = /const SHELL = (\[.*\]);/.exec(HUB_SW_JS)![1];
     assert.ok(!JSON.parse(shell).some((p: string) => p.includes("hub-api") || p === "/hub" || p === "/"));
     assert.equal(servePwaAsset("/sw.js", "hub.joshsimpson.me", "GET")!.headers.get("cache-control"), "no-cache");
