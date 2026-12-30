@@ -322,6 +322,7 @@ export interface EdgeHubStateRpc {
   getRecentWebhooks(limit?: number): Promise<WebhookEventRecord[]>;
   recordBackupSnapshot(meta: BackupSnapshotMeta): Promise<BackupSnapshotMeta>;
   listBackupSnapshots(limit?: number): Promise<BackupSnapshotMeta[]>;
+  listAllBackupSnapshots?(): Promise<BackupSnapshotMeta[]>;
   getBackupSnapshot(id: string): Promise<BackupSnapshotMeta | null>;
   deleteBackupSnapshot(id: string): Promise<boolean>;
   recordEmailEvent(ev: EmailEventRow): Promise<void>;

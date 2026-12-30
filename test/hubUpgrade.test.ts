@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { HUB_JS, HUB_LOGIC_JS } from "../src/hubPage.ts";
 import { HUB_SW_JS, HUB_SW_SHELL, HUB_OFFLINE_HTML } from "../src/hubPwa.ts";
-import { renderHubHtml, hubHostRouteAllowed } from "../src/hub.ts";
+import { buildHubV3, renderHubHtml, hubHostRouteAllowed } from "../src/hub.ts";
 import { PLAN_PHASES, phaseStatus, isPhaseCheckin } from "../src/hubPlan.ts";
 import { backupKinds, newestRegular, buildNeedsYou, expiryRadar, rulesNeeds } from "../src/hubPanels.ts";
 import { weeklyReview } from "../src/hubExtras.ts";
+import { listBackups, listNewestBackupsPerKind } from "../src/backups.ts";
+import { EdgeHubState } from "../src/state.ts";
+import type { BackupSnapshotMeta, Env } from "../src/types.ts";
 
 const L = new Function(`${HUB_LOGIC_JS}; return {themeColor,applyThemeMeta,freshness,matchesQuery,mergeNeeds,subLabel};`)() as any;
 const now = Date.parse("2026-12-19T12:00:00Z");
@@ -126,6 +130,85 @@ describe("stale greying and panels", () => {
     assert.equal(newestRegular([mk("before-5901fb6d", 1), mk("snapshot-20261219-193021", 135)])!.label, "snapshot-20261219-193021");
     assert.equal(newestRegular([mk("before-5901fb6d", 1)]), null);
     assert.equal(k[1].age_hours, 5);
+  });
+  it("keeps a stale kind when 30 newer snapshots of another kind fill the recent list", async () => {
+    const db = new DatabaseSync(":memory:");
+    const kvStorage = new Map<string, unknown>();
+    const ctx = {
+      blockConcurrencyWhile(fn: () => Promise<void>) { return fn(); },
+      storage: {
+        async get(key: string) { return kvStorage.get(key); },
+        async put(key: string, val: unknown) { kvStorage.set(key, val); },
+        async delete(key: string) { kvStorage.delete(key); },
+        sql: {
+          exec(query: string, ...args: (string | number | null)[]) {
+            if (!args.length && /CREATE TABLE/.test(query)) {
+              db.exec(query);
+              return;
+            }
+            const rows = db.prepare(query).all(...args);
+            return { toArray: () => rows, one: () => rows[0] };
+          },
+        },
+        transactionSync(fn: () => unknown) {
+          db.exec("BEGIN");
+          try {
+            const val = fn();
+            db.exec("COMMIT");
+            return val;
+          } catch (err) {
+            db.exec("ROLLBACK");
+            throw err;
+          }
+        },
+      },
+    } as unknown as DurableObjectState;
+    const d1 = new DatabaseSync(":memory:");
+    const env = {
+      OPS_DB: {
+        prepare(sql: string) {
+          let params: unknown[] = [];
+          const stmt = {
+            bind(...args: unknown[]) { params = args; return stmt; },
+            async run() { const res = d1.prepare(sql).run(...(params as [])); return { success: true, meta: { changes: Number(res.changes) } }; },
+            async all<T = Record<string, unknown>>() { return { success: true, results: d1.prepare(sql).all(...(params as [])) as T[], meta: {} }; },
+            async first<T = Record<string, unknown>>() { return (d1.prepare(sql).get(...(params as [])) as T | undefined) ?? null; },
+            async raw() { return []; },
+          };
+          return stmt;
+        },
+        async batch(stmts: Array<{ run(): Promise<unknown> }>) { return Promise.all(stmts.map((s) => s.run())); },
+        async exec(sql: string) { d1.exec(sql); return { count: 1, duration: 1 }; },
+      },
+      OAUTH_KV: { get: async () => null, put: async () => {}, delete: async () => {} },
+    } as unknown as Env;
+    const state = new EdgeHubState(ctx, env);
+    (env as { HUB_STATE: unknown }).HUB_STATE = {
+      idFromName: () => "primary",
+      get: () => state,
+    };
+    const snap = (id: string, label: string, hours: number): BackupSnapshotMeta => ({
+      id, label, created_at: new Date(now - hours * 3600000).toISOString(), size_bytes: 1, sha256: "a", storage_backend: "r2", key_version: "1",
+    });
+    try {
+      await state.recordBackupSnapshot(snap("stale-switchboard", "switchboard-db-2026-12-11", 200));
+      for (let i = 0; i < 30; i++) {
+        await state.recordBackupSnapshot(snap(`fresh-snapshot-${i}`, `snapshot-20261219-${String(i).padStart(2, "0")}0000`, 1 + i / 100));
+      }
+      const recent = await listBackups(env, 30);
+      assert.equal(recent.length, 30);
+      assert.equal(recent.some((row) => row.label.startsWith("switchboard-db")), false);
+      const newestPerKind = await listNewestBackupsPerKind(env);
+      assert.equal(newestPerKind.some((row) => row.label.startsWith("switchboard-db")), true);
+      const kinds = backupKinds(newestPerKind, now);
+      assert.equal(kinds.find((row) => row.kind === "switchboard-db")?.stale, true);
+      const v3 = await buildHubV3(env, now);
+      assert.equal(v3.review?.lines.find((line) => line.area === "Backups")?.status, "bad");
+      assert.match(v3.review?.lines.find((line) => line.area === "Backups")?.text ?? "", /switchboard-db/);
+    } finally {
+      db.close();
+      d1.close();
+    }
   });
   it("expiry radar is not connected until the registry carries a date", () => {
     assert.deepEqual(expiryRadar({ connections: [{ id: "a", name: "A", expiresOn: null }] }, now), { connected: false, items: [] });

@@ -1322,6 +1322,13 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
       .toArray() as unknown as BackupSnapshotMeta[];
   }
 
+  /** Every stored snapshot, newest first. Health grouping must see each kind before any display limit. */
+  async listAllBackupSnapshots(): Promise<BackupSnapshotMeta[]> {
+    return this.ctx.storage.sql
+      .exec<Record<string, SqlStorageValue>>("SELECT * FROM backup_snapshots ORDER BY created_at DESC")
+      .toArray() as unknown as BackupSnapshotMeta[];
+  }
+
   async getBackupSnapshot(id: string): Promise<BackupSnapshotMeta | null> {
     const rows = this.ctx.storage.sql
       .exec<Record<string, SqlStorageValue>>("SELECT * FROM backup_snapshots WHERE id = ?", id)

@@ -31,7 +31,7 @@ import { AgentCredits } from "./agentCredits";
 import { oldestWaitingWork } from "./health";
 import { buildMonitorTargets } from "./monitor";
 import { readStopGate } from "./estop";
-import { listBackups } from "./backups";
+import { listNewestBackupsPerKind } from "./backups";
 import { readPaperclipBackupObservation } from "./paperclipBackups";
 import { readPaperclipIssueCache } from "./paperclipIssueCache";
 import type { DashboardAuthResult } from "./dashboard";
@@ -385,7 +385,7 @@ export async function buildHubSummary(env: Env, nowMs = Date.now(), owner = fals
     safe(() => listCheckins(env, nowMs)),
     safe(() => getHubState(env).getSummary()),
     safe(() => readStopGate(env, nowMs)),
-    safe(() => listBackups(env, 30)),
+    safe(() => listNewestBackupsPerKind(env)),
     safe(() => readPaperclipIssueCache(env)),
     safe(() => listChanges(env, nowMs)),
     safe(() => listChangeFeedWindow(env, nowMs, DEPLOY_TARGETS)),
@@ -676,7 +676,7 @@ export async function buildHubV3(env: Env, nowMs = Date.now()) {
   const [checkins, cache, backups, estop] = await Promise.all([
     safe(() => listCheckins(env, nowMs)),
     safe(() => readPaperclipIssueCache(env)),
-    safe(() => listBackups(env, 30)),
+    safe(() => listNewestBackupsPerKind(env)),
     safe(() => readStopGate(env, nowMs)),
   ]);
   const rows = checkins.value ?? [];

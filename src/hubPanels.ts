@@ -278,6 +278,19 @@ export function newestRegular(snapshots: readonly BackupSnapshotMeta[]): BackupS
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0] ?? null;
 }
 
+/** Pure: newest snapshot of each kind, before any display or row limit. */
+export function newestBackupPerKind(snapshots: readonly BackupSnapshotMeta[]): BackupSnapshotMeta[] {
+  const best = new Map<string, BackupSnapshotMeta>();
+  for (const s of snapshots) {
+    const t = Date.parse(s.created_at);
+    if (!Number.isFinite(t)) continue;
+    const k = backupKindOf(s.label);
+    const cur = best.get(k);
+    if (!cur || t > Date.parse(cur.created_at)) best.set(k, s);
+  }
+  return [...best.values()];
+}
+
 /** Pure: newest regular copy per kind with age, judged by its own schedule. One-off copies are left out. */
 export function backupKinds(snapshots: readonly BackupSnapshotMeta[], nowMs: number): BackupKindView[] {
   const best = new Map<string, BackupSnapshotMeta>();
