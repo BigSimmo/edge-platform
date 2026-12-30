@@ -588,8 +588,8 @@ export async function evaluateHealthAlerts(env: Env, report: HealthReport, nowMs
   if (!isHealthOnly(env) && report.inbox.stalledDeliverable != null) {
     events.push(buildStalledInboxAlert(report.inbox.stalledDeliverable, nowMs, false));
   }
-  if (!isHealthOnly(env) && report.inbox.expiredTtl != null) {
-    events.push(buildExpiredInboxAlert(report.inbox.expiredTtl, nowMs));
+  if (report.inbox.expiredTtl != null) {
+    events.push(buildExpiredInboxAlert(report.inbox.expiredTtl, nowMs, isHealthOnly(env)));
   }
   for (const c of checks) {
     const base = { sourceKey: c.key, kind: "health" as const, priority: "high" as const };

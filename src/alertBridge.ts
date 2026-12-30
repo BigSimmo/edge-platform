@@ -515,7 +515,7 @@ function alertLabel(sourceKey: string): string {
 const listStuck = (env: Env, nowMs = Date.now()) => getHubState(env).stuckAlerts(new Date(nowMs - STUCK_AFTER_MS).toISOString());
 
 /** Alerts that may wait for the morning digest. A kind that isn't listed here is told at once. */
-const ROUTINE_SOURCE = /^(cloud-health:)?(ci|ci-legacy|ci-legacy-manual|monitor|incident|incident-flap|health|inbox-stalled|finished-task-copy|finished-task-copy-unchecked|queue|queue-metrics|alert-digest)(:|$)/;
+const ROUTINE_SOURCE = /^(cloud-health:)?(ci|ci-legacy|ci-legacy-manual|monitor|incident|incident-flap|health|inbox-stalled|inbox-expired-ttl|finished-task-copy|finished-task-copy-unchecked|queue|queue-metrics|alert-digest)(:|$)/;
 const TOTAL_OUTAGE_SOURCE = /^(cloud-health:)?monitor:(pc-link|paperclip-hub)$/;
 /** Guard, security and emergency stop alerts. */
 const isProtectedSource = (key: string) => hasProtectedWording(key) || /^(cloud-health:)?(sec|approval-forgery|approval-refusal):/.test(key);

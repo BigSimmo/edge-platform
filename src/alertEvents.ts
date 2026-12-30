@@ -44,8 +44,8 @@ export function buildStalledInboxAlert(count: number, nowMs: number, healthOnly:
   };
 }
 
-export function buildExpiredInboxAlert(count: number, nowMs: number): AlertEventInput {
-  const sourceKey = "inbox-expired-ttl";
+export function buildExpiredInboxAlert(count: number, nowMs: number, healthOnly = false): AlertEventInput {
+  const sourceKey = healthOnly ? "cloud-health:inbox-expired-ttl" : "inbox-expired-ttl";
   const op = count > 0 ? "open" : "resolve";
   return {
     eventId: `${sourceKey}:${op}:${nowMs}`, sourceKey, op, kind: "health", priority: "medium",

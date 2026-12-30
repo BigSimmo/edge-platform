@@ -785,7 +785,7 @@ export async function drainExpiredInboxItems(
         `[inbox-ttl] Drained ${res.drained} expired inbox item(s) older than ${ttlHours}h (cutoff=${res.cutoffIso})`,
       );
       try {
-        await state.recordAlertEvent(buildExpiredInboxAlert(res.drained, options.nowMs ?? Date.now()), { suppressRepeatOpen: true });
+        await state.recordAlertEvent(buildExpiredInboxAlert(res.drained, options.nowMs ?? Date.now(), isHealthOnly(env)), { suppressRepeatOpen: true });
       } catch (err) {
         console.log(`[inbox-ttl] expiry alert failed: ${err instanceof Error ? err.message : String(err)}`);
       }

@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { drainExpiredInboxItems, runMonitorCycle } from "../src/monitor.ts";
 import { bridgeInboxAlerts } from "../src/alertBridge.ts";
-import { buildGithubAlertEvent, buildMonitorAlertEvent } from "../src/alertEvents.ts";
+import { buildExpiredInboxAlert, buildGithubAlertEvent, buildMonitorAlertEvent } from "../src/alertEvents.ts";
 import { flushPaperclipInbox } from "../src/monitor.ts";
 import { collectHealth, evaluateHealthAlerts, renderHealthHtml } from "../src/health.ts";
 import { EdgeHubState } from "../src/state.ts";
@@ -185,6 +185,8 @@ describe("JOSA-653 structured alert events", () => {
     const r = buildGithubAlertEvent(env, "code_scanning_alert", { action: "resolved_by_push", repository: REPO, alert: { number: 9 } }, "gh:8")!;
     assert.equal(r.op, "resolve");
     assert.equal(buildMonitorAlertEvent("paperclip-hub", "down_alert", 3, "1")!.sourceKey, buildMonitorAlertEvent("paperclip-hub", "recovered_alert", 0, "2")!.sourceKey);
+    assert.equal(buildExpiredInboxAlert(2, 1, true).sourceKey, "cloud-health:inbox-expired-ttl");
+    assert.equal(buildExpiredInboxAlert(2, 1, false).sourceKey, "inbox-expired-ttl");
   });
 
   it("events are idempotent by id and a resolve is only kept while the source is open", async () => {

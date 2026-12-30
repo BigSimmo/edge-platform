@@ -178,6 +178,8 @@ describe("Edge Hub 48h inbox TTL drain", () => {
       assert.equal(summary.inboxQueued, 4);
       assert.equal(summary.inboxDelivered, 1);
       assert.equal(summary.inboxAcked, 1);
+      const expiry = f.db.prepare("SELECT source_key FROM alert_events WHERE source_key LIKE '%inbox-expired-ttl%'").all() as Array<{ source_key: string }>;
+      assert.ok(expiry.length >= 1, "expired notices must raise a visible alert");
     } finally {
       globalThis.fetch = origFetch;
       f.db.close();
