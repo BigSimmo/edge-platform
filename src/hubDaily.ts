@@ -178,6 +178,10 @@ async function readMarkerProbe(url: string, marker: string, errorCode: string): 
     throw new Error(errorCode);
   }
   if (text === null || !text.includes(marker)) throw new Error(errorCode);
+  // An Access login page is HTTP 200 HTML. It must never count as the service being healthy.
+  if (/cloudflare access|sign in\s*[·.•-]\s*cloudflare/i.test(text) || /<title>\s*Sign in/i.test(text)) {
+    throw new Error(errorCode);
+  }
 }
 
 async function outlookProbe(env: Env, auth?: MonitorAuthHeaders) {

@@ -227,7 +227,7 @@ describe("Hub daily checks switched on (A11-24, A27-5)", () => {
       assert.equal(init?.redirect, "manual");
       if (u === "https://zotero.example.test/health") return Response.json({ ok: true });
       if (u === "https://mcp.joshsimpson.me/health") return Response.json({ ok: true });
-      if (u === "https://openclaw.example.test/") return new Response("<html>OpenClaw ready</html>", { status: 200 });
+      if (u === "https://openclaw.example.test/") return new Response("<html><title>OpenClaw</title>OpenClaw ready</html>", { status: 200 });
       if (u === "https://hermes.example.test/health") return Response.json({ ok: false });
       if (u === `https://api.telegram.org/bot${secretToken}/getMe`) return Response.json({ ok: true, result: { is_bot: true } });
       if (u === "https://api.notion.com/v1/users/me") {
@@ -271,6 +271,30 @@ describe("Hub daily checks switched on (A11-24, A27-5)", () => {
     assert.equal(JSON.stringify(report).includes(secretToken), false);
     assert.equal(seenUrls.length, 6);
     assert.equal(report.checked_at, new Date(now).toISOString());
+  });
+
+  it("does not treat an OpenClaw Access login page as healthy", async (t) => {
+    const stored = new Map<string, string>();
+    t.mock.method(globalThis, "fetch", async (input: string | URL) => {
+      const u = String(input);
+      if (u === "https://openclaw.example.test/") {
+        return new Response("<html><title>Sign in · Cloudflare Access</title>OpenClaw</html>", { status: 200, headers: { "content-type": "text/html" } });
+      }
+      return new Response("unexpected", { status: 404 });
+    });
+    const env = {
+      HUB_REGISTRY_CHECKS: JSON.stringify({ agents: [], connections: ["openclaw-cloud"], expiries: [] }),
+      OAUTH_KV: {
+        get(key: string, type?: string) { const v = stored.get(key); return v && type === "json" ? JSON.parse(v) : v ?? null; },
+        put(key: string, value: string) { stored.set(key, value); },
+        delete(key: string) { stored.delete(key); },
+      },
+      HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null, getSummary: async () => ({ monitors: [] }) }) },
+      OPENCLAW_PUBLIC_URL: "https://openclaw.example.test",
+    } as unknown as Env;
+    await runHubDailyChecks(env, async () => [], now);
+    const report = JSON.parse(stored.get("hub-daily:report")!);
+    assert.deepEqual(report.connections, [{ id: "openclaw-cloud", state: "failed" }]);
   });
 
   it("runs optional A13 worker probes and daily page-fetch probe while blocking prescribing.tools", async (t) => {
