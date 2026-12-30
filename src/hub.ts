@@ -556,6 +556,8 @@ export async function buildHubSummary(env: Env, nowMs = Date.now(), owner = fals
   });
   const needs_you = truncateNeedsYou(needs_full);
   return {
+    // Full actionable needs for the agent brief. Hub JSON strips this so the page still shows the display slice.
+    needs_you_all: needs_full.items,
     ok: problems.length === 0,
     generated_at: nowIso,
     problems,
@@ -909,8 +911,9 @@ export async function handleHubRoute(request: Request, env: Env, url: URL, auth:
     const [summary, watch, talkers] = await Promise.all([
       buildHubSummary(env, nowMs, owner), safe(() => readSwitchboardWatch(env, nowMs)), safe(() => readSwitchboardAgents(env, nowMs)),
     ]);
+    const { needs_you_all: _needsYouAll, ...publicSummary } = summary;
     return jsonResponse({
-      ...summary,
+      ...publicSummary,
       switchboard_watchdog: switchboardPanel(watch.value, nowMs, {
         expectRunning: isSwitchboardExpectedRunning(env.SWITCHBOARD_EXPECT_RUNNING),
       }),

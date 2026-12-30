@@ -10,6 +10,7 @@ import type { Env } from "./types";
 export const BRIEF_MAX_ITEMS = 10;
 
 type Summary = Awaited<ReturnType<typeof buildHubSummary>>;
+type NeedRow = { id: string; kind: string; sev: string; title: string; since: string | null };
 
 const s = (v: unknown, n = 80): string => redactSecrets(String(v ?? "")).replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, n);
 
@@ -49,7 +50,9 @@ export function buildAgentBrief(summary: Summary, health: Pick<HealthReport, "ok
   const all = t.agents.items;
   const notable = all.filter((a) => a.observed === "stale" || a.observed === "fail");
   const agents = cap(notable.map((a) => ({ id: s(a.agent, 48), observed: a.observed, age_min: a.age_min, lane: s(a.lane, 16) })));
-  const needs = cap(collapseNeedsYouForBrief(summary.needs_you.items));
+  // Collapse the full actionable list. The hub page's 24-row slice is display-only and must not shrink the brief count.
+  const source = Array.isArray(summary.needs_you_all) ? summary.needs_you_all : summary.needs_you.items;
+  const needs = cap(collapseNeedsYouForBrief(source as NeedRow[]));
   const problems = cap(health.problems.map((p) => s(p, 120)));
   const kinds = cap(t.backups.kinds.map((k) => ({ kind: s(k.kind, 40), age_hours: k.age_hours })));
   const rules = t.rules;
@@ -66,7 +69,7 @@ export function buildAgentBrief(summary: Summary, health: Pick<HealthReport, "ok
       list: agents.items,
       more: agents.more,
     },
-    needs_you: { total: summary.needs_you.total, items: needs.items, more: needs.more + summary.needs_you.hidden },
+    needs_you: { total: summary.needs_you.total, items: needs.items, more: needs.more },
     paperclip: { total: t.paperclip.total, by_status: t.paperclip.by_status },
     backups: { newest_age_hours: t.backups.age_hours, kinds: kinds.items, more: kinds.more },
     estop: { stopped: t.estop.stopped, reason: t.estop.reason },
