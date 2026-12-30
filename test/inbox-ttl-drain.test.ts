@@ -462,6 +462,9 @@ describe("Edge Hub 48h inbox TTL drain", () => {
       assert.equal((await bridgeInboxAlerts(f.env)).repeats, 1);
       assert.equal(created.length, 1, "the later drain keeps the same incident");
       assert.match(created[0].description, /7 plain inbox notice/);
+      assert.match(created[0].description, /Raised by josh-edge-hub alert bridge/, "the bridge footer survives the refresh");
+      assert.match(created[0].description, /alertbridge-intent:/, "the intent marker survives the refresh");
+      assert.doesNotMatch(created[0].description, /1 plain inbox notice/);
       assert.equal(calls.filter((c) => c.method === "POST" && c.path.endsWith("/issues")).length, 1);
 
       const third = await drainExpiredInboxItems(f.env, INBOX_TTL_HOURS, { nowMs: nowMs + 120_000 });
@@ -469,6 +472,57 @@ describe("Edge Hub 48h inbox TTL drain", () => {
       assert.deepEqual(ops().map((r) => r.op), ["open", "open", "resolve"]);
     } finally {
       f.db.close();
+    }
+  });
+
+  it("still counts a later expiry drain when Paperclip can't be read", async () => {
+    for (const failure of ["throw", "404"] as const) {
+      const f = createRealStateFixture();
+      (f.env as { ALERTS_TO_PAPERCLIP?: string }).ALERTS_TO_PAPERCLIP = "health-only";
+      const nowMs = Date.now();
+      const staleIso = new Date(nowMs - 72 * 3600 * 1000).toISOString();
+      await f.state.enqueueItem({ id: "expire-one", source: "github", title: "First notice", body: "stale", target: "inbox" });
+      f.setCreatedAt("expire-one", staleIso);
+      const created: Array<{ id: string; identifier: string; description: string; status: string }> = [];
+      let breakReads = false;
+      (f.env as { PAPERCLIP_ALERTS_API_KEY?: string }).PAPERCLIP_ALERTS_API_KEY = "alerts-test-only";
+      (f.env as { PAPERCLIP_SERVICE?: Fetcher }).PAPERCLIP_SERVICE = {
+        async fetch(url: string, init: RequestInit = {}) {
+          const path = new URL(url).pathname;
+          const method = init.method || "GET";
+          const body = init.body ? JSON.parse(String(init.body)) as { description?: string } : null;
+          if (method === "GET" && path.endsWith("/agents")) return Response.json([{ id: "agent-hc", name: "hermes-cloud" }]);
+          if (method === "GET" && path.endsWith("/issues")) return Response.json(created);
+          if (method === "POST" && path.endsWith("/issues")) {
+            const id = `iss-${created.length + 1}`;
+            created.push({ id, identifier: `JOSA-${900 + created.length}`, description: body?.description ?? "", status: "todo" });
+            return Response.json({ id, identifier: created[created.length - 1].identifier }, { status: 201 });
+          }
+          const one = /\/api\/issues\/([^/]+)$/.exec(path);
+          if (one && breakReads) {
+            if (failure === "throw") throw new TypeError("network down");
+            return new Response("gone", { status: 404 });
+          }
+          if (one && method === "GET") return Response.json(created.find((c) => c.id === one[1]) ?? { status: "todo" });
+          return Response.json({ ok: true });
+        },
+      } as unknown as Fetcher;
+      try {
+        await drainExpiredInboxItems(f.env, INBOX_TTL_HOURS, { nowMs });
+        assert.equal((await bridgeInboxAlerts(f.env)).created, 1, failure);
+        for (let i = 0; i < 3; i++) {
+          const id = `expire-three-${i}`;
+          await f.state.enqueueItem({ id, source: "github", title: `Later notice ${i}`, body: "stale", target: "inbox" });
+          f.setCreatedAt(id, staleIso);
+        }
+        await drainExpiredInboxItems(f.env, INBOX_TTL_HOURS, { nowMs: nowMs + 60_000 });
+        breakReads = true;
+        const run = await bridgeInboxAlerts(f.env);
+        assert.equal(run.repeats, 1, `${failure}: the repeat is still counted`);
+        assert.equal(created.length, 1, failure);
+      } finally {
+        f.db.close();
+      }
     }
   });
 

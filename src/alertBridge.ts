@@ -320,28 +320,40 @@ async function mayRetryCreate(ctx: PaperclipCtx, ev: AlertEventInput & { created
   return getHubState(ctx.env).claimCreateRetry(ev.sourceKey, intentId);
 }
 
-/** Keep one open ticket, and rewrite its count when a later open carries a new detail. */
-async function refreshOpenAlertDetail(ctx: PaperclipCtx, issueId: string, detail: string): Promise<{ outcome: EventOutcome; error?: string } | null> {
-  const cur = await pcFetch(ctx, `/api/issues/${encodeURIComponent(issueId)}`);
-  if (!cur.ok) {
-    await drop(cur);
-    return { outcome: "error", error: `read_http_${cur.status}` };
-  }
-  const row = (await cur.json().catch(() => null)) as { description?: unknown } | null;
-  const description = typeof row?.description === "string" ? row.description : "";
-  if (description.includes(detail)) return null;
-  const markerAt = description.indexOf(MARKER_PREFIX);
-  const next = markerAt >= 0 ? `${detail}\n\n${description.slice(markerAt)}` : `${detail}\n\n${description}`.trim();
-  const resp = await pcFetch(ctx, `/api/issues/${encodeURIComponent(issueId)}`, {
-    method: "PATCH",
-    body: JSON.stringify({ description: next }),
-  });
-  if (!resp.ok) {
+/** Only the inbox expiry incident carries a running count that a later open should rewrite on its open ticket. */
+const REFRESH_DETAIL_SOURCE = /^(cloud-health:)?inbox-expired-ttl$/;
+
+/**
+ * Keep one open ticket, and rewrite its count when a later open carries a new detail. Best effort: a failed or
+ * missing read or write leaves the ticket as it is and the repeat is still counted, so a Paperclip blip can never
+ * stop the bridge run or wedge the source. Only the detail paragraph is replaced; the bridge footer, any text
+ * after it and the intent marker are kept.
+ */
+async function refreshOpenAlertDetail(ctx: PaperclipCtx, issueId: string, detail: string): Promise<void> {
+  try {
+    const cur = await pcFetch(ctx, `/api/issues/${encodeURIComponent(issueId)}`);
+    if (!cur.ok) {
+      await drop(cur);
+      console.log(`[alert-bridge] expiry count refresh skipped: read_http_${cur.status}`);
+      return;
+    }
+    const row = (await cur.json().catch(() => null)) as { description?: unknown } | null;
+    if (typeof row?.description !== "string") return;
+    const description = row.description;
+    if (description.includes(detail)) return;
+    const footerAt = description.search(/\n\n_Raised by josh-edge-hub /);
+    const markerAt = description.indexOf(MARKER_PREFIX);
+    const keepFrom = footerAt >= 0 ? footerAt : markerAt >= 0 ? markerAt - (description.slice(0, markerAt).endsWith("\n\n") ? 2 : 0) : -1;
+    const next = keepFrom >= 0 ? `${detail}${description.slice(keepFrom).startsWith("\n\n") ? "" : "\n\n"}${description.slice(keepFrom)}` : `${detail}\n\n${description}`.trim();
+    const resp = await pcFetch(ctx, `/api/issues/${encodeURIComponent(issueId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ description: next }),
+    });
+    if (!resp.ok) console.log(`[alert-bridge] expiry count refresh skipped: update_http_${resp.status}`);
     await drop(resp);
-    return { outcome: "error", error: `update_http_${resp.status}` };
+  } catch (err) {
+    console.log(`[alert-bridge] expiry count refresh skipped: ${err instanceof Error ? err.name : "error"}`);
   }
-  await drop(resp);
-  return null;
 }
 
 async function processEvent(ctx: PaperclipCtx, ev: AlertEventInput & { createdAt?: string }, token: string): Promise<{ outcome: EventOutcome; error?: string }> {
@@ -362,10 +374,7 @@ async function processEvent(ctx: PaperclipCtx, ev: AlertEventInput & { createdAt
   if (ev.op === "open") {
     // For an agent alert the task may have been closed by hand while a close was waiting, so the check below reads it first.
     if (src.state === "open" && !(agentAlert && src.issueId)) {
-      if (src.issueId) {
-        const refreshed = await refreshOpenAlertDetail(ctx, src.issueId, ev.detail);
-        if (refreshed) return refreshed;
-      }
+      if (src.issueId && REFRESH_DETAIL_SOURCE.test(ev.sourceKey)) await refreshOpenAlertDetail(ctx, src.issueId, ev.detail);
       await state.saveAlertSource(ev.sourceKey, token, { count: src.count + 1, lastAt: now });
       return { outcome: "repeat" };
     }
