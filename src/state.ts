@@ -18,7 +18,7 @@ import type {
 import { matchesClinicalPolicy, redactSecrets, validatePcMailCommand } from "./security";
 import { isRetiredMonitorTarget } from "./monitorStatus";
 import { failuresBeforeAlert } from "./pcLink";
-import { buildLegacyGithubAlertEvent, buildMonitorAlertEvent, buildStalledInboxAlert, INBOX_STALLED_MINUTES, type AlertEventInput } from "./alertEvents";
+import { buildExpiredInboxAlert, buildLegacyGithubAlertEvent, buildMonitorAlertEvent, buildStalledInboxAlert, INBOX_STALLED_MINUTES, isHealthOnly, type AlertEventInput } from "./alertEvents";
 import { fetchExpectedRulesManifest, RulesManifestRejectedError } from "./rulesCheckin";
 import { readRulesToken } from "./hubRules";
 
@@ -175,6 +175,11 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
           remote_id TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_inbox_status ON inbox_items (status, created_at);
+        CREATE TABLE IF NOT EXISTS inbox_expiry_drain (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          drained INTEGER NOT NULL,
+          at_ms INTEGER NOT NULL
+        );
 
         CREATE TABLE IF NOT EXISTS monitor_state (
           target TEXT PRIMARY KEY,
@@ -454,7 +459,7 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
     const cutoffMs = nowMs - ttlHours * 3600 * 1000;
     const cutoffIso = new Date(cutoffMs).toISOString();
 
-    return this.ctx.storage.transactionSync(() => {
+    const result = this.ctx.storage.transactionSync(() => {
       // Rows backing a still-pending alert event stay queued; excluded in SQL so they never consume the scan limit.
       const candidates = this.ctx.storage.sql
         .exec<{ id: string; created_at: string }>(
@@ -493,8 +498,23 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
         );
       }
 
+      if (!dryRun) {
+        this.ctx.storage.sql.exec(
+          `INSERT INTO inbox_expiry_drain (id, drained, at_ms) VALUES (1, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET drained = excluded.drained, at_ms = excluded.at_ms`,
+          expiredIds.length,
+          nowMs,
+        );
+        // Same transaction as the drain count: a later no-op drain cannot be overtaken by an earlier open.
+        this.insertAlertEventSync(
+          buildExpiredInboxAlert(expiredIds.length, nowMs, isHealthOnly(this.env)),
+          { suppressRepeatOpen: true, refreshOpenDetail: true },
+        );
+      }
+
       return { checked: candidates.length, drained: expiredIds.length, protected: protectedCount, dryRun, cutoffIso };
     });
+    return result;
   }
 
   /**
@@ -550,11 +570,15 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
   }
 
   /** Deliverable rows only: paperclip / pc-mail-cmd with zero attempts. Plain `inbox` notices have no consumer. */
-  async countStalledDeliverableInbox(cutoffIso: string): Promise<number> {
+  private countStalledDeliverableInboxSync(cutoffIso: string): number {
     return Number(this.ctx.storage.sql.exec<{ c: number }>(
       "SELECT COUNT(*) AS c FROM inbox_items WHERE status = 'queued' AND attempts = 0 AND target IN ('paperclip','pc-mail-cmd') AND created_at < ?",
       cutoffIso,
     ).one().c);
+  }
+
+  async countStalledDeliverableInbox(cutoffIso: string): Promise<number> {
+    return this.countStalledDeliverableInboxSync(cutoffIso);
   }
 
   /** Retain inbox and alert records. Watch the queue atomically so a concurrent drain cannot hide a stall. */
@@ -585,7 +609,7 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
     return this.ctx.storage.transactionSync(() => {
       const nowMs = Date.now();
       const cutoffIso = new Date(nowMs - INBOX_STALLED_MINUTES * 60_000).toISOString();
-      this.insertAlertEventSync(buildStalledInboxAlert(this.countStalledInboxSync(cutoffIso), nowMs, true),
+      this.insertAlertEventSync(buildStalledInboxAlert(this.countStalledDeliverableInboxSync(cutoffIso), nowMs, true),
         { suppressRepeatOpen: true });
       this.ctx.storage.sql.exec(
         `UPDATE inbox_items SET status = 'archived'
@@ -603,8 +627,9 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
   /**
    * Durable, idempotent event insert (unique event_id). A resolve is only recorded while the source's latest
    * event is an open; `suppressRepeatOpen` additionally drops an open that repeats an already-open source.
+   * `refreshOpenDetail` records that repeat when the detail changed, so a counted incident can catch up.
    */
-  async recordAlertEvent(ev: AlertEventInput, opts: { suppressRepeatOpen?: boolean } = {}): Promise<{ inserted: boolean }> {
+  async recordAlertEvent(ev: AlertEventInput, opts: { suppressRepeatOpen?: boolean; refreshOpenDetail?: boolean } = {}): Promise<{ inserted: boolean }> {
     return this.ctx.storage.transactionSync(() => this.insertAlertEventSync(ev, opts));
   }
 
@@ -623,12 +648,15 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
     return r ? { eventId: r.event_id, createdAt: r.created_at } : null;
   }
 
-  private insertAlertEventSync(ev: AlertEventInput, opts: { suppressRepeatOpen?: boolean } = {}): { inserted: boolean } {
+  private insertAlertEventSync(ev: AlertEventInput, opts: { suppressRepeatOpen?: boolean; refreshOpenDetail?: boolean } = {}): { inserted: boolean } {
     const last = this.ctx.storage.sql
-      .exec<{ op: string }>("SELECT op FROM alert_events WHERE source_key = ? ORDER BY seq DESC LIMIT 1", ev.sourceKey)
+      .exec<{ op: string; detail: string }>("SELECT op, detail FROM alert_events WHERE source_key = ? ORDER BY seq DESC LIMIT 1", ev.sourceKey)
       .toArray()[0];
     if (ev.op === "resolve" && last?.op !== "open") return { inserted: false };
-    if (ev.op === "open" && opts.suppressRepeatOpen && last?.op === "open") return { inserted: false };
+    if (ev.op === "open" && opts.suppressRepeatOpen && last?.op === "open") {
+      // Expiry drains keep one incident, but a changed count is recorded so the ticket can catch up.
+      if (!(opts.refreshOpenDetail && last.detail !== ev.detail)) return { inserted: false };
+    }
     this.ctx.storage.sql.exec(
       `INSERT OR IGNORE INTO alert_events (event_id, source_key, op, kind, title, detail, priority, inbox_item_id, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -1298,6 +1326,13 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
       .toArray() as unknown as BackupSnapshotMeta[];
   }
 
+  /** Every stored snapshot, newest first. Health grouping must see each kind before any display limit. */
+  async listAllBackupSnapshots(): Promise<BackupSnapshotMeta[]> {
+    return this.ctx.storage.sql
+      .exec<Record<string, SqlStorageValue>>("SELECT * FROM backup_snapshots ORDER BY created_at DESC")
+      .toArray() as unknown as BackupSnapshotMeta[];
+  }
+
   async getBackupSnapshot(id: string): Promise<BackupSnapshotMeta | null> {
     const rows = this.ctx.storage.sql
       .exec<Record<string, SqlStorageValue>>("SELECT * FROM backup_snapshots WHERE id = ?", id)
@@ -1379,6 +1414,7 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
     inboxDelivered: number;
     inboxAcked: number;
     inboxExpired: number;
+    inboxExpiredRecent: number;
     monitors: MonitorRow[];
     recentWebhooks: WebhookEventRecord[];
     recentEmails: EmailEventRow[];
@@ -1393,11 +1429,18 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
     const backupCount = Number(
       this.ctx.storage.sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM backup_snapshots").one().c,
     );
+    const lastDrain = this.ctx.storage.sql
+      .exec<{ drained: number }>("SELECT drained FROM inbox_expiry_drain WHERE id = 1")
+      .toArray()[0];
+    const inboxExpiredRecent = typeof lastDrain?.drained === "number" && Number.isFinite(lastDrain.drained) && lastDrain.drained >= 0
+      ? Math.floor(lastDrain.drained)
+      : 0;
     return {
       inboxQueued: countStatus("queued"),
       inboxDelivered: countStatus("delivered"),
       inboxAcked: countStatus("acked"),
       inboxExpired: countStatus("expired_ttl"),
+      inboxExpiredRecent,
       monitors: await this.getMonitorSnapshot(),
       recentWebhooks: await this.getRecentWebhooks(10),
       recentEmails: await this.listEmailEvents(10),

@@ -161,6 +161,7 @@ describe("hub connections and UI audit fixes", () => {
     assert.equal(backupMaxAgeHours("paperclip-weekly"), WEEKLY_BACKUP_MAX_AGE_H);
     assert.equal(backupMaxAgeHours("weekly-archive"), WEEKLY_BACKUP_MAX_AGE_H);
     assert.equal(backupMaxAgeHours("paperclip-db"), BACKUP_MAX_AGE_H);
+    assert.equal(backupMaxAgeHours("snapshot"), WEEKLY_BACKUP_MAX_AGE_H);
 
     const kinds = backupKinds([mkSnap("paperclip-weekly-2026-12-23", 100), mkSnap("hermes-weekly-2026-12-18", 200), mkSnap("paperclip-db-2026-12-25", 40)], NOW);
     const byKind = new Map(kinds.map((k) => [k.kind, k]));

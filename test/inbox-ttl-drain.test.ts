@@ -4,6 +4,8 @@ import { describe, it } from "node:test";
 import worker from "../src/index.ts";
 import { ESTOP_KV_KEY, setGlobalEstop } from "../src/estop.ts";
 import { INBOX_TTL_HOURS, drainExpiredInboxItems, runMonitorCycle } from "../src/monitor.ts";
+import { collectHealth, evaluateHealthAlerts } from "../src/health.ts";
+import { bridgeInboxAlerts } from "../src/alertBridge.ts";
 import { EdgeHubState } from "../src/state.ts";
 import type { Env } from "../src/types.ts";
 
@@ -178,6 +180,8 @@ describe("Edge Hub 48h inbox TTL drain", () => {
       assert.equal(summary.inboxQueued, 4);
       assert.equal(summary.inboxDelivered, 1);
       assert.equal(summary.inboxAcked, 1);
+      const expiry = f.db.prepare("SELECT source_key FROM alert_events WHERE source_key LIKE '%inbox-expired-ttl%'").all() as Array<{ source_key: string }>;
+      assert.ok(expiry.length >= 1, "expired notices must raise a visible alert");
     } finally {
       globalThis.fetch = origFetch;
       f.db.close();
@@ -276,6 +280,350 @@ describe("Edge Hub 48h inbox TTL drain", () => {
       assert.equal(f.getRow("inbox-estop-old")?.status, "expired_ttl");
     } finally {
       globalThis.fetch = origFetch;
+      f.db.close();
+    }
+  });
+
+  it("opens on a drain expiry, resolves after a no-op drain, and opens again for a later batch", async () => {
+    const f = createRealStateFixture();
+    (f.env as { ALERTS_TO_PAPERCLIP?: string }).ALERTS_TO_PAPERCLIP = "true";
+    const nowMs = Date.now();
+    const staleIso = new Date(nowMs - 72 * 3600 * 1000).toISOString();
+    const ops = () =>
+      (f.db.prepare("SELECT op, detail FROM alert_events WHERE source_key LIKE '%inbox-expired-ttl%' ORDER BY seq").all() as Array<{ op: string; detail: string }>);
+
+    await f.state.enqueueItem({ id: "expire-batch-1", source: "github", title: "Old notice", body: "stale", target: "inbox" });
+    f.setCreatedAt("expire-batch-1", staleIso);
+
+    const origFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async (input) => {
+        const u = String(input);
+        if (u.includes("/health")) return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        return new Response("ok", { status: 200 });
+      };
+
+      const first = await drainExpiredInboxItems(f.env, INBOX_TTL_HOURS, { nowMs });
+      assert.equal(first.drained, 1);
+      let summary = await f.state.getSummary();
+      assert.equal(summary.inboxExpired, 1);
+      assert.equal(summary.inboxExpiredRecent, 1);
+      assert.deepEqual(ops().map((r) => r.op), ["open"]);
+      assert.match(ops()[0].detail, /1 plain inbox notice/);
+
+      const afterExpiry = await collectHealth(f.env, { nowMs });
+      assert.equal(afterExpiry.inbox.expiredTtl, 1);
+      assert.equal(afterExpiry.inbox.expiredRecent, 1);
+      assert.ok(afterExpiry.problems.some((p) => p.includes("expired in the latest drain")));
+      await evaluateHealthAlerts(f.env, afterExpiry, nowMs);
+
+      const noop = await drainExpiredInboxItems(f.env, INBOX_TTL_HOURS, { nowMs: nowMs + 60_000 });
+      assert.equal(noop.drained, 0);
+      summary = await f.state.getSummary();
+      assert.equal(summary.inboxExpired, 1);
+      assert.equal(summary.inboxExpiredRecent, 0);
+      assert.deepEqual(ops().map((r) => r.op), ["open", "resolve"]);
+
+      const afterNoop = await collectHealth(f.env, { nowMs: nowMs + 60_000 });
+      assert.equal(afterNoop.inbox.expiredTtl, 1);
+      assert.equal(afterNoop.inbox.expiredRecent, 0);
+      assert.equal(afterNoop.problems.some((p) => p.includes("expired")), false);
+      await evaluateHealthAlerts(f.env, afterNoop, nowMs + 60_000);
+
+      await f.state.enqueueItem({ id: "expire-batch-2", source: "github", title: "Later notice", body: "stale", target: "inbox" });
+      f.setCreatedAt("expire-batch-2", staleIso);
+      const later = await drainExpiredInboxItems(f.env, INBOX_TTL_HOURS, { nowMs: nowMs + 120_000 });
+      assert.equal(later.drained, 1);
+      summary = await f.state.getSummary();
+      assert.equal(summary.inboxExpired, 2);
+      assert.equal(summary.inboxExpiredRecent, 1);
+      assert.deepEqual(ops().map((r) => r.op), ["open", "resolve", "open"]);
+      assert.match(ops()[2].detail, /1 plain inbox notice/);
+
+      const cycle = await runMonitorCycle(f.env, { flushInboxIfHealthy: true, notifyOnTransition: false });
+      assert.equal(cycle.inboxDrain?.drained, 0);
+      assert.deepEqual(ops().map((r) => r.op), ["open", "resolve", "open", "resolve"]);
+      const bridged = await bridgeInboxAlerts(f.env, { dryRun: true });
+      assert.equal(typeof bridged.pending, "number");
+    } finally {
+      globalThis.fetch = origFetch;
+      f.db.close();
+    }
+  });
+
+  it("keeps the expiry incident aligned with the latest drain when two drains overlap", async () => {
+    const f = createRealStateFixture();
+    (f.env as { ALERTS_TO_PAPERCLIP?: string }).ALERTS_TO_PAPERCLIP = "true";
+    const nowMs = Date.now();
+    const staleIso = new Date(nowMs - 72 * 3600 * 1000).toISOString();
+    await f.state.enqueueItem({ id: "overlap-stale", source: "github", title: "Old notice", body: "stale", target: "inbox" });
+    f.setCreatedAt("overlap-stale", staleIso);
+
+    const original = f.state.recordAlertEvent.bind(f.state);
+    let releaseFirst: (() => void) | undefined;
+    const firstHeld = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let held = false;
+    f.state.recordAlertEvent = async (ev, opts) => {
+      if (!held && String(ev.sourceKey).includes("inbox-expired-ttl") && ev.op === "open") {
+        held = true;
+        await firstHeld;
+      }
+      return original(ev, opts);
+    };
+
+    try {
+      const first = drainExpiredInboxItems(f.env, INBOX_TTL_HOURS, { nowMs });
+      await new Promise((r) => setTimeout(r, 20));
+      const second = drainExpiredInboxItems(f.env, INBOX_TTL_HOURS, { nowMs: nowMs + 1 });
+      const secondRes = await second;
+      releaseFirst?.();
+      const firstRes = await first;
+      assert.equal(firstRes.drained + secondRes.drained, 1);
+
+      const summary = await f.state.getSummary();
+      assert.equal(summary.inboxExpiredRecent, 0);
+      const latest = f.db.prepare(
+        "SELECT op FROM alert_events WHERE source_key LIKE '%inbox-expired-ttl%' ORDER BY seq DESC LIMIT 1",
+      ).get() as { op: string } | undefined;
+      assert.equal(latest?.op, "resolve");
+      assert.notEqual(summary.inboxExpiredRecent === 0 && latest?.op === "open", true);
+
+      const health = await collectHealth(f.env, { nowMs: nowMs + 2 });
+      await evaluateHealthAlerts(f.env, health, nowMs + 2);
+      const afterHealth = f.db.prepare(
+        "SELECT op FROM alert_events WHERE source_key LIKE '%inbox-expired-ttl%' ORDER BY seq DESC LIMIT 1",
+      ).get() as { op: string } | undefined;
+      assert.equal(afterHealth?.op, "resolve");
+    } finally {
+      f.state.recordAlertEvent = original;
+      f.db.close();
+    }
+  });
+
+  it("updates the open expiry alert when a later drain expires more notices", async () => {
+    const f = createRealStateFixture();
+    (f.env as { ALERTS_TO_PAPERCLIP?: string }).ALERTS_TO_PAPERCLIP = "health-only";
+    const nowMs = Date.now();
+    const staleIso = new Date(nowMs - 72 * 3600 * 1000).toISOString();
+    const ops = () =>
+      (f.db.prepare("SELECT op, detail FROM alert_events WHERE source_key LIKE '%inbox-expired-ttl%' ORDER BY seq").all() as Array<{ op: string; detail: string }>);
+
+    await f.state.enqueueItem({ id: "expire-one", source: "github", title: "First notice", body: "stale", target: "inbox" });
+    f.setCreatedAt("expire-one", staleIso);
+
+    const calls: Array<{ method: string; path: string; body: { description?: string } | null }> = [];
+    const created: Array<{ id: string; identifier: string; description: string; status: string }> = [];
+    (f.env as { PAPERCLIP_ALERTS_API_KEY?: string }).PAPERCLIP_ALERTS_API_KEY = "alerts-test-only";
+    (f.env as { PAPERCLIP_SERVICE?: Fetcher }).PAPERCLIP_SERVICE = {
+      async fetch(url: string, init: RequestInit = {}) {
+        const path = new URL(url).pathname;
+        const method = init.method || "GET";
+        const body = init.body ? JSON.parse(String(init.body)) as { description?: string } : null;
+        calls.push({ method, path, body });
+        if (method === "GET" && path.endsWith("/agents")) return Response.json([{ id: "agent-hc", name: "hermes-cloud" }]);
+        if (method === "GET" && path.endsWith("/issues")) return Response.json(created);
+        if (method === "POST" && path.endsWith("/issues")) {
+          const id = `iss-${created.length + 1}`;
+          created.push({ id, identifier: `JOSA-${900 + created.length}`, description: body?.description ?? "", status: "todo" });
+          return Response.json({ id, identifier: created[created.length - 1].identifier }, { status: 201 });
+        }
+        const one = /\/api\/issues\/([^/]+)$/.exec(path);
+        if (one && method === "GET") return Response.json(created.find((c) => c.id === one[1]) ?? { status: "todo" });
+        if (one && method === "PATCH") {
+          const row = created.find((c) => c.id === one[1]);
+          if (row && typeof body?.description === "string") row.description = body.description;
+          return Response.json({ ok: true });
+        }
+        return Response.json({ ok: true });
+      },
+    } as unknown as Fetcher;
+
+    try {
+      const first = await drainExpiredInboxItems(f.env, INBOX_TTL_HOURS, { nowMs });
+      assert.equal(first.drained, 1);
+      assert.deepEqual(ops().map((r) => r.op), ["open"]);
+      assert.match(ops()[0].detail, /1 plain inbox notice/);
+      assert.equal((await bridgeInboxAlerts(f.env)).created, 1);
+      assert.match(created[0].description, /1 plain inbox notice/);
+
+      for (let i = 0; i < 7; i++) {
+        const id = `expire-seven-${i}`;
+        await f.state.enqueueItem({ id, source: "github", title: `Later notice ${i}`, body: "stale", target: "inbox" });
+        f.setCreatedAt(id, staleIso);
+      }
+      const second = await drainExpiredInboxItems(f.env, INBOX_TTL_HOURS, { nowMs: nowMs + 60_000 });
+      assert.equal(second.drained, 7);
+      assert.deepEqual(ops().map((r) => r.op), ["open", "open"]);
+      assert.match(ops()[1].detail, /7 plain inbox notice/);
+      const summary = await f.state.getSummary();
+      assert.equal(summary.inboxExpiredRecent, 7);
+      assert.equal((await bridgeInboxAlerts(f.env)).repeats, 1);
+      assert.equal(created.length, 1, "the later drain keeps the same incident");
+      assert.match(created[0].description, /7 plain inbox notice/);
+      assert.match(created[0].description, /Raised by josh-edge-hub alert bridge/, "the bridge footer survives the refresh");
+      assert.match(created[0].description, /alertbridge-intent:/, "the intent marker survives the refresh");
+      assert.doesNotMatch(created[0].description, /1 plain inbox notice/);
+      assert.equal(calls.filter((c) => c.method === "POST" && c.path.endsWith("/issues")).length, 1);
+
+      const third = await drainExpiredInboxItems(f.env, INBOX_TTL_HOURS, { nowMs: nowMs + 120_000 });
+      assert.equal(third.drained, 0);
+      assert.deepEqual(ops().map((r) => r.op), ["open", "open", "resolve"]);
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("rewrites the open expiry count when the new count is a suffix of the old one", async () => {
+    const f = createRealStateFixture();
+    (f.env as { ALERTS_TO_PAPERCLIP?: string }).ALERTS_TO_PAPERCLIP = "health-only";
+    const nowMs = Date.now();
+    const staleIso = new Date(nowMs - 72 * 3600 * 1000).toISOString();
+    const ops = () =>
+      (f.db.prepare("SELECT op, detail FROM alert_events WHERE source_key LIKE '%inbox-expired-ttl%' ORDER BY seq").all() as Array<{ op: string; detail: string }>);
+
+    for (let i = 0; i < 15; i++) {
+      await f.state.enqueueItem({ id: `expire-fifteen-${i}`, source: "github", title: `First notice ${i}`, body: "stale", target: "inbox" });
+      f.setCreatedAt(`expire-fifteen-${i}`, staleIso);
+    }
+
+    const calls: Array<{ method: string; path: string; body: { description?: string } | null }> = [];
+    const created: Array<{ id: string; identifier: string; description: string; status: string }> = [];
+    (f.env as { PAPERCLIP_ALERTS_API_KEY?: string }).PAPERCLIP_ALERTS_API_KEY = "alerts-test-only";
+    (f.env as { PAPERCLIP_SERVICE?: Fetcher }).PAPERCLIP_SERVICE = {
+      async fetch(url: string, init: RequestInit = {}) {
+        const path = new URL(url).pathname;
+        const method = init.method || "GET";
+        const body = init.body ? JSON.parse(String(init.body)) as { description?: string } : null;
+        calls.push({ method, path, body });
+        if (method === "GET" && path.endsWith("/agents")) return Response.json([{ id: "agent-hc", name: "hermes-cloud" }]);
+        if (method === "GET" && path.endsWith("/issues")) return Response.json(created);
+        if (method === "POST" && path.endsWith("/issues")) {
+          const id = `iss-${created.length + 1}`;
+          created.push({ id, identifier: `JOSA-${900 + created.length}`, description: body?.description ?? "", status: "todo" });
+          return Response.json({ id, identifier: created[created.length - 1].identifier }, { status: 201 });
+        }
+        const one = /\/api\/issues\/([^/]+)$/.exec(path);
+        if (one && method === "GET") return Response.json(created.find((c) => c.id === one[1]) ?? { status: "todo" });
+        if (one && method === "PATCH") {
+          const row = created.find((c) => c.id === one[1]);
+          if (row && typeof body?.description === "string") row.description = body.description;
+          return Response.json({ ok: true });
+        }
+        return Response.json({ ok: true });
+      },
+    } as unknown as Fetcher;
+
+    try {
+      const first = await drainExpiredInboxItems(f.env, INBOX_TTL_HOURS, { nowMs });
+      assert.equal(first.drained, 15);
+      assert.deepEqual(ops().map((r) => r.op), ["open"]);
+      assert.match(ops()[0].detail, /15 plain inbox notice/);
+      assert.equal((await bridgeInboxAlerts(f.env)).created, 1);
+      assert.match(created[0].description, /15 plain inbox notice/);
+
+      for (let i = 0; i < 5; i++) {
+        const id = `expire-five-${i}`;
+        await f.state.enqueueItem({ id, source: "github", title: `Later notice ${i}`, body: "stale", target: "inbox" });
+        f.setCreatedAt(id, staleIso);
+      }
+      const second = await drainExpiredInboxItems(f.env, INBOX_TTL_HOURS, { nowMs: nowMs + 60_000 });
+      assert.equal(second.drained, 5);
+      assert.deepEqual(ops().map((r) => r.op), ["open", "open"]);
+      assert.match(ops()[1].detail, /(?<!1)5 plain inbox notice/);
+      const summary = await f.state.getSummary();
+      assert.equal(summary.inboxExpiredRecent, 5);
+      assert.equal((await bridgeInboxAlerts(f.env)).repeats, 1);
+      assert.equal(created.length, 1, "the later drain keeps the same incident");
+      assert.match(created[0].description, /(?<!1)5 plain inbox notice/);
+      assert.match(created[0].description, /Raised by josh-edge-hub alert bridge/, "the bridge footer survives the refresh");
+      assert.match(created[0].description, /alertbridge-intent:/, "the intent marker survives the refresh");
+      assert.doesNotMatch(created[0].description, /15 plain inbox notice/);
+      assert.equal(calls.filter((c) => c.method === "POST" && c.path.endsWith("/issues")).length, 1);
+
+      const third = await drainExpiredInboxItems(f.env, INBOX_TTL_HOURS, { nowMs: nowMs + 120_000 });
+      assert.equal(third.drained, 0);
+      assert.deepEqual(ops().map((r) => r.op), ["open", "open", "resolve"]);
+    } finally {
+      f.db.close();
+    }
+  });
+
+  it("still counts a later expiry drain when Paperclip can't be read", async () => {
+    for (const failure of ["throw", "404"] as const) {
+      const f = createRealStateFixture();
+      (f.env as { ALERTS_TO_PAPERCLIP?: string }).ALERTS_TO_PAPERCLIP = "health-only";
+      const nowMs = Date.now();
+      const staleIso = new Date(nowMs - 72 * 3600 * 1000).toISOString();
+      await f.state.enqueueItem({ id: "expire-one", source: "github", title: "First notice", body: "stale", target: "inbox" });
+      f.setCreatedAt("expire-one", staleIso);
+      const created: Array<{ id: string; identifier: string; description: string; status: string }> = [];
+      let breakReads = false;
+      (f.env as { PAPERCLIP_ALERTS_API_KEY?: string }).PAPERCLIP_ALERTS_API_KEY = "alerts-test-only";
+      (f.env as { PAPERCLIP_SERVICE?: Fetcher }).PAPERCLIP_SERVICE = {
+        async fetch(url: string, init: RequestInit = {}) {
+          const path = new URL(url).pathname;
+          const method = init.method || "GET";
+          const body = init.body ? JSON.parse(String(init.body)) as { description?: string } : null;
+          if (method === "GET" && path.endsWith("/agents")) return Response.json([{ id: "agent-hc", name: "hermes-cloud" }]);
+          if (method === "GET" && path.endsWith("/issues")) return Response.json(created);
+          if (method === "POST" && path.endsWith("/issues")) {
+            const id = `iss-${created.length + 1}`;
+            created.push({ id, identifier: `JOSA-${900 + created.length}`, description: body?.description ?? "", status: "todo" });
+            return Response.json({ id, identifier: created[created.length - 1].identifier }, { status: 201 });
+          }
+          const one = /\/api\/issues\/([^/]+)$/.exec(path);
+          if (one && breakReads) {
+            if (failure === "throw") throw new TypeError("network down");
+            return new Response("gone", { status: 404 });
+          }
+          if (one && method === "GET") return Response.json(created.find((c) => c.id === one[1]) ?? { status: "todo" });
+          return Response.json({ ok: true });
+        },
+      } as unknown as Fetcher;
+      try {
+        await drainExpiredInboxItems(f.env, INBOX_TTL_HOURS, { nowMs });
+        assert.equal((await bridgeInboxAlerts(f.env)).created, 1, failure);
+        for (let i = 0; i < 3; i++) {
+          const id = `expire-three-${i}`;
+          await f.state.enqueueItem({ id, source: "github", title: `Later notice ${i}`, body: "stale", target: "inbox" });
+          f.setCreatedAt(id, staleIso);
+        }
+        await drainExpiredInboxItems(f.env, INBOX_TTL_HOURS, { nowMs: nowMs + 60_000 });
+        breakReads = true;
+        const run = await bridgeInboxAlerts(f.env);
+        assert.equal(run.repeats, 1, `${failure}: the repeat is still counted`);
+        assert.equal(created.length, 1, failure);
+      } finally {
+        f.db.close();
+      }
+    }
+  });
+
+  it("records a later same-millisecond expiry open after a resolve", async () => {
+    const f = createRealStateFixture();
+    (f.env as { ALERTS_TO_PAPERCLIP?: string }).ALERTS_TO_PAPERCLIP = "health-only";
+    const nowMs = Date.now();
+    await f.state.enqueueItem({ id: "same-ms-72h", source: "github", title: "Older notice", body: "stale", target: "inbox" });
+    await f.state.enqueueItem({ id: "same-ms-60h", source: "github", title: "Later notice", body: "stale", target: "inbox" });
+    f.setCreatedAt("same-ms-72h", new Date(nowMs - 72 * 3600 * 1000).toISOString());
+    f.setCreatedAt("same-ms-60h", new Date(nowMs - 60 * 3600 * 1000).toISOString());
+
+    try {
+      const first = await drainExpiredInboxItems(f.env, 66, { nowMs });
+      const second = await drainExpiredInboxItems(f.env, 66, { nowMs });
+      const third = await drainExpiredInboxItems(f.env, 48, { nowMs });
+      assert.deepEqual([first.drained, second.drained, third.drained], [1, 0, 1]);
+
+      const summary = await f.state.getSummary();
+      assert.equal(summary.inboxExpiredRecent, 1);
+      const ops = f.db.prepare(
+        "SELECT op, event_id FROM alert_events WHERE source_key LIKE '%inbox-expired-ttl%' ORDER BY seq",
+      ).all() as Array<{ op: string; event_id: string }>;
+      assert.deepEqual(ops.map((r) => r.op), ["open", "resolve", "open"]);
+      assert.equal(new Set(ops.map((r) => r.event_id)).size, 3);
+    } finally {
       f.db.close();
     }
   });

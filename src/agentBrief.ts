@@ -78,7 +78,9 @@ export function buildAgentBrief(summary: Summary, health: Pick<HealthReport, "ok
   const all = t.agents.items;
   const notable = all.filter((a) => a.observed === "stale" || a.observed === "fail");
   const agents = cap(notable.map((a) => ({ id: s(a.agent, 48), observed: a.observed, age_min: a.age_min, lane: s(a.lane, 16) })));
-  const needs = cap(groupNeeds(summary.needs_you.items));
+  // Group the full actionable list. The hub page's 24-row slice is display-only and must not shrink the brief count.
+  const source = Array.isArray(summary.needs_you_all) ? summary.needs_you_all : summary.needs_you.items;
+  const needs = cap(groupNeeds(source as Summary["needs_you"]["items"]));
   const problems = cap(health.problems.map((p) => s(p, 120)));
   const kinds = cap(t.backups.kinds.map((k) => ({ kind: s(k.kind, 40), age_hours: k.age_hours })));
   const rules = t.rules;
@@ -95,7 +97,7 @@ export function buildAgentBrief(summary: Summary, health: Pick<HealthReport, "ok
       list: agents.items,
       more: agents.more,
     },
-    needs_you: { total: summary.needs_you.total, items: needs.items, more: needs.more + summary.needs_you.hidden },
+    needs_you: { total: summary.needs_you.total, items: needs.items, more: needs.more },
     paperclip: { total: t.paperclip.total, by_status: t.paperclip.by_status },
     backups: { newest_age_hours: t.backups.age_hours, kinds: kinds.items, more: kinds.more },
     estop: { stopped: t.estop.stopped, reason: t.estop.reason },

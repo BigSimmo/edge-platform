@@ -6,7 +6,7 @@ import type { CachedIssue } from "./paperclipIssueCache";
 import type { RulesReport } from "./hubRules";
 import type { DocsReport } from "./hubDocs";
 import { redactSecrets } from "./security";
-import { BACKUP_MAX_AGE_H } from "./hubPanels";
+import { BACKUP_MAX_AGE_H, backupKindOf, backupMaxAgeHours, type BackupKindView } from "./hubPanels";
 
 export interface Connectable { connected: false; will_show: string }
 const nc = (will_show: string): Connectable => ({ connected: false, will_show });
@@ -44,6 +44,8 @@ export function weeklyReview(input: {
   agentsStale: number;
   agentsFailing: number;
   backupAgeHours: number | null;
+  backupMaxAgeHours?: number;
+  backupKinds?: readonly Pick<BackupKindView, "kind" | "stale" | "age_hours">[];
   estopStopped: boolean;
 }): WeeklyReview {
   const { rules, docs, threads } = input;
@@ -63,7 +65,18 @@ export function weeklyReview(input: {
   });
   lines.push({ area: "Agents", status: input.agentsFailing ? "bad" : input.agentsStale ? "warn" : "ok", text: `${input.agentsFailing} failing, ${input.agentsStale} stale.` });
   lines.push({ area: "Open threads", status: !threads.known ? "off" : threads.items.some((t) => t.status === "blocked") ? "warn" : "ok", text: threads.known ? `${threads.total} open (blocked first).` : "Not known: the Paperclip list could not be read." });
-  lines.push({ area: "Backups", status: input.backupAgeHours === null ? "off" : input.backupAgeHours <= BACKUP_MAX_AGE_H ? "ok" : "bad", text: input.backupAgeHours === null ? "No backup record found." : `Newest backup ${input.backupAgeHours} h old.` });
+  const backupLimit = input.backupMaxAgeHours ?? BACKUP_MAX_AGE_H;
+  const staleKinds = (input.backupKinds ?? []).filter((k) => k.stale);
+  const newestFresh = input.backupAgeHours !== null && input.backupAgeHours <= backupLimit;
+  lines.push({
+    area: "Backups",
+    status: input.backupAgeHours === null ? "off" : newestFresh && staleKinds.length === 0 ? "ok" : "bad",
+    text: input.backupAgeHours === null
+      ? "No backup record found."
+      : staleKinds.length
+        ? `Newest backup ${input.backupAgeHours} h old; stale: ${staleKinds.map((k) => `${k.kind} ${k.age_hours} h`).join(", ")}.`
+        : `Newest backup ${input.backupAgeHours} h old.`,
+  });
   lines.push({ area: "ESTOP", status: input.estopStopped ? "bad" : "ok", text: input.estopStopped ? "Stop is ON." : "Clear." });
   return { as_of: input.nowIso, headline: lines.some((l) => l.status === "bad" || l.status === "warn") ? "attention" : "ok", lines };
 }

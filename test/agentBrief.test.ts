@@ -2,8 +2,9 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import worker from "../src/index.ts";
-import { buildAgentBrief, BRIEF_MAX_ITEMS } from "../src/agentBrief.ts";
+import { buildAgentBrief, BRIEF_MAX_ITEMS, getAgentBrief } from "../src/agentBrief.ts";
 import { buildHubSummary, recordCheckin, validateCheckin } from "../src/hub.ts";
+import { PAPERCLIP_CACHE_KEY } from "../src/paperclipIssueCache.ts";
 import type { Env } from "../src/types.ts";
 
 function memoryD1(): D1Database {
@@ -92,6 +93,7 @@ describe("agent brief", () => {
     const fake = {
       ...summary,
       needs_you: { items: [{ id: "task-x", kind: "waiting_you", sev: "need", title: "SECRET-ISSUE-TITLE", detail: "SECRET-ISSUE-TITLE-DETAIL", since: null }], total: 1, hidden: 0 },
+      needs_you_all: [{ id: "task-x", kind: "waiting_you", sev: "need", title: "SECRET-ISSUE-TITLE", detail: "SECRET-ISSUE-TITLE-DETAIL", since: null }],
       tiles: { ...summary.tiles, paperclip: { ...summary.tiles.paperclip, total: 3, by_status: { in_review: 2, done: 1 } } },
     } as unknown as Awaited<ReturnType<typeof buildHubSummary>>;
     const json = JSON.stringify(buildAgentBrief(fake, health));
@@ -100,18 +102,56 @@ describe("agent brief", () => {
     assert.ok(json.includes('"by_status":{"in_review":2,"done":1}'));
   });
 
+  it("collapses identical waiting-on-you alerts into one row with a count", async () => {
+    const summary = await buildHubSummary(makeEnv(), NOW);
+    const waiting = Array.from({ length: 12 }, (_, i) => ({ id: `task-${i}`, kind: "waiting_you", sev: "need", title: `Paperclip task JOSA-${i} is waiting on you`, detail: "", since: null }));
+    const fake = {
+      ...summary,
+      needs_you: { items: waiting, total: 12, hidden: 0 },
+      needs_you_all: waiting,
+    } as unknown as Awaited<ReturnType<typeof buildHubSummary>>;
+    const brief = buildAgentBrief(fake, health);
+    assert.equal(brief.needs_you.items.length, 1);
+    assert.equal(brief.needs_you.items[0]?.count, 12);
+    assert.equal(brief.needs_you.items[0]?.title, "12 tasks waiting on you");
+  });
+
+  it("counts every waiting task through the production brief path after the hub display cap", async () => {
+    const e = makeEnv();
+    await e.OAUTH_KV!.put(PAPERCLIP_CACHE_KEY, JSON.stringify({
+      built_at: NOW,
+      count: 30,
+      withheld: 0,
+      issues: Array.from({ length: 30 }, (_, i) => ({
+        id: `i${i}`, identifier: `JOSA-${i}`, title: `SECRET-TITLE-${i}`, snippet: "", text: "", status: "todo", owner_waiting: true, updatedAt: new Date(NOW).toISOString(),
+      })),
+    }));
+    const summary = await buildHubSummary(e, NOW);
+    assert.equal(summary.needs_you.total, 30 + summary.needs_you.items.filter((row) => row.kind !== "waiting_you").length);
+    assert.ok(summary.needs_you.hidden > 0);
+    assert.ok(summary.needs_you.items.filter((row) => row.kind === "waiting_you").length < 30);
+    const brief = await getAgentBrief(e, NOW);
+    const waiting = brief.needs_you.items.find((row) => row.kind === "waiting_you");
+    assert.equal(waiting?.count, 30);
+    assert.equal(waiting?.title, "30 tasks waiting on you");
+    assert.equal(brief.needs_you.total, summary.needs_you.total);
+    assert.ok(!JSON.stringify(brief).includes("SECRET-TITLE"));
+  });
+
   it("keeps JOSA ids and links, and collapses a waiting-on-you burst into one item", async () => {
     const summary = await buildHubSummary(makeEnv(), NOW);
+    const items = [
+      { id: "task-josa-11", kind: "waiting_you", sev: "need", title: "SECRET-ISSUE-TITLE", detail: "SECRET", since: "2026-12-19T01:00:00Z" },
+      { id: "task-josa-12", kind: "waiting_you", sev: "need", title: "SECRET-ISSUE-TITLE", detail: "SECRET", since: "2026-12-19T01:00:01Z" },
+    ];
     const fake = {
       ...summary,
       needs_you: {
-        items: [
-          { id: "task-josa-11", kind: "waiting_you", sev: "need", title: "SECRET-ISSUE-TITLE", detail: "SECRET", since: "2026-12-19T01:00:00Z" },
-          { id: "task-josa-12", kind: "waiting_you", sev: "need", title: "SECRET-ISSUE-TITLE", detail: "SECRET", since: "2026-12-19T01:00:01Z" },
-        ],
+        items,
         total: 2,
         hidden: 0,
       },
+      needs_you_all: items,
     } as unknown as Awaited<ReturnType<typeof buildHubSummary>>;
     const brief = buildAgentBrief(fake, health);
     assert.equal(brief.needs_you.items.length, 1);
@@ -125,17 +165,19 @@ describe("agent brief", () => {
 
   it("does not let a waiting-task group jump ahead of a bad fault", async () => {
     const summary = await buildHubSummary(makeEnv(), NOW);
+    const items = [
+      { id: "agent-down", kind: "fault", sev: "bad", title: "Agent down", detail: "", since: null },
+      { id: "task-josa-11", kind: "waiting_you", sev: "need", title: "Paperclip task JOSA-11 is waiting on you", detail: "", since: null },
+      { id: "task-josa-12", kind: "waiting_you", sev: "need", title: "Paperclip task JOSA-12 is waiting on you", detail: "", since: null },
+    ];
     const fake = {
       ...summary,
       needs_you: {
-        items: [
-          { id: "agent-down", kind: "fault", sev: "bad", title: "Agent down", detail: "", since: null },
-          { id: "task-josa-11", kind: "waiting_you", sev: "need", title: "Paperclip task JOSA-11 is waiting on you", detail: "", since: null },
-          { id: "task-josa-12", kind: "waiting_you", sev: "need", title: "Paperclip task JOSA-12 is waiting on you", detail: "", since: null },
-        ],
+        items,
         total: 3,
         hidden: 0,
       },
+      needs_you_all: items,
     } as unknown as Awaited<ReturnType<typeof buildHubSummary>>;
     const brief = buildAgentBrief(fake, health);
     assert.equal(brief.needs_you.items[0]?.id, "agent-down");
@@ -144,7 +186,8 @@ describe("agent brief", () => {
 
   it("does not call an unknown waiting list a task waiting on you", async () => {
     const summary = await buildHubSummary(makeEnv(), NOW);
-    const fake = { ...summary, needs_you: { items: [{ id: "waiting-unknown", kind: "waiting_you", sev: "warn", title: "Tasks waiting on you: unknown", detail: "", since: null }], total: 1, hidden: 0 } } as unknown as Awaited<ReturnType<typeof buildHubSummary>>;
+    const unknown = [{ id: "waiting-unknown", kind: "waiting_you", sev: "warn", title: "Tasks waiting on you: unknown", detail: "", since: null }];
+    const fake = { ...summary, needs_you: { items: unknown, total: 1, hidden: 0 }, needs_you_all: unknown } as unknown as Awaited<ReturnType<typeof buildHubSummary>>;
     assert.equal(buildAgentBrief(fake, health).needs_you.items[0]?.title, "Tasks waiting on you: unknown");
   });
 

@@ -63,8 +63,10 @@ export function switchboardPanel(
 
 export const BACKUP_MAX_AGE_H = 36;
 export const WEEKLY_BACKUP_MAX_AGE_H = 192;
-/** Weekly backup kinds get an 8-day window (7 days + 24 h grace); everything else uses 36 h. */
-export const backupMaxAgeHours = (kind: string): number => (/(^|-)weekly(-|$)/.test(kind) ? WEEKLY_BACKUP_MAX_AGE_H : BACKUP_MAX_AGE_H);
+/** Weekly backup kinds get an 8-day window (7 days + 24 h grace); everything else uses 36 h.
+ * Edge Hub encrypted snapshots are labelled `snapshot-YYYYMMDD-HHMMSS` by the weekly PC task. */
+export const backupMaxAgeHours = (kind: string): number =>
+  (/(^|-)weekly(-|$)/.test(kind) || kind === "snapshot" ? WEEKLY_BACKUP_MAX_AGE_H : BACKUP_MAX_AGE_H);
 const SEV_RANK: Record<NeedSev, number> = { bad: 0, need: 1, warn: 2 };
 const MAX_ITEMS = 24;
 const MAX_RULES = 6;
@@ -276,6 +278,19 @@ export function newestRegular(snapshots: readonly BackupSnapshotMeta[]): BackupS
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0] ?? null;
 }
 
+/** Pure: newest snapshot of each kind, before any display or row limit. */
+export function newestBackupPerKind(snapshots: readonly BackupSnapshotMeta[]): BackupSnapshotMeta[] {
+  const best = new Map<string, BackupSnapshotMeta>();
+  for (const s of snapshots) {
+    const t = Date.parse(s.created_at);
+    if (!Number.isFinite(t)) continue;
+    const k = backupKindOf(s.label);
+    const cur = best.get(k);
+    if (!cur || t > Date.parse(cur.created_at)) best.set(k, s);
+  }
+  return [...best.values()];
+}
+
 /** Pure: newest regular copy per kind with age, judged by its own schedule. One-off copies are left out. */
 export function backupKinds(snapshots: readonly BackupSnapshotMeta[], nowMs: number): BackupKindView[] {
   const best = new Map<string, BackupSnapshotMeta>();
@@ -293,8 +308,7 @@ export function backupKinds(snapshots: readonly BackupSnapshotMeta[], nowMs: num
       const maxAge = backupMaxAgeHours(kind);
       return { kind, label: clean(s.label, 60), newest_at: s.created_at, age_hours: age, max_age_hours: maxAge, stale: age > maxAge, size_bytes: Number(s.size_bytes) || 0 };
     })
-    .sort((a, b) => a.kind.localeCompare(b.kind))
-    .slice(0, 12);
+    .sort((a, b) => a.kind.localeCompare(b.kind));
 }
 
 export interface ExpiryItem { id: string; name: string; group: string; expires_on: string; days_left: number }

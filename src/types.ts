@@ -274,7 +274,7 @@ export interface EdgeHubStateRpc {
   skipNonHealthPendingAlertEvents(nowIso?: string): Promise<number>;
   takeVoiceSlot(nowMs: number): Promise<boolean>;
   latestAlertEvent(sourceKey: string): Promise<{ eventId: string; createdAt: string } | null>;
-  recordAlertEvent(ev: import("./alertEvents").AlertEventInput, opts?: { suppressRepeatOpen?: boolean }): Promise<{ inserted: boolean }>;
+  recordAlertEvent(ev: import("./alertEvents").AlertEventInput, opts?: { suppressRepeatOpen?: boolean; refreshOpenDetail?: boolean }): Promise<{ inserted: boolean }>;
   pruneAlertEvents(olderThanIso: string): Promise<void>;
   listPendingAlertEvents(afterSeq?: number, limit?: number): Promise<Array<import("./alertEvents").AlertEventInput & { seq: number; attempts: number }>>;
   finishAlertEvent(eventId: string, status: "done" | "unmatched"): Promise<void>;
@@ -322,6 +322,7 @@ export interface EdgeHubStateRpc {
   getRecentWebhooks(limit?: number): Promise<WebhookEventRecord[]>;
   recordBackupSnapshot(meta: BackupSnapshotMeta): Promise<BackupSnapshotMeta>;
   listBackupSnapshots(limit?: number): Promise<BackupSnapshotMeta[]>;
+  listAllBackupSnapshots?(): Promise<BackupSnapshotMeta[]>;
   getBackupSnapshot(id: string): Promise<BackupSnapshotMeta | null>;
   deleteBackupSnapshot(id: string): Promise<boolean>;
   recordEmailEvent(ev: EmailEventRow): Promise<void>;
@@ -338,6 +339,7 @@ export interface EdgeHubStateRpc {
     inboxDelivered: number;
     inboxAcked: number;
     inboxExpired?: number;
+    inboxExpiredRecent?: number;
     monitors: MonitorRow[];
     recentWebhooks: WebhookEventRecord[];
     recentEmails: EmailEventRow[];

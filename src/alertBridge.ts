@@ -320,6 +320,43 @@ async function mayRetryCreate(ctx: PaperclipCtx, ev: AlertEventInput & { created
   return getHubState(ctx.env).claimCreateRetry(ev.sourceKey, intentId);
 }
 
+/** Only the inbox expiry incident carries a running count that a later open should rewrite on its open ticket. */
+const REFRESH_DETAIL_SOURCE = /^(cloud-health:)?inbox-expired-ttl$/;
+
+/**
+ * Keep one open ticket, and rewrite its count when a later open carries a new detail. Best effort: a failed or
+ * missing read or write leaves the ticket as it is and the repeat is still counted, so a Paperclip blip can never
+ * stop the bridge run or wedge the source. Only the detail paragraph is replaced; the bridge footer, any text
+ * after it and the intent marker are kept.
+ */
+async function refreshOpenAlertDetail(ctx: PaperclipCtx, issueId: string, detail: string): Promise<void> {
+  try {
+    const cur = await pcFetch(ctx, `/api/issues/${encodeURIComponent(issueId)}`);
+    if (!cur.ok) {
+      await drop(cur);
+      console.log(`[alert-bridge] expiry count refresh skipped: read_http_${cur.status}`);
+      return;
+    }
+    const row = (await cur.json().catch(() => null)) as { description?: unknown } | null;
+    if (typeof row?.description !== "string") return;
+    const description = row.description;
+    const footerAt = description.search(/\n\n_Raised by josh-edge-hub /);
+    const markerAt = description.indexOf(MARKER_PREFIX);
+    const keepFrom = footerAt >= 0 ? footerAt : markerAt >= 0 ? markerAt - (description.slice(0, markerAt).endsWith("\n\n") ? 2 : 0) : -1;
+    // Compare the whole detail paragraph: "15 plain inbox notices" contains "5 plain inbox notices".
+    if ((keepFrom >= 0 ? description.slice(0, keepFrom) : description).trim() === detail.trim()) return;
+    const next = keepFrom >= 0 ? `${detail}${description.slice(keepFrom).startsWith("\n\n") ? "" : "\n\n"}${description.slice(keepFrom)}` : `${detail}\n\n${description}`.trim();
+    const resp = await pcFetch(ctx, `/api/issues/${encodeURIComponent(issueId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ description: next }),
+    });
+    if (!resp.ok) console.log(`[alert-bridge] expiry count refresh skipped: update_http_${resp.status}`);
+    await drop(resp);
+  } catch (err) {
+    console.log(`[alert-bridge] expiry count refresh skipped: ${err instanceof Error ? err.name : "error"}`);
+  }
+}
+
 async function processEvent(ctx: PaperclipCtx, ev: AlertEventInput & { createdAt?: string }, token: string): Promise<{ outcome: EventOutcome; error?: string }> {
   const state = getHubState(ctx.env);
   const src = (await state.getAlertSource(ev.sourceKey))!;
@@ -338,6 +375,7 @@ async function processEvent(ctx: PaperclipCtx, ev: AlertEventInput & { createdAt
   if (ev.op === "open") {
     // For an agent alert the task may have been closed by hand while a close was waiting, so the check below reads it first.
     if (src.state === "open" && !(agentAlert && src.issueId)) {
+      if (src.issueId && REFRESH_DETAIL_SOURCE.test(ev.sourceKey)) await refreshOpenAlertDetail(ctx, src.issueId, ev.detail);
       await state.saveAlertSource(ev.sourceKey, token, { count: src.count + 1, lastAt: now });
       return { outcome: "repeat" };
     }
@@ -515,7 +553,7 @@ function alertLabel(sourceKey: string): string {
 const listStuck = (env: Env, nowMs = Date.now()) => getHubState(env).stuckAlerts(new Date(nowMs - STUCK_AFTER_MS).toISOString());
 
 /** Alerts that may wait for the morning digest. A kind that isn't listed here is told at once. */
-const ROUTINE_SOURCE = /^(cloud-health:)?(ci|ci-legacy|ci-legacy-manual|monitor|incident|incident-flap|health|inbox-stalled|finished-task-copy|finished-task-copy-unchecked|queue|queue-metrics|alert-digest)(:|$)/;
+const ROUTINE_SOURCE = /^(cloud-health:)?(ci|ci-legacy|ci-legacy-manual|monitor|incident|incident-flap|health|inbox-stalled|inbox-expired-ttl|finished-task-copy|finished-task-copy-unchecked|queue|queue-metrics|alert-digest)(:|$)/;
 const TOTAL_OUTAGE_SOURCE = /^(cloud-health:)?monitor:(pc-link|paperclip-hub)$/;
 /** Guard, security and emergency stop alerts. */
 const isProtectedSource = (key: string) => hasProtectedWording(key) || /^(cloud-health:)?(sec|approval-forgery|approval-refusal):/.test(key);

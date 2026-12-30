@@ -1,4 +1,5 @@
 import type { BackupSnapshotMeta, BackupUploadRequest, Env } from "./types";
+import { newestBackupPerKind } from "./hubPanels";
 import { getHubState } from "./state";
 
 export const MAX_BACKUP_BYTES = 2 * 1024 * 1024; // 2 MiB ciphertext limit
@@ -141,6 +142,15 @@ export async function putEncryptedBackup(env: Env, input: BackupUploadRequest): 
 
 export async function listBackups(env: Env, limit = 20): Promise<BackupSnapshotMeta[]> {
   return await getHubState(env).listBackupSnapshots(limit);
+}
+
+/** Newest snapshot of each kind. Hub health uses this so a crowded recent list cannot hide a stale kind. */
+export async function listNewestBackupsPerKind(env: Env): Promise<BackupSnapshotMeta[]> {
+  const state = getHubState(env);
+  const rows = typeof state.listAllBackupSnapshots === "function"
+    ? await state.listAllBackupSnapshots()
+    : await state.listBackupSnapshots(100);
+  return newestBackupPerKind(rows);
 }
 
 export async function getEncryptedBackup(env: Env, id: string): Promise<StoredBackupPayload | null> {

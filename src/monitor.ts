@@ -780,7 +780,7 @@ export async function drainExpiredInboxItems(
       nowMs: options.nowMs,
       dryRun: options.dryRun,
     });
-    if (res.drained > 0 && !res.dryRun) {
+    if (!res.dryRun && res.drained > 0) {
       console.log(
         `[inbox-ttl] Drained ${res.drained} expired inbox item(s) older than ${ttlHours}h (cutoff=${res.cutoffIso})`,
       );

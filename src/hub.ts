@@ -31,7 +31,7 @@ import { AgentCredits } from "./agentCredits";
 import { oldestWaitingWork } from "./health";
 import { buildMonitorTargets } from "./monitor";
 import { readStopGate } from "./estop";
-import { listBackups } from "./backups";
+import { listNewestBackupsPerKind } from "./backups";
 import { readPaperclipBackupObservation } from "./paperclipBackups";
 import { readPaperclipIssueCache } from "./paperclipIssueCache";
 import type { DashboardAuthResult } from "./dashboard";
@@ -385,7 +385,7 @@ export async function buildHubSummary(env: Env, nowMs = Date.now(), owner = fals
     safe(() => listCheckins(env, nowMs)),
     safe(() => getHubState(env).getSummary()),
     safe(() => readStopGate(env, nowMs)),
-    safe(() => listBackups(env, 30)),
+    safe(() => listNewestBackupsPerKind(env)),
     safe(() => readPaperclipIssueCache(env)),
     safe(() => listChanges(env, nowMs)),
     safe(() => listChangeFeedWindow(env, nowMs, DEPLOY_TARGETS)),
@@ -556,6 +556,8 @@ export async function buildHubSummary(env: Env, nowMs = Date.now(), owner = fals
   });
   const needs_you = truncateNeedsYou(needs_full);
   return {
+    // Full actionable needs for the agent brief. Hub JSON strips this so the page still shows the display slice.
+    needs_you_all: needs_full.items,
     ok: problems.length === 0,
     generated_at: nowIso,
     problems,
@@ -676,7 +678,7 @@ export async function buildHubV3(env: Env, nowMs = Date.now()) {
   const [checkins, cache, backups, estop] = await Promise.all([
     safe(() => listCheckins(env, nowMs)),
     safe(() => readPaperclipIssueCache(env)),
-    safe(() => listBackups(env, 30)),
+    safe(() => listNewestBackupsPerKind(env)),
     safe(() => readStopGate(env, nowMs)),
   ]);
   const rows = checkins.value ?? [];
@@ -699,6 +701,8 @@ export async function buildHubV3(env: Env, nowMs = Date.now()) {
           agentsStale: agentItems.filter((a) => a.observed === "stale").length,
           agentsFailing: agentItems.filter((a) => a.observed === "fail").length,
           backupAgeHours: newest ? Math.round(((nowMs - Date.parse(newest.created_at)) / 3600000) * 10) / 10 : null,
+          backupMaxAgeHours: newest ? backupMaxAgeHours(backupKindOf(newest.label)) : BACKUP_MAX_AGE_H,
+          backupKinds: backupKinds(backups.value ?? [], nowMs),
           estopStopped: estop.value ? Boolean(estop.value.stopped || estop.value.corrupt) : true,
         })
       : null;
@@ -908,8 +912,9 @@ export async function handleHubRoute(request: Request, env: Env, url: URL, auth:
     const [summary, watch, talkers] = await Promise.all([
       buildHubSummary(env, nowMs, owner), safe(() => readSwitchboardWatch(env, nowMs)), safe(() => readSwitchboardAgents(env, nowMs)),
     ]);
+    const { needs_you_all: _needsYouAll, ...publicSummary } = summary;
     return jsonResponse({
-      ...summary,
+      ...publicSummary,
       switchboard_watchdog: switchboardPanel(watch.value, nowMs, {
         expectRunning: isSwitchboardExpectedRunning(env.SWITCHBOARD_EXPECT_RUNNING),
       }),
