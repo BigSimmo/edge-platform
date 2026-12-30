@@ -10,6 +10,14 @@ on:
   schedule:
     - cron: '7,37 * * * *'
 permissions: {}
+concurrency:
+  # Prefer the PR number from either event. Issue numbers and branch names must
+  # not share that namespace: a comment on issue 12 must not cancel PR 12, and a
+  # fork branch name is not unique. workflow_run.pull_requests is often empty,
+  # and this workflow runs on phaseA-estop, so a missing PR number uses the run
+  # id rather than github.ref or head_branch.
+  group: pr-gate-${{ (github.event_name == 'issue_comment' && github.event.issue.pull_request && format('pr-{0}', github.event.issue.number)) || (github.event_name == 'workflow_run' && github.event.workflow_run.pull_requests[0].number && format('pr-{0}', github.event.workflow_run.pull_requests[0].number)) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: true
 jobs:
   gate:
     permissions:
