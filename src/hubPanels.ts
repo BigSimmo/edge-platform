@@ -295,8 +295,7 @@ export function backupKinds(snapshots: readonly BackupSnapshotMeta[], nowMs: num
       const maxAge = backupMaxAgeHours(kind);
       return { kind, label: clean(s.label, 60), newest_at: s.created_at, age_hours: age, max_age_hours: maxAge, stale: age > maxAge, size_bytes: Number(s.size_bytes) || 0 };
     })
-    .sort((a, b) => a.kind.localeCompare(b.kind))
-    .slice(0, 12);
+    .sort((a, b) => a.kind.localeCompare(b.kind));
 }
 
 export interface ExpiryItem { id: string; name: string; group: string; expires_on: string; days_left: number }
