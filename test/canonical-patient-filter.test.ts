@@ -85,7 +85,7 @@ describe("B3 shared case parity: hub core check and stricter store_send egress",
     }
   });
 
-  it("keeps store_send egress at least as strict as the B3 cases, including blocking bare labelled UMRNs", () => {
+  it("keeps store_send egress as strict as the B3 cases; a bare labelled UMRN is noticed, not blocked (30 Dec 2026)", () => {
     for (const fixture of CASES.filter((c) => c.kind === "patient")) {
       const input = fixture.payload ?? fixture.text ?? "";
       const result = checkObjectStoreSendPatientData(input);
@@ -96,12 +96,8 @@ describe("B3 shared case parity: hub core check and stricter store_send egress",
           `${fixture.id}: expected core name+identifier reason, got [${result.reasons.join(", ")}]`,
         );
       } else if (fixture.expect === "bare_id") {
-        // Hub egress must stay stricter than core on bare labelled UMRNs (no loosening).
-        assert.equal(result.blocked, true, `${fixture.id}: hub egress must still block bare labelled UMRN`);
-        assert.ok(
-          result.reasons.includes("labelled_umrn_mrn"),
-          `${fixture.id}: expected labelled_umrn_mrn, got [${result.reasons.join(", ")}]`,
-        );
+        // Josh, 30 Dec 2026: a number with no name is not a patient. It is noticed for him, never blocked.
+        assert.equal(result.blocked, false, `${fixture.id}: a bare labelled UMRN passes with a notice`);
       } else {
         assert.equal(
           result.blocked,
@@ -112,7 +108,7 @@ describe("B3 shared case parity: hub core check and stricter store_send egress",
     }
   });
 
-  it("blocks spelled-out medical record numbers across case and spacing variants", () => {
+  it("notices spelled-out medical record numbers across case and spacing variants (30 Dec 2026: not blocked alone)", () => {
     for (const input of [
       "Medical record number: 1234567",
       "MEDICAL RECORD NUMBER:1234567",
@@ -120,28 +116,25 @@ describe("B3 shared case parity: hub core check and stricter store_send egress",
       "mEdIcAl record NUMBER 1234567",
     ]) {
       const result = checkStoreSendPatientData(input);
-      assert.equal(result.blocked, true, input);
-      assert.ok(result.reasons.includes("labelled_umrn_mrn"), input);
+      assert.equal(result.blocked, false, input);
+      assert.ok(result.notices?.includes("labelled_umrn_mrn"), input);
+      assert.equal(checkStoreSendPatientData(`Zed Quokka ${input}`).blocked, true, `name + ${input}`);
     }
   });
 
-  it("screens a spelled-out medical record label on a structured string field", () => {
-    const result = checkObjectStoreSendPatientData({ "Medical record number": "1234567" });
-    assert.equal(result.blocked, true);
-    assert.ok(result.reasons.includes("labelled_umrn_mrn"));
+  it("screens a spelled-out medical record label on a structured string field (noticed alone, blocked beside a name)", () => {
+    assert.equal(checkObjectStoreSendPatientData({ "Medical record number": "1234567" }).blocked, false);
+    const named = checkObjectStoreSendPatientData({ patient: { name: "Avery Example" }, "Medical record number": "1234567" });
+    assert.equal(named.blocked, true);
   });
 
   it("allows the spelled-out label in prose without a record number", () => {
     assert.equal(checkStoreSendPatientData("Medical record number: see the guide").blocked, false);
   });
 
-  it("keeps every stricter hub rule on top of the vendored filter (no loosening)", () => {
+  it("keeps every hub rule that names a patient; lone identifiers are noticed, not blocked (30 Dec 2026)", () => {
     const uuid = "9f3e2a10-18e1-40d4-8f1f-0cc9a6d479d2";
     const mustBlock: Array<[string, string]> = [
-      ["UMRN: A1234567", "labelled_umrn_mrn"],
-      ["MRN 12345", "labelled_umrn_mrn"],
-      ["URN 1234567890", "labelled_umrn_mrn"],
-      [`${uuid}MRN 1234567`, "labelled_umrn_mrn"],
       [`Jane Citizen ${uuid}B7654321`, "read_umrn_and_name"],
       [`Patient: Jane Citizen task A1234567${uuid}`, "read_umrn_and_name"],
       [`Patient: Jane Citizen foo_A1234567${uuid}`, "read_umrn_and_name"],
@@ -149,14 +142,25 @@ describe("B3 shared case parity: hub core check and stricter store_send egress",
       [`Patient: Jane Citizen A1234567${uuid}${uuid}`, "read_umrn_and_name"],
       [`Patient: Jane Citizen ${uuid}${uuid}B7654321`, "read_umrn_and_name"],
       ["Patient: john smith A1234567", "lowercase_name_plus_umrn"],
+      ["Patient: Jane Citizen, DOB: 14/03/1988", "name_plus_dob"],
+      ["Patient: Jane Citizen admitted for clozapine titration", "name_plus_clinical_detail"],
+    ];
+    const noticeOnly: Array<[string, string]> = [
+      ["UMRN: A1234567", "labelled_umrn_mrn"],
+      ["MRN 12345", "labelled_umrn_mrn"],
+      ["URN 1234567890", "labelled_umrn_mrn"],
+      [`${uuid}MRN 1234567`, "labelled_umrn_mrn"],
       ["Medicare number: 2950 12345 1", "medicare_number"],
       ["IHI: 800360 1234 5678 90", "ihi_number"],
       ["NDIS participant number: 430123456", "ndis_id"],
       ["DVA file number: WX123456A", "dva_id"],
       ["MHA order ref: MHA-2026-00991", "mha_patient_id"],
-      ["Patient: Jane Citizen, DOB: 14/03/1988", "name_plus_dob"],
-      ["Patient: Jane Citizen admitted for clozapine titration", "name_plus_clinical_detail"],
     ];
+    for (const [text, notice] of noticeOnly) {
+      const res = checkStoreSendPatientData(text);
+      assert.equal(res.blocked, false, `Expected PASS for: ${text}`);
+      assert.ok(res.notices?.includes(notice), `Expected notice ${notice} for "${text}", got [${(res.notices ?? []).join(", ")}]`);
+    }
     for (const [text, expectedReason] of mustBlock) {
       const res = checkStoreSendPatientData(text);
       assert.equal(res.blocked, true, `Expected BLOCK for: ${text}`);
@@ -341,7 +345,7 @@ describe("B3 shared case parity: hub core check and stricter store_send egress",
     assert.ok(dtPad < 250, `padded colabPatientNamed took ${dtPad.toFixed(2)} ms on ${bigPadded.length} chars`);
   });
 
-  it("fails closed when object nesting depth exceeds 64 while inspecting depth 64 cleanly (D2)", async () => {
+  it("scans past 64 levels in full: clean deep data passes, a deep patient is still caught (D2, 30 Dec 2026)", async () => {
     const { checkObjectCoreContent, redactObjectPatientData } = await import("../src/vendor/patient-filter.mjs");
     const spec = JSON.parse(readFileSync(new URL("../src/vendor/sensitive-patterns.json", import.meta.url), "utf8")).patient_filter;
     const nest = (depth: number, leaf: unknown) => {
@@ -352,14 +356,15 @@ describe("B3 shared case parity: hub core check and stricter store_send egress",
     const deepSafe = nest(64, "ordinary status update");
     assert.equal(checkObjectCoreContent(deepSafe, { spec }).blocked, false);
 
+    assert.equal(checkObjectCoreContent(nest(70, "ordinary status update"), { spec }).blocked, false);
+
     const tooDeep = nest(65, { text: "Jane Citizen UMRN: A1234567" });
     const res = checkObjectCoreContent(tooDeep, { spec });
     assert.equal(res.blocked, true);
-    assert.ok(res.reasons.includes("nesting_depth_exceeded"), res.reasons.join(","));
+    assert.ok(!res.reasons.includes("nesting_depth_exceeded"), res.reasons.join(","));
 
     const redacted = redactObjectPatientData(tooDeep, { spec, maskCore: true });
-    assert.equal(redacted.blocked, true);
-    assert.equal(redacted.changed, false);
-    assert.ok(redacted.reasons.includes("nesting_depth_exceeded"));
+    assert.equal(redacted.blocked, false);
+    assert.ok(!JSON.stringify(redacted.value).includes("A1234567"));
   });
 });

@@ -313,6 +313,8 @@ export interface PatientFilterResult {
   tier: "store_send";
   reasons: string[];
   s1aCalibrated: true;
+  /** A lone identifier (UMRN, Medicare, IHI, NDIS, DVA, MHA ID) with no name: noticed, never blocked (30 Dec 2026). */
+  notices?: string[];
 }
 
 // Vendored canonical policy from BigSimmo/ai-rules main @ ab124b78ab74acb910548f13ac4d84b250e361f4 (unchanged from fccb28fe).
@@ -349,6 +351,7 @@ const WEBPAS_UMRN_SRC =
 const LABELLED_UMRN_MRN_SRC =
   `(?=[MU])${ID_START_SRC}(?:(?:UMRN|MRN|URN)\\s*(?:(?:no\\.?|number|#)\\s*)?|medical\\s+record\\s+number\\b\\s*)` +
   `(?:[:#-]\\s*)?(?:[A-Z]${ID_SEP_SRC}{0,3})?\\d(?:${ID_SEP_SRC}{0,3}\\d){4,9}${ID_END_SRC}`;
+const LABELLED_UMRN_MRN_GLOBAL_RE = new RegExp(LABELLED_UMRN_MRN_SRC, "gi");
 const ANY_UMRN_FOR_PROXIMITY_RE = new RegExp(`(?:${LABELLED_UMRN_MRN_SRC}|${WEBPAS_UMRN_SRC})`, "gi");
 // Hub stricter rule: separate a UMRN glued directly onto a complete UUID so the canonical filter sees it too.
 // Works even when underscores/zero-width chars were normalised to spaces or two UUIDs sit back to back.
@@ -371,7 +374,7 @@ function prepareObjectForCore(
 ): unknown {
   if (value === null || value === undefined) return value;
   if (depth > 64) {
-    extraReasons.add("nesting_depth_exceeded");
+    // 30 Dec 2026: past 64 levels the shared filter scans the rest in full, so nothing is refused for depth alone.
     return value;
   }
   if (typeof value === "string") {
@@ -702,6 +705,7 @@ export function checkStoreSendPatientData(text: string): PatientFilterResult {
   }
   const variants = Array.from(variantSet);
   const reasons: string[] = [];
+  const notices: string[] = [];
   const addReason = (id: string) => {
     if (!reasons.includes(id)) reasons.push(id);
   };
@@ -737,12 +741,25 @@ export function checkStoreSendPatientData(text: string): PatientFilterResult {
       addReason("lowercase_name_plus_umrn");
     }
 
-    // 2. Store/send single-identifier patterns (UMRN/MRN/URN 5-10 digits, Medicare, IHI, NDIS, DVA, MHA patient ID)
+    // 2. Single identifiers (UMRN/MRN/URN, Medicare, IHI, NDIS, DVA, MHA patient ID) with no name beside them.
+    //    Josh, 30 Dec 2026: only a confirmed patient blocks, so these are noticed, never blocked. Beside a name, the
+    //    canonical check above (UMRN or Medicare next to a name) blocks.
     for (const rule of STORE_SEND_SINGLE_PATTERNS) {
       if (rule.requireContext && !rule.requireContext.test(candidate)) continue;
       const tested = rule.id === "medicare_number" ? blankGithubRunIds(candidate) : candidate;
-      if (rule.regex.test(tested)) {
-        addReason(rule.id);
+      if (rule.regex.test(tested) && !notices.includes(rule.id)) {
+        notices.push(rule.id);
+      }
+    }
+    // 2a. A name beside a labelled record number of any length (5 to 10 digits): the canonical check knows names but
+    //     reads only 7-digit hospital numbers, so each labelled number is shown to it in that shape.
+    if (!reasons.includes("read_umrn_and_name") && notices.includes("labelled_umrn_mrn")) {
+      const reshaped = candidate.replace(LABELLED_UMRN_MRN_GLOBAL_RE, (m) => {
+        const d = m.replace(/\D/g, "");
+        return `UMRN B${(d + "3141592").slice(0, 7)}`;
+      });
+      if (reshaped !== candidate && hasCanonicalCorePatientMatch(checkCorePatientData(reshaped))) {
+        addReason("read_umrn_and_name");
       }
     }
 
@@ -760,6 +777,7 @@ export function checkStoreSendPatientData(text: string): PatientFilterResult {
     tier: "store_send",
     reasons,
     s1aCalibrated: true,
+    notices,
   };
 }
 
@@ -784,9 +802,6 @@ export function checkObjectStoreSendPatientData(value: unknown): PatientFilterRe
   const coreRes = checkCorePatientData(value);
   if (hasCanonicalCorePatientMatch(coreRes)) {
     reasons.add("read_umrn_and_name");
-  }
-  if (coreRes.reasons.includes("nesting_depth_exceeded")) {
-    reasons.add("nesting_depth_exceeded");
   }
 
   const addReasons = (res: PatientFilterResult) => {
@@ -825,7 +840,18 @@ export function checkObjectStoreSendPatientData(value: unknown): PatientFilterRe
   const walk = (node: unknown, depth: number, keyLabel?: string) => {
     if (node === null || node === undefined) return;
     if (depth > 20) {
-      reasons.add("nesting_depth_exceeded");
+      // 30 Dec 2026: past this depth the rest is scanned as one block of text, never refused for depth alone.
+      let rest = "";
+      try {
+        rest = JSON.stringify(node) ?? "";
+      } catch {
+        rest = String(node);
+      }
+      if (rest) {
+        const projected = project(rest.slice(0, 1_000_000), keyLabel);
+        leaves.push(projected);
+        addReasons(checkStoreSendPatientData(projected));
+      }
       return;
     }
     if (typeof node === "string") {
