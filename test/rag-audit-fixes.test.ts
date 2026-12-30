@@ -256,7 +256,7 @@ describe("SYNC-DOC-08 / XPAR-07: canonical byte-for-byte vendored patient-filter
       createHash("sha256").update(readFileSync(new URL(rel, import.meta.url))).digest("hex");
     assert.equal(
       sha256("../src/vendor/patient-filter.mjs"),
-      "96e7acb5f6a71dc48baba836f395681329a5ea9e14b47590df90f36dab67514e",
+      "a30849834763f9060bd4a76717d28b803725e0f70335da45f65e819e53423259",
     );
     assert.equal(
       sha256("../src/vendor/sensitive-patterns.json"),
@@ -315,6 +315,23 @@ describe("SYNC-DOC-15: spaced UMRN parity in LABELLED_UMRN_MRN_SRC and WEBPAS_UM
       "MRN: see the guide",
     ]) {
       assert.equal(checkStoreSendPatientData(safe).blocked, false, safe);
+    }
+  });
+});
+
+describe("a name beside any single patient ID blocks; the ID alone is a notice (30 Dec 2026 review)", () => {
+  it("blocks NDIS, DVA, MHA and IHI numbers next to a made-up name", () => {
+    for (const [text, reason] of [
+      ["Patient: Jane Citizen NDIS participant no: 123456789", "name_plus_ndis_id"],
+      ["Name: Jane Citizen DVA file no: WX123456", "name_plus_dva_id"],
+      ["Patient: Jane Citizen MHA order ref: MHA-2026-01", "name_plus_mha_patient_id"],
+      ["Patient: Jane Citizen IHI 800360 1234 5678 90", "name_plus_ihi_number"],
+    ] as const) {
+      const res = checkStoreSendPatientData(text);
+      assert.equal(res.blocked, true, text);
+      assert.ok(res.reasons.includes(reason), `${text}: [${res.reasons.join(",")}]`);
+      const alone = checkStoreSendPatientData(text.replace(/^(?:Patient|Name): Jane Citizen /, ""));
+      assert.equal(alone.blocked, false, `alone: ${text}`);
     }
   });
 });

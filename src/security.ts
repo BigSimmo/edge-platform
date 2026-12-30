@@ -747,8 +747,17 @@ export function checkStoreSendPatientData(text: string): PatientFilterResult {
     for (const rule of STORE_SEND_SINGLE_PATTERNS) {
       if (rule.requireContext && !rule.requireContext.test(candidate)) continue;
       const tested = rule.id === "medicare_number" ? blankGithubRunIds(candidate) : candidate;
-      if (rule.regex.test(tested) && !notices.includes(rule.id)) {
-        notices.push(rule.id);
+      if (rule.regex.test(tested)) {
+        if (!notices.includes(rule.id)) notices.push(rule.id);
+        // Beside a labelled name, any of these identifies a patient, so it blocks (30 Dec 2026 review: NDIS, DVA,
+        // MHA and IHI numbers had no name check of their own).
+        if (
+          !reasons.includes(`name_plus_${rule.id}`) &&
+          (hasProximityMatch(tested, rule.regex, PATIENT_NAME_RE, S1A_PROXIMITY_CHARS) ||
+            hasProximityMatch(tested, rule.regex, LOWERCASE_LABELLED_NAME_RE, S1A_PROXIMITY_CHARS))
+        ) {
+          addReason(`name_plus_${rule.id}`);
+        }
       }
     }
     // 2a. A name beside a labelled record number of any length (5 to 10 digits): the canonical check knows names but

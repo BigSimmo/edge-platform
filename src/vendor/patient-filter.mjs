@@ -1733,13 +1733,14 @@ function asLeafText(value) {
   return null;
 }
 
-// Everything under a too-deep value as plain text, walked with an explicit stack (no recursion), capped at 1 MB.
-function deepLeafText(value) {
+// Everything under a too-deep value as plain text, walked with an explicit stack (no recursion). Every leaf is read.
+function deepLeafText(value, info = {}) {
   const parts = [];
   let size = 0;
   const stack = [value];
   const seenObjects = new Set();
-  while (stack.length && size < 1_000_000) {
+  info.complete = true;
+  while (stack.length) {
     const v = stack.pop();
     if (v === null || v === undefined) continue;
     const leaf = asLeafText(v);
@@ -1918,14 +1919,41 @@ function mapStrings(value, fn, key = '', depth = 0) {
     // Too deep to rewrite field by field. Unchanged when its text holds nothing to mask; otherwise the deep part is
     // replaced by its masked text, so the write still goes through. Depth alone never refuses.
     if (typeof value !== 'object') return value;
-    const deepText = deepLeafText(value);
+    const info = {};
+    const deepText = deepLeafText(value, info);
     const masked = deepText ? fn(deepText, key) : deepText;
-    return masked === deepText ? value : masked;
+    if (masked === deepText) return value;
+    // The scan stopped before the last leaf: never hand back a cut-short copy as if it were the whole part.
+    return info.complete ? masked : PATIENT_MASK;
   }
   if (Array.isArray(value)) return value.map((item) => mapStrings(item, fn, key, depth + 1));
   if (value && typeof value === 'object') {
     const out = {};
     for (const [k, v] of Object.entries(value)) out[k] = mapStrings(v, fn, k, depth + 1);
+    return out;
+  }
+  return value;
+}
+
+// maskNotices on a structured write: a lone number masks in place; a field whose value is a number only by its label
+// ({ medicareNumber: 2123456781 }, { tfn: "123 456 782" }) is masked whole, string or number, so the label is kept in view.
+function maskNoticeLeaves(value, maskOne, labelledHasNotice, replacement, key = '', keyPath = [], depth = 0) {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint') {
+    const text = String(value);
+    if (typeof value === 'string') {
+      const masked = maskOne(text);
+      if (masked !== text) return masked;
+    }
+    if (key && labelledHasNotice(formatClinicalLeaf([...keyPath, key], key, text))) return replacement;
+    return value;
+  }
+  if (depth > 64) return mapStrings(value, (s) => maskOne(s), key, depth);
+  if (Array.isArray(value)) return value.map((item) => maskNoticeLeaves(item, maskOne, labelledHasNotice, replacement, key, keyPath, depth + 1));
+  if (typeof value === 'object') {
+    const out = {};
+    const path = key ? [...keyPath, key] : keyPath;
+    for (const [k, v] of Object.entries(value)) out[k] = maskNoticeLeaves(v, maskOne, labelledHasNotice, replacement, k, path, depth + 1);
     return out;
   }
   return value;
@@ -1966,7 +1994,8 @@ export function redactObjectPatientData(value, { tier = PATIENT_WRITE_TIER, spec
   if (!first.blocked) {
     // maskNotices (only the cloud mail route asks for it) also hides Josh's own numbers, and passes.
     if (!maskNotices || !(first.notices || []).length) return { value, changed: false, blocked: false, reasons: [] };
-    const out = mapStrings(value, (s) => redactPatientData(s, { tier, spec, replacement, switchState: state, maskNotices: true }).text);
+    const maskOne = (s) => redactPatientData(s, { tier, spec, replacement, switchState: state, maskNotices: true }).text;
+    const out = maskNoticeLeaves(value, maskOne, (labelled) => (checkPatientData(labelled, { tier, spec, switchState: state }).notices || []).length > 0, replacement);
     return { value: out, changed: true, blocked: false, reasons: first.notices };
   }
   // Only a UMRN/MRN next to a name is masked; a secret, card, bank or ID number is refused (19 Dec 2026 core filter).
