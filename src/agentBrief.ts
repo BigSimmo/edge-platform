@@ -8,6 +8,7 @@ import { redactSecrets } from "./security";
 import type { Env } from "./types";
 
 export const BRIEF_MAX_ITEMS = 10;
+export const PAPERCLIP_ISSUE_BASE = "https://paperclip.joshsimpson.me/JOSA/issues/";
 
 type Summary = Awaited<ReturnType<typeof buildHubSummary>>;
 
@@ -17,13 +18,67 @@ function cap<T>(list: readonly T[]): { items: T[]; more: number } {
   return { items: list.slice(0, BRIEF_MAX_ITEMS), more: Math.max(0, list.length - BRIEF_MAX_ITEMS) };
 }
 
+function josaFromNeedId(id: string): string | null {
+  const m = /^task-([a-z]+-\d+)$/i.exec(id);
+  return m ? m[1].toUpperCase() : null;
+}
+
+function briefNeed(n: Summary["needs_you"]["items"][number]) {
+  if (n.kind === "waiting_you" && n.id !== "waiting-unknown") {
+    const josa = josaFromNeedId(n.id);
+    return {
+      id: s(n.id, 40),
+      josa,
+      title: josa ? `Paperclip task ${josa} is waiting on you` : "Task waiting on you",
+      link: josa ? `${PAPERCLIP_ISSUE_BASE}${josa}` : null,
+      kind: n.kind,
+      sev: n.sev,
+      since: n.since,
+    };
+  }
+  return { id: s(n.id, 40), title: s(n.title, 80), kind: n.kind, sev: n.sev, since: n.since };
+}
+
+/** Collapse a burst of identical waiting-on-you rows into one grouped item, keeping severity order. */
+function groupNeeds(items: Summary["needs_you"]["items"]) {
+  const waitingIdx = items
+    .map((n, i) => (n.kind === "waiting_you" && n.id !== "waiting-unknown" ? i : -1))
+    .filter((i) => i >= 0);
+  if (waitingIdx.length <= 1) return items.map(briefNeed);
+  const waiting = waitingIdx.map((i) => items[i]);
+  const ids = waiting.map((n) => josaFromNeedId(n.id)).filter((id): id is string => Boolean(id));
+  const grouped = {
+    id: "waiting-you-group",
+    title: `${waiting.length} tasks waiting on you`,
+    kind: "waiting_you" as const,
+    sev: waiting[0]?.sev ?? "need",
+    since: waiting.map((n) => n.since).filter(Boolean).sort()[0] ?? null,
+    count: waiting.length,
+    ids,
+    links: ids.map((id) => `${PAPERCLIP_ISSUE_BASE}${id}`),
+  };
+  const out: Array<ReturnType<typeof briefNeed> | typeof grouped> = [];
+  let placed = false;
+  for (let i = 0; i < items.length; i++) {
+    if (waitingIdx.includes(i)) {
+      if (!placed) {
+        out.push(grouped);
+        placed = true;
+      }
+      continue;
+    }
+    out.push(briefNeed(items[i]));
+  }
+  return out;
+}
+
 /** Pure: shrink a hub summary + health report into the brief. */
 export function buildAgentBrief(summary: Summary, health: Pick<HealthReport, "ok" | "problems">) {
   const t = summary.tiles;
   const all = t.agents.items;
   const notable = all.filter((a) => a.observed === "stale" || a.observed === "fail");
   const agents = cap(notable.map((a) => ({ id: s(a.agent, 48), observed: a.observed, age_min: a.age_min, lane: s(a.lane, 16) })));
-  const needs = cap(summary.needs_you.items.map((n) => ({ title: n.kind === "waiting_you" && n.id !== "waiting-unknown" ? "Task waiting on you" : s(n.title, 80), kind: n.kind, sev: n.sev, since: n.since })));
+  const needs = cap(groupNeeds(summary.needs_you.items));
   const problems = cap(health.problems.map((p) => s(p, 120)));
   const kinds = cap(t.backups.kinds.map((k) => ({ kind: s(k.kind, 40), age_hours: k.age_hours })));
   const rules = t.rules;

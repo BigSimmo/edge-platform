@@ -1,4 +1,5 @@
 import { getAgentBrief } from "./agentBrief";
+import { buildCommandDigest, flushCommandDigest, sendCommandDigest } from "./commandDigest";
 import { authorizeAskKey, authorizeCheckinKey, authorizeTextKey, authorizeVoiceKey } from "./checkinKeys";
 import { askResponse, cachedAskSummary } from "./hubAsk";
 import { handleAdminAuditGet } from "./adminAudit";
@@ -217,6 +218,11 @@ export default {
       if (!hubHostRouteAllowed(method, path)) return jsonResponse({ error: "not_found" }, 404);
       // Owner sign-in is checked inside, always for the hub's own audience.
       if (isLiveReadPath(path)) return await handleHubLiveRead(request, env);
+      if ((method === "GET" || method === "HEAD") && path === "/hub-api/digest") {
+        const auth = await verifyHubAuth(request, env);
+        if (auth instanceof Response) return auth;
+        return jsonResponse(await buildCommandDigest(env, Date.now(), true));
+      }
       // Manifest and icons hold no data and are fetched by iOS without cookies, so they skip auth.
       if (HUB_PUBLIC_ASSET_PATHS.has(path)) return servePwaAsset(path, host, method) ?? jsonResponse({ error: "not_found" }, 404);
       if (path !== "/health") {
@@ -405,6 +411,16 @@ export default {
 
     if (method === "GET" && path === "/api/brief") {
       return jsonResponse(await getAgentBrief(env));
+    }
+
+    if (method === "GET" && path === "/api/digest") {
+      return jsonResponse(await buildCommandDigest(env, Date.now(), false));
+    }
+
+    if (method === "POST" && path === "/api/digest/send") {
+      const estopBlocked = await checkEstopHttpGate(env);
+      if (estopBlocked) return estopBlocked;
+      return jsonResponse(await sendCommandDigest(env));
     }
 
     if (method === "GET" && path === "/api/incidents") return await incidentsResponse(env);
@@ -1109,6 +1125,12 @@ export default {
     const failedJobs: string[] = [];
     // For a failure the next run can't show again: a lost alert, or a step that runs only once an hour.
     let failNow = false;
+    // Optional morning digest. Separate from the run the outside watch waits on, so a slow send cannot delay that ping.
+    ctx.waitUntil(
+      flushCommandDigest(env, controller.scheduledTime, Date.now()).catch((err) => {
+        console.log(`[command-digest] failed: ${err instanceof Error ? err.message : String(err)}`);
+      }),
+    );
     ctx.waitUntil(
       Promise.allSettled([
         // Beside the monitor cycle, so a slow Telegram never delays it, and ahead of it, so the list is read before this run adds to it.
