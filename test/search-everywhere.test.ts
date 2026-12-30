@@ -187,7 +187,7 @@ describe("search_everywhere: filtering", () => {
     const { env } = createEnv();
     const filler = "Routine roster discussion about weekend cover and leave. ".repeat(10);
     const adapters = {
-      notion: async () => [{ title: "Patient: Jane Testperson", snippet: `${filler} UMRN A1234567` }],
+      notion: async () => [{ title: "Patient: Jane Testperson", snippet: `${filler} Patient: Jane Testperson UMRN A1234567` }],
     } satisfies Record<string, SearchAdapter>;
     const out = await runSearchEverywhere(env, { query: "roster" }, { client: "openclaw", adapters, isEstopOn: noEstop, audit: () => {} });
     assert.equal(out.dropped.patient, 1);

@@ -186,7 +186,7 @@ describe("hub ledger", () => {
     const view = validateLedger({
       agents: [{ id: "codex", status: "active", lastWork: "2026-12-20T00:00:00Z", n7: 1, n30: 2 }],
       recent: [
-        { date: "2026-12-20T01:00:00Z", agent: "codex", where: "agent-estate", ref: "", title: "MRN: 1234567 follow-up" },
+        { date: "2026-12-20T01:00:00Z", agent: "codex", where: "agent-estate", ref: "", title: "Patient: Avery Example MRN: 1234567 follow-up" },
         { date: "2026-12-20T02:00:00Z", agent: "codex", where: "agent-estate", ref: "", title: `rotate Authorization: Bearer ${token}` },
       ],
     });

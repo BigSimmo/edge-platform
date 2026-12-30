@@ -293,10 +293,12 @@ describe("SYNC-DOC-15: spaced UMRN parity in LABELLED_UMRN_MRN_SRC and WEBPAS_UM
       "UMRN 1234 - 5678",
       "MRN\u00a0123\u00a04567",
     ];
+    // Josh, 30 Dec 2026: alone, each is a notice. Beside a name, each blocks.
     for (const sample of mustBlock) {
       const res = checkStoreSendPatientData(sample);
-      assert.equal(res.blocked, true, sample);
-      assert.ok(res.reasons.includes("labelled_umrn_mrn"), `${sample}: [${res.reasons.join(",")}]`);
+      assert.equal(res.blocked, false, sample);
+      assert.ok((res.notices ?? []).includes("labelled_umrn_mrn"), `${sample}: [${(res.notices ?? []).join(",")}]`);
+      assert.equal(checkStoreSendPatientData(`Patient: Jane Citizen ${sample}`).blocked, true, `named: ${sample}`);
     }
   });
 

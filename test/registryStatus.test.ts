@@ -95,7 +95,7 @@ describe("POST /api/registry-status", () => {
 
   it("refuses patient-like free text with 422", async () => {
     const s = setup();
-    const r = await post(s, good({ items: [item("tokens:a", 5, { owner: "URN 1234567 DOB 01/02/1980" })] }));
+    const r = await post(s, good({ items: [item("tokens:a", 5, { owner: "Patient Avery Example URN 1234567 DOB 01/02/1980" })] }));
     assert.equal(r.status, 422);
     assert.equal(s.kv.store.size, 0);
   });

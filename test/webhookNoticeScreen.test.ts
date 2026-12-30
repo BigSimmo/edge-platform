@@ -133,7 +133,7 @@ describe("incoming notice screening", () => {
   const cases: Array<[string, string, unknown, Record<string, string>?]> = [
     ["generic", "generic", { title: "Job failed", message: DETAILS }],
     ["generic, split across title and message", "generic", { title: `Patient name: ${NAME}`, message: `UMRN ${NUMBER}`, level: "error" }],
-    ["generic, number past the stored length", "generic", { title: `Failed for patient ${NAME}`, message: `${"plain words ".repeat(200)} UMRN ${NUMBER}`, level: "error" }],
+    ["generic, number past the stored length", "generic", { title: "Job failed", message: `${"plain words ".repeat(200)} ${DETAILS}`, level: "error" }],
     ["generic, in the event name", "generic", { event: DETAILS, title: "Job failed" }],
     ["generic, sent on to Paperclip", "generic", { title: "Job failed", message: DETAILS, target: "paperclip" }],
     ["generic, filtered as noise", "generic", { title: "ok", level: "info", event: DETAILS }],
@@ -174,7 +174,7 @@ describe("incoming notice screening", () => {
 
   it("still pages for a withheld outage or emergency stop, without any of its text", async () => {
     for (const body of [
-      { title: "Paperclip Server is down", message: `Incident ref ${NUMBER}` },
+      { title: "Paperclip Server is down", message: `Incident ref ${DETAILS}` },
       { title: "ESTOP on", message: DETAILS },
       { title: "Emergency stop pressed", message: DETAILS },
       { event: "service_down", message: DETAILS },

@@ -578,7 +578,7 @@ describe("PR2 share scanning hardening (H1, Word parts, PDF hex names, binary sp
       SHARE_WARNING_FOUND,
       "word/people.xml w15:author",
     );
-    const commentAuthorXml = `<w:comments><w:comment w:author="UMRN A1234567" w:initials="${fakeSecret}"><w:p><w:r><w:t>ok</w:t></w:r></w:p></w:comment></w:comments>`;
+    const commentAuthorXml = `<w:comments><w:comment w:author="Patient: Jane Citizen UMRN A1234567" w:initials="${fakeSecret}"><w:p><w:r><w:t>ok</w:t></w:r></w:p></w:comment></w:comments>`;
     assert.equal(
       await sharedDocumentWarning({} as Env, makeZip({ "word/document.xml": cleanDoc, "word/comments.xml": commentAuthorXml }), "a.docx", ""),
       SHARE_WARNING_FOUND,

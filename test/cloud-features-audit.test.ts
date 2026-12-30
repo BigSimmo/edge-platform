@@ -942,25 +942,25 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     );
 
     // 8. EOF and CRLF -- lines preserved on text/plain (plain & base64) and missing-boundary fallback.
-    await assertBlocked("EOF --Medicare on text/plain", "Content-Type: text/plain\r\n\r\n--Medicare 2123456789");
+    await assertBlocked("EOF --Medicare on text/plain", "Content-Type: text/plain\r\n\r\n--Patient: Jane Citizen Medicare 2123456789");
     await assertBlocked("EOF --Patient on text/plain", `Content-Type: text/plain\r\n\r\n--${phi}`);
     await assertBlocked(
       "base64 EOF --Medicare on text/plain",
-      `Content-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n${btoa("--Medicare 2123456789")}`,
+      `Content-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n${btoa("--Patient: Jane Citizen Medicare 2123456789")}`,
     );
     await assertBlocked(
       "CRLF --Medicare on missing-boundary multipart",
-      "Content-Type: multipart/mixed\r\n\r\n--Medicare 2123456789\r\nAll fine",
+      "Content-Type: multipart/mixed\r\n\r\n--Patient: Jane Citizen Medicare 2123456789\r\nAll fine",
     );
     assert.equal(
       extractPlainTextFromRawEmail("Content-Type: text/plain\r\n\r\nPlease run:\r\n--force\r\n---\r\n-- \r\nBest regards"),
       "Please run: --force --- -- Best regards",
     );
 
-    // 9. Crafted boundary="Medicare 2123456789" closing-only fallback never strips the line.
+    // 9. Crafted boundary="Patient: Jane Citizen Medicare 2123456789" closing-only fallback never strips the line.
     await assertBlocked(
       "crafted boundary closing-only fallback",
-      'Content-Type: multipart/mixed; boundary="Medicare 2123456789"\r\n\r\n--Medicare 2123456789--',
+      'Content-Type: multipart/mixed; boundary="Patient: Jane Citizen Medicare 2123456789"\r\n\r\n--Patient: Jane Citizen Medicare 2123456789--',
     );
 
     // 10. Multipart preamble (2-paragraph) and epilogue PHI survive.
@@ -969,7 +969,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       [
         'Content-Type: multipart/mixed; boundary="o"',
         "",
-        "Paragraph one: Medicare 2123456789",
+        "Paragraph one: Patient: Jane Citizen Medicare 2123456789",
         "",
         "Paragraph two preamble",
         "--o",
@@ -1156,11 +1156,11 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     const parts8 = Array.from({ length: 8 }, (_, i) => `--f${i}\r\nok${i}`).join("\r\n");
     await assertBlocked(
       "9 boundaries 2-paragraph epilogue PHI",
-      `Content-Type: multipart/mixed; ${params9}\r\n\r\n${parts8}\r\n--real\r\nContent-Type: text/plain\r\n\r\nAlert ok\r\n--real--\r\nMedicare 2123456789\r\n\r\nFooter`,
+      `Content-Type: multipart/mixed; ${params9}\r\n\r\n${parts8}\r\n--real\r\nContent-Type: text/plain\r\n\r\nAlert ok\r\n--real--\r\nPatient: Jane Citizen Medicare 2123456789\r\n\r\nFooter`,
     );
     await assertBlocked(
       "9 boundaries inter-closing line 1 PHI",
-      `Content-Type: multipart/mixed; ${params9}\r\n\r\n${Array.from({ length: 8 }, (_, i) => `--f${i}\r\nok${i}\r\n--f${i}--`).join("\r\n")}\r\nMedicare 2123456789\r\n\r\nBenign note\r\n--real\r\nContent-Type: text/plain\r\n\r\nok\r\n--real--`,
+      `Content-Type: multipart/mixed; ${params9}\r\n\r\n${Array.from({ length: 8 }, (_, i) => `--f${i}\r\nok${i}\r\n--f${i}--`).join("\r\n")}\r\nPatient: Jane Citizen Medicare 2123456789\r\n\r\nBenign note\r\n--real\r\nContent-Type: text/plain\r\n\r\nok\r\n--real--`,
     );
     assert.match(
       extractPlainTextFromRawEmail(
@@ -1178,7 +1178,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
         "",
         "Alert ok",
         "--a--",
-        "Medicare 2123456789",
+        "Patient: Jane Citizen Medicare 2123456789",
         "",
         "Footer",
       ].join("\r\n"),
@@ -1226,7 +1226,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
         "unclosed name + quoted boundary (quoted-printable)",
         'Content-Type: multipart/mixed; name="unclosed; boundary="evilqp"',
         "evilqp",
-        "Content-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nMed=69care 2123456789",
+        "Content-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nPatient: Jane Citizen Med=69care 2123456789",
       ],
     ] as const) {
       await assertBlocked(label, `${header}\r\n\r\n--${bName}\r\n${bodyPart}\r\n--${bName}--`);
@@ -1317,7 +1317,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     }
 
     // 20. Iteration 4: decoy boundary line inside --real headers must not break CTE/CT decoding (2..8 boundaries).
-    const htmlPhiB64 = Buffer.from("<p>Medicare 2123456789</p>").toString("base64");
+    const htmlPhiB64 = Buffer.from("<p>Patient: Jane Citizen Medicare 2123456789</p>").toString("base64");
     for (const [label, raw] of [
       [
         "real_first_b64",
@@ -1329,7 +1329,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       ],
       [
         "qp",
-        `Content-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n--f0\r\n\r\nMed=69care 2123456789\r\n--real--`,
+        `Content-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n--f0\r\n\r\nPatient: Jane Citizen Med=69care 2123456789\r\n--real--`,
       ],
       [
         "unclosed_earlier_quote",
@@ -1557,7 +1557,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       [
         "starve_ws_62k_b1_qp",
         `${mDaisyHeader}\r\n--m7\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n${" ".repeat(62000)}\r\n--m0--`,
-        `--b1\r\nContent-Transfer-Encoding: quoted-printable\r\nX-Note:\r\n--f0\r\n\r\nMed=69care 2123456789\r\n--b1--`,
+        `--b1\r\nContent-Transfer-Encoding: quoted-printable\r\nX-Note:\r\n--f0\r\n\r\nPatient: Jane Citizen Med=69care 2123456789\r\n--b1--`,
       ],
       [
         "STARVE_62k_with_ok",
@@ -1584,7 +1584,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     ] as const) {
       await assertBlocked(
         `P1e_qp_trailing_${label}`,
-        `Content-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Transfer-Encoding: quoted-printable${wsp}\r\n\r\n--f0\r\nMed=69care 2123456789\r\n--real--`,
+        `Content-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Transfer-Encoding: quoted-printable${wsp}\r\n\r\n--f0\r\nPatient: Jane Citizen Med=69care 2123456789\r\n--real--`,
       );
     }
     assert.equal(
@@ -1607,14 +1607,14 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     const ctO = 'multipart/mixed; boundary="outer"';
     for (const [label, raw] of [
       ["V1_html_b64_invalid", `Content-Type: ${ctR}\r\n\r\n--real\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: base64\r\nX-Note:\r\n--f0\r\n\r\n--f0\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n${phiB64}\r\n--real--`],
-      ["V2_html_7bit_qp", `Content-Type: ${ctR}\r\n\r\n--real\r\nContent-Type: text/html\r\nX-Note:\r\n--f0\r\n\r\n<p>hi</p>\r\n--f0\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nMed=69care 2123456789\r\n--real--`],
+      ["V2_html_7bit_qp", `Content-Type: ${ctR}\r\n\r\n--real\r\nContent-Type: text/html\r\nX-Note:\r\n--f0\r\n\r\n<p>hi</p>\r\n--f0\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nPatient: Jane Citizen Med=69care 2123456789\r\n--real--`],
       ["V4b_html_style_plain", `Content-Type: ${ctR}\r\n\r\n--real\r\nContent-Type: text/html\r\nX-Note:\r\n--f0\r\n\r\n<style>\r\n--f0\r\nContent-Type: text/plain\r\n\r\n${phi}\r\n</style><p>ok</p>\r\n--real--`],
       ["V5_html_attr_plain", `Content-Type: ${ctR}\r\n\r\n--real\r\nContent-Type: text/html\r\nX-Note:\r\n--f0\r\n\r\n<div title="\r\n--f0\r\nContent-Type: text/plain\r\n\r\n${phi}\r\n">ok</div>\r\n--real--`],
       ["V6b_html_style_outer", `Content-Type: ${ctR}\r\n\r\n--real\r\nContent-Type: text/html\r\nX-Note:\r\n--f0\r\n\r\n<style>\r\n--f0--\r\n${phi}\r\n</style><p>ok</p>\r\n--real--`],
       ["V7_mp_img_plain", `Content-Type: ${ctR}\r\n\r\n--real\r\nContent-Type: multipart/mixed; boundary="n0"\r\nX-Note:\r\n--f0\r\n\r\n--n0\r\nContent-Type: text/plain\r\n\r\nok\r\n--n0\r\nContent-Type: image/png\r\n\r\n--f0\r\nContent-Type: text/plain\r\n\r\n${phi}\r\n--n0--\r\n--real--`],
       ["V8b_hdr_headerless_phi", `Content-Type: ${ctR}\r\n\r\n--real\r\nContent-Type: text/html\r\nX-Note:\r\n--f0\r\n${phi}\r\n--f0\r\n\r\n<p>ok</p>\r\n--real--`],
-      ["V15_html_comment_qp", `Content-Type: ${ctR}\r\n\r\n--real\r\nContent-Type: text/html\r\nX-Note:\r\n--f0\r\n\r\n<!--\r\n--f0\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nMed=69care 2123456789\r\n-->\r\n--real--`],
-      ["S45_mp_body_qp", `Content-Type: ${ct2}\r\n\r\n--b0\r\nContent-Type: multipart/mixed; boundary="n0"\r\n\r\n--n0\r\n\r\nok\r\n--n0--\r\n--b1\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nMed=69care 2123456789\r\n--b1--\r\n--b0--`],
+      ["V15_html_comment_qp", `Content-Type: ${ctR}\r\n\r\n--real\r\nContent-Type: text/html\r\nX-Note:\r\n--f0\r\n\r\n<!--\r\n--f0\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nPatient: Jane Citizen Med=69care 2123456789\r\n-->\r\n--real--`],
+      ["S45_mp_body_qp", `Content-Type: ${ct2}\r\n\r\n--b0\r\nContent-Type: multipart/mixed; boundary="n0"\r\n\r\n--n0\r\n\r\nok\r\n--n0--\r\n--b1\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nPatient: Jane Citizen Med=69care 2123456789\r\n--b1--\r\n--b0--`],
       ["S46_mp_same_n0_b64", `Content-Type: ${ct2}\r\n\r\n--b0\r\nContent-Type: multipart/mixed; boundary="n0"\r\n\r\n--n0\r\n\r\nok\r\n--n0--\r\n--b1\r\nContent-Type: multipart/mixed; boundary="n0"\r\n\r\n--n0\r\nContent-Transfer-Encoding: base64\r\n\r\n${phiB64}\r\n--n0--\r\n--b1--\r\n--b0--`],
       ["S52_b0_mp_b1_html_qp", `Content-Type: ${ct2}\r\n\r\n--b0\r\nContent-Type: multipart/mixed; boundary="n0"\r\n\r\n--n0\r\n\r\nok\r\n--n0--\r\n--b1\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<p>${phiQp}</p>\r\n--b1--\r\n--b0--`],
       ["S9_mp_same_m0_hdr", `Content-Type: ${ct2}\r\n\r\n--b0\r\nContent-Type: multipart/mixed; boundary="m0"\r\nX-Note:\r\n--b1\r\n\r\n--m0\r\nContent-Type: text/plain\r\n\r\nok\r\n--m0--\r\n--b1\r\nContent-Type: multipart/mixed; boundary="m0"\r\n\r\n--m0\r\nContent-Transfer-Encoding: base64\r\n\r\n${phiB64}\r\n--m0--\r\n--b1--\r\n--b0--`],

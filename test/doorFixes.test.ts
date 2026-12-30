@@ -196,7 +196,7 @@ describe("shared files (A1-SEC-03)", () => {
 
   it("refuses made-up patient details split by a NUL or saved as UTF-16", async () => {
     const { env } = setup();
-    const line = "Name UMRN A1234567";
+    const line = "Patient: Avery Example UMRN A1234567";
     for (const input of [
       { filename: "a.txt", content: line.replace(" ", String.fromCharCode(0)) },
       { filename: "b.txt", content_base64: b64(Buffer.from(`\uFEFF${line}`, "utf16le")) },

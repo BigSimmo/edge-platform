@@ -81,27 +81,35 @@ describe("PR2 security.ts and checkinKeys.ts hardening", () => {
   });
 
   it("blocks NFKC, soft-hyphen, CGJ, bidi, and Cyrillic/Greek homoglyph obfuscated identifiers", () => {
+    // Josh, 30 Dec 2026: a lone identifier is a notice, a named one blocks. Obfuscation must not hide it either way.
+    const seen = (t: string) => {
+      const r = checkStoreSendPatientData(t);
+      return r.blocked || (r.notices ?? []).length > 0;
+    };
     // Soft hyphen and CGJ inserted inside UMRN
-    assert.equal(checkStoreSendPatientData("U\u00adM\u00adR\u00adN: A1234567").blocked, true);
-    assert.equal(checkStoreSendPatientData("U\u034fMRN: A\u20601234567").blocked, true);
+    assert.ok(seen("U\u00adM\u00adR\u00adN: A1234567"), "U\u00adM\u00adR\u00adN: A1234567");
+    assert.ok(seen("U\u034fMRN: A\u20601234567"), "U\u034fMRN: A\u20601234567");
     // Bidi override inside label and reversed full string (D1 residual)
-    assert.equal(checkStoreSendPatientData("\u202eUMRN\u202c: A1234567").blocked, true);
-    assert.equal(checkStoreSendPatientData("\u202e7654321A NRMU").blocked, true);
-    assert.equal(checkStoreSendPatientData("\u20677654321A\u034f :NRMU\u2069").blocked, true);
-    assert.equal(checkStoreSendPatientData("\u202e7654321A NRMU nezitiC enaJ :tneitaP").blocked, true);
+    assert.ok(seen("\u202eUMRN\u202c: A1234567"), "\u202eUMRN\u202c: A1234567");
+    assert.ok(seen("\u202e7654321A NRMU"), "\u202e7654321A NRMU");
+    assert.ok(seen("\u20677654321A\u034f :NRMU\u2069"), "\u20677654321A\u034f :NRMU\u2069");
+    assert.ok(seen("\u202e7654321A NRMU nezitiC enaJ :tneitaP"), "\u202e7654321A NRMU nezitiC enaJ :tneitaP");
     // Fullwidth NFKC digits + label
-    assert.equal(checkStoreSendPatientData("\uff35\uff2d\uff32\uff2e: \uff21\uff11\uff12\uff13\uff14\uff15\uff16\uff17").blocked, true);
+    assert.ok(seen("\uff35\uff2d\uff32\uff2e: \uff21\uff11\uff12\uff13\uff14\uff15\uff16\uff17"), "\uff35\uff2d\uff32\uff2e: \uff21\uff11\uff12\uff13\uff14\uff15\uff16\uff17");
     // Cyrillic lookalikes: М (U+041C), е (U+0435), С (U+0421), А (U+0410), О (U+041E)
-    assert.equal(checkStoreSendPatientData("\u041cеdicare: 2950 12345 1").blocked, true);
-    assert.equal(checkStoreSendPatientData("UMRN: \u04101234567").blocked, true);
+    assert.ok(seen("\u041cеdicare: 2950 12345 1"), "\u041cеdicare: 2950 12345 1");
+    assert.ok(seen("UMRN: \u04101234567"), "UMRN: \u04101234567");
   });
 
-  it("fails closed on object nesting depth > 20", () => {
+  it("still finds a patient nested deeper than 20 levels, and passes deep plain data", () => {
     let deep: Record<string, unknown> = { leaf: "Patient: Jane Citizen UMRN A1234567" };
     for (let i = 0; i < 22; i++) deep = { nested: deep };
     const res = checkObjectStoreSendPatientData(deep);
     assert.equal(res.blocked, true);
-    assert.ok(res.reasons.includes("nesting_depth_exceeded"));
+    assert.ok(res.reasons.includes("read_umrn_and_name"), JSON.stringify(res.reasons));
+    let plain: Record<string, unknown> = { leaf: "ward round at nine" };
+    for (let i = 0; i < 22; i++) plain = { nested: plain };
+    assert.equal(checkObjectStoreSendPatientData(plain).blocked, false);
   });
 
   it("requires sha256= prefix in verifyHmacSha256 by default while allowing explicit empty prefix", async () => {
@@ -319,7 +327,7 @@ describe("PR2 routing, ESTOP, queue DLQ guard, email, watchers, MCP, dashboard, 
     const htmlPhi = await ingestStructuredEmail(env, {
       from: "sender@example.test",
       subject: "Status update",
-      html: "<p>&#85;MRN&#58;&nbsp;&#x41;1234567</p>",
+      html: "<p>Patient: Jane Smith &#85;MRN&#58;&nbsp;&#x41;1234567</p>",
       dryRun: true,
     });
     assert.equal(htmlPhi.accepted, false);
