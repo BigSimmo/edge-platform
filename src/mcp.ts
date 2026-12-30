@@ -24,7 +24,7 @@ import { checkPaperclipBackupFreshness } from "./paperclipBackups";
 import { runReadOnlyOpsQuery } from "./opsDb";
 import { checkWatchers, listWatchers } from "./watchers";
 import { createShareLink, revokeShareLink } from "./shares";
-import { readStopGate } from "./estop";
+import { readAgentStops, readStopGate } from "./estop";
 import {
   authenticateCheckinMcpToken,
   authenticateReadToken,
@@ -466,6 +466,43 @@ const ESTOP_GATED_MCP_TOOLS = new Set([
   "mail_outlook_search",
 ]);
 
+// Matches family/name equivalences in src/switchboardStops.ts without conflating cloud vs local siblings.
+const AGENT_STOP_ALIASES: Record<string, readonly string[]> = {
+  // CLOUD_MCP_SETUP.md has OpenClaw Cloud send the bare "openclaw" label, so a stop on openclaw-cloud must reach it.
+  openclaw: ["openclaw-cloud"],
+  // Search-only labels belong to the same agents and also carry gated tools.
+  "openclaw-search": ["openclaw", "openclaw-cloud"],
+  "hermes-cloud-search": ["hermes-cloud", "hermes"],
+  "grok-search": ["grok", "grok-bot", "grokbot"],
+  "dot-search": ["dot"],
+  "openclaw-cloud": ["openclaw"],
+  "openclaw-local": ["openclaw"],
+  "hermes-cloud": ["hermes"],
+  "hermes-local": ["hermes"],
+  "grok-bot": ["grok", "grokbot"],
+  grok: ["grok-bot", "grokbot"],
+  grokbot: ["grok", "grok-bot"],
+  "claude-cli": ["claude", "claude-local"],
+  "claude-local": ["claude", "claude-cli"],
+  codex: ["codex-local"],
+  "codex-local": ["codex"],
+  antigravity: ["antigravity-local"],
+  "antigravity-local": ["antigravity"],
+};
+
+function expandAgentStopIds(rawClientHeader: string, clientProfile: string): string[] {
+  const ids = new Set<string>();
+  const add = (id: string) => {
+    if (!id) return;
+    ids.add(id);
+    for (const alias of AGENT_STOP_ALIASES[id] ?? []) ids.add(alias);
+  };
+  // openclaw-local shares the "openclaw" profile with its cloud sibling: use its own label only, which still adds "openclaw".
+  if (rawClientHeader !== "openclaw-local") add(clientProfile);
+  if (rawClientHeader) add(rawClientHeader);
+  return [...ids];
+}
+
 function buildWorkflowParams(args: Record<string, unknown>): JobPayload {
   return validateWorkflowPayload(args);
 }
@@ -475,6 +512,7 @@ async function executeTool(
   name: string,
   args: Record<string, unknown>,
   client: string = "anonymous",
+  agentCandidates: readonly string[] = expandAgentStopIds("", client),
 ): Promise<unknown> {
   if (ESTOP_GATED_MCP_TOOLS.has(name)) {
     const estop = await readStopGate(env);
@@ -484,6 +522,15 @@ async function executeTool(
         ? "Global ESTOP state is corrupt/unavailable (fail-closed STOP)"
         : `Global ESTOP is active: ${estop.reason || "Manual emergency stop"}`;
       throw new Error(`estop_blocked (${code}): ${detail}`);
+    }
+    const agentStops = await readAgentStops(env);
+    if (agentStops.corrupt) {
+      throw new Error("estop_blocked (agent_stop_state_corrupt): Per-agent stop state is corrupt/unavailable (fail-closed STOP)");
+    }
+    const stoppedSet = new Set(agentStops.agents.map((a) => a.agent.trim().toLowerCase()));
+    const matchedAgent = agentCandidates.find((id) => stoppedSet.has(id));
+    if (matchedAgent) {
+      throw new Error(`estop_blocked (agent_stopped): Per-agent stop is active for '${matchedAgent}'`);
     }
   }
   switch (name) {
@@ -790,6 +837,11 @@ export async function handleMcp(request: Request, env: Env): Promise<Response> {
     return jsonResponse({ jsonrpc: "2.0", id, result: {} });
   }
 
+  const rawClientHeader = (
+    request.headers.get("x-edge-client-id") ||
+    request.headers.get("x-client-id") ||
+    ""
+  ).trim().toLowerCase();
   const clientProfile = resolveClientProfile(request);
   const allowedTools = MCP_TOOLS.filter((t) =>
     isToolAllowedForClient(clientProfile, t.name, env) &&
@@ -898,7 +950,12 @@ export async function handleMcp(request: Request, env: Env): Promise<Response> {
     }
 
     try {
-      const output = await executeTool(env, toolName, effectiveArgs, clientProfile);
+      const agentCandidates = searchOnly
+        ? expandAgentStopIds("", clientProfile)
+        : checkinBinding
+          ? expandAgentStopIds(checkinBinding.agent, clientProfile)
+          : expandAgentStopIds(rawClientHeader, clientProfile);
+      const output = await executeTool(env, toolName, effectiveArgs, clientProfile, agentCandidates);
       const rawText = typeof output === "string" ? output : JSON.stringify(output, null, 2);
       const phiCheck =
         typeof output === "string"

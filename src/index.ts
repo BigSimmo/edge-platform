@@ -76,7 +76,7 @@ import { ShareBlockedError, createShareLink, revokeShareLink, servePublicShare }
 import { handleBackupGatePost } from "./backupGate";
 import { handleRegistryStatusPost } from "./registryStatus";
 import { handleTextKey, incidentsResponse } from "./textKey";
-import { checkEstopHttpGate, checkEstopReminderAndExpiry, readAgentStops, readEstopState, readStopGate, setGlobalEstop } from "./estop";
+import { checkEstopHttpGate, checkEstopReminderAndExpiry, readAgentStops, readStopGate, setGlobalEstop } from "./estop";
 import { reportRunToOutsideWatch } from "./outsideWatch";
 import { resendRefusedAlerts } from "./telegramRetry";
 
@@ -157,7 +157,8 @@ async function statusResponse(env: Env): Promise<Response> {
 }
 
 async function estopResponse(env: Env): Promise<Response> {
-  const ev = await readEstopState(env);
+  // readStopGate, not readEstopState: the gateway polls GET /api/estop, so a fresh or uncheckable stop must read as stopped.
+  const ev = await readStopGate(env);
   return jsonResponse({
     ok: ev.ok,
     stopped: ev.stopped,

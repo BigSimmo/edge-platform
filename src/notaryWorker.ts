@@ -545,7 +545,15 @@ export async function notarise(env: NotaryEnv, botId: string, method: string, bo
   const owners = ownerIds(env);
   const m = method.toLowerCase();
   if (!agent || owners.size === 0 || !env.OPS_DB || !WATCHED.test(m)) return;
-  if (body.length > MAX_PARSE_BYTES || (body.length > Math.floor(MAX_PARSE_BYTES / 3) && TEXT_ENCODER.encode(body).byteLength > MAX_PARSE_BYTES)) return;
+  if (body.length > MAX_PARSE_BYTES || (body.length > Math.floor(MAX_PARSE_BYTES / 3) && TEXT_ENCODER.encode(body).byteLength > MAX_PARSE_BYTES)) {
+    try {
+      await ensureSchema(env.OPS_DB);
+      await logEvent(env.OPS_DB, botId, "body-too-large", nowMs);
+    } catch {
+      // Never throw from notarise().
+    }
+    return;
+  }
   let parsed: any;
   try {
     parsed = JSON.parse(body);
@@ -641,6 +649,14 @@ export default {
     const route = parseBotRoute(url.pathname);
     if (!route) return notaryError(404, "Not Found");
     if (!botAgents(env).has(route.botId)) return notaryError(403, "Forbidden");
+    const logBodyTooLarge = () => {
+      if (!env.OPS_DB) return;
+      ctx.waitUntil(
+        ensureSchema(env.OPS_DB)
+          .then(() => logEvent(env.OPS_DB, route.botId, "body-too-large", Date.now()))
+          .catch(() => undefined),
+      );
+    };
     const httpMethod = request.method.toUpperCase();
     if (route.isFile && httpMethod !== "GET" && httpMethod !== "HEAD") {
       return notaryError(405, "Method Not Allowed");
@@ -672,13 +688,17 @@ export default {
     } else {
       const maxBytes = watched ? MAX_REQUEST_BYTES : MAX_UPLOAD_BYTES;
       if (declaredLength === "overflow" || (typeof declaredLength === "number" && declaredLength > maxBytes)) {
+        logBodyTooLarge();
         return notaryError(413, "Payload Too Large");
       }
       headers.delete("content-length");
       if (watched) {
         if (request.body) {
           const bodyBytes = await readBoundedBody(request.body, MAX_REQUEST_BYTES);
-          if (bodyBytes === null) return notaryError(413, "Payload Too Large");
+          if (bodyBytes === null) {
+            logBodyTooLarge();
+            return notaryError(413, "Payload Too Large");
+          }
           init.body = bodyBytes;
         }
       } else if (request.body && typeof declaredLength === "number") {
@@ -703,10 +723,16 @@ export default {
     try {
       response = await fetch(upstream.toString(), init);
     } catch (err) {
-      if (streamOverflow) return notaryError(413, "Payload Too Large");
+      if (streamOverflow) {
+        logBodyTooLarge();
+        return notaryError(413, "Payload Too Large");
+      }
       throw err;
     }
-    if (streamOverflow) return notaryError(413, "Payload Too Large");
+    if (streamOverflow) {
+      logBodyTooLarge();
+      return notaryError(413, "Payload Too Large");
+    }
     const type = (response.headers.get("content-type") || "").toLowerCase();
     if (!watched || !type.includes("application/json") || response.status === 204 || response.status === 304) return response;
     const body = await response.text();
