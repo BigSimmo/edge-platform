@@ -178,7 +178,25 @@ describe("command digest", () => {
     }
   });
 
-  it("lets the monitor heartbeat finish while a slow morning digest is still sending", async () => {
+  it("does not Telegram when ESTOP becomes active or unreadable during the Secrets Store lookup", async () => {
+    for (const mode of ["active", "corrupt"] as const) {
+      const env = envWithOwnerTask();
+      env.SS_TELEGRAM_BOT_TOKEN = {
+        get: async () => {
+          if (mode === "active") await setGlobalEstop(env, { reason: "pressed-during-secret-lookup", setBy: "josh", source: "telegram" });
+          else await env.OAUTH_KV!.put(ESTOP_KV_KEY, "{corrupt");
+          return "digest-test-token";
+        },
+      } as Env["SS_TELEGRAM_BOT_TOKEN"];
+      await withTelegramSpy(async (calls) => {
+        const sent = await sendCommandDigest(env);
+        assert.equal(sent.sent, false, mode);
+        assert.equal(calls.length, 0, mode);
+      });
+    }
+  });
+
+  it("lets the monitor heartbeat and outside watch finish while a slow morning digest is still sending", async () => {
     const store = new Map<string, string>();
     let releaseDigest!: () => void;
     const digestGate = new Promise<void>((resolve) => {
@@ -216,12 +234,18 @@ describe("command digest", () => {
       },
       PAPERCLIP_PUBLIC_URL: "https://paperclip.example.test",
       OPENCLAW_PUBLIC_URL: "https://joshsimpson.me",
+      HEALTHCHECKS_HUB_PING_URL: "https://hc-ping.com/11111111-2222-3333-4444-555555555555",
     } as unknown as Env;
 
+    let outsideWatchPinged = false;
     const original = globalThis.fetch;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const body = typeof init?.body === "string" ? init.body : "";
+      if (url.startsWith("https://hc-ping.com/")) {
+        outsideWatchPinged = true;
+        return new Response("OK", { status: 200 });
+      }
       if (url.includes("api.telegram.org") && body.includes("Edge Hub digest")) {
         digestStarted = true;
         await digestGate;
@@ -244,11 +268,12 @@ describe("command digest", () => {
         env,
         { waitUntil(p: Promise<unknown>) { waited.push(p); }, passThroughOnException() {} } as unknown as ExecutionContext,
       );
-      for (let i = 0; i < 200 && !store.has(DEADMAN_KV_KEY); i++) {
+      for (let i = 0; i < 200 && (!store.has(DEADMAN_KV_KEY) || (!outsideWatchPinged && !store.has("outside-watch:failed-run:v1"))); i++) {
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
       assert.equal(digestStarted, true);
       assert.equal(store.has(DEADMAN_KV_KEY), true);
+      assert.equal(outsideWatchPinged || store.has("outside-watch:failed-run:v1"), true);
       releaseDigest();
       await Promise.all(waited);
     } finally {

@@ -5,7 +5,7 @@
 import { AWST_OFFSET_MS, DIGEST_HOUR_AWST, DIGEST_MINUTE_AWST } from "./alertBudget";
 import { collectHealth } from "./health";
 import { buildHubSummary } from "./hub";
-import { redactSecrets } from "./security";
+import { redactSecrets, resolveSecret } from "./security";
 import { sendTelegramMessage } from "./telegram";
 import { readStopGate } from "./estop";
 import { shouldHold } from "./quietHours";
@@ -88,11 +88,17 @@ export async function sendCommandDigest(env: Env, nowMs = Date.now()): Promise<{
   }
   // Telegram is Josh's own channel, so it keeps screened titles. The HTTP result is the shared ID-only digest.
   const ownerDigest = await buildCommandDigest(env, nowMs, true);
-  // Recheck at the delivery boundary: a stop pressed while the digest was built must still block Telegram.
+  // Recheck after digest building, then resolve the Telegram token before the last stop check.
   if (await digestHeldByStop(env, nowMs)) {
     return { sent: false, digest: await buildCommandDigest(env, nowMs, false) };
   }
-  const sent = await sendTelegramMessage(env, ownerDigest.text);
+  const token = await resolveSecret(env.TELEGRAM_BOT_TOKEN, env.SS_TELEGRAM_BOT_TOKEN);
+  const chatId = (env.TELEGRAM_CHAT_ID ?? "").trim();
+  // A stop pressed during the Secrets Store lookup must still block dispatch.
+  if (await digestHeldByStop(env, nowMs)) {
+    return { sent: false, digest: await buildCommandDigest(env, nowMs, false) };
+  }
+  const sent = await sendTelegramMessage(env, ownerDigest.text, { botToken: token, chatId });
   const digest = await buildCommandDigest(env, nowMs, false);
   return { sent: sent.ok, digest };
 }

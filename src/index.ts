@@ -1124,6 +1124,12 @@ export default {
     const failedJobs: string[] = [];
     // For a failure the next run can't show again: a lost alert, or a step that runs only once an hour.
     let failNow = false;
+    // Optional morning digest. Separate from the run the outside watch waits on, so a slow send cannot delay that ping.
+    ctx.waitUntil(
+      flushCommandDigest(env, controller.scheduledTime, Date.now()).catch((err) => {
+        console.log(`[command-digest] failed: ${err instanceof Error ? err.message : String(err)}`);
+      }),
+    );
     ctx.waitUntil(
       Promise.allSettled([
         // Beside the monitor cycle, so a slow Telegram never delays it, and ahead of it, so the list is read before this run adds to it.
@@ -1146,10 +1152,6 @@ export default {
         }),
         recordEdgeSelfCheckins(env, controller.scheduledTime).catch((err) => {
           console.log(`[edge-self-checkin] failed: ${err instanceof Error ? err.message : String(err)}`);
-        }),
-        // Beside the monitor cycle, so a slow morning digest never delays monitor or dead-man paging.
-        flushCommandDigest(env, controller.scheduledTime, Date.now()).catch((err) => {
-          console.log(`[command-digest] failed: ${err instanceof Error ? err.message : String(err)}`);
         }),
         checkEstopReminderAndExpiry(env).catch(async (err) => {
           await reportWorkerCrash(env, "josh-edge-hub", err, {
