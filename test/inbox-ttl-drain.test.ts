@@ -350,4 +350,55 @@ describe("Edge Hub 48h inbox TTL drain", () => {
       f.db.close();
     }
   });
+
+  it("keeps the expiry incident aligned with the latest drain when two drains overlap", async () => {
+    const f = createRealStateFixture();
+    (f.env as { ALERTS_TO_PAPERCLIP?: string }).ALERTS_TO_PAPERCLIP = "true";
+    const nowMs = Date.now();
+    const staleIso = new Date(nowMs - 72 * 3600 * 1000).toISOString();
+    await f.state.enqueueItem({ id: "overlap-stale", source: "github", title: "Old notice", body: "stale", target: "inbox" });
+    f.setCreatedAt("overlap-stale", staleIso);
+
+    const original = f.state.recordAlertEvent.bind(f.state);
+    let releaseFirst: (() => void) | undefined;
+    const firstHeld = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let held = false;
+    f.state.recordAlertEvent = async (ev, opts) => {
+      if (!held && String(ev.sourceKey).includes("inbox-expired-ttl") && ev.op === "open") {
+        held = true;
+        await firstHeld;
+      }
+      return original(ev, opts);
+    };
+
+    try {
+      const first = drainExpiredInboxItems(f.env, INBOX_TTL_HOURS, { nowMs });
+      await new Promise((r) => setTimeout(r, 20));
+      const second = drainExpiredInboxItems(f.env, INBOX_TTL_HOURS, { nowMs: nowMs + 1 });
+      const secondRes = await second;
+      releaseFirst?.();
+      const firstRes = await first;
+      assert.equal(firstRes.drained + secondRes.drained, 1);
+
+      const summary = await f.state.getSummary();
+      assert.equal(summary.inboxExpiredRecent, 0);
+      const latest = f.db.prepare(
+        "SELECT op FROM alert_events WHERE source_key LIKE '%inbox-expired-ttl%' ORDER BY seq DESC LIMIT 1",
+      ).get() as { op: string } | undefined;
+      assert.equal(latest?.op, "resolve");
+      assert.notEqual(summary.inboxExpiredRecent === 0 && latest?.op === "open", true);
+
+      const health = await collectHealth(f.env, { nowMs: nowMs + 2 });
+      await evaluateHealthAlerts(f.env, health, nowMs + 2);
+      const afterHealth = f.db.prepare(
+        "SELECT op FROM alert_events WHERE source_key LIKE '%inbox-expired-ttl%' ORDER BY seq DESC LIMIT 1",
+      ).get() as { op: string } | undefined;
+      assert.equal(afterHealth?.op, "resolve");
+    } finally {
+      f.state.recordAlertEvent = original;
+      f.db.close();
+    }
+  });
 });

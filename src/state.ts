@@ -18,7 +18,7 @@ import type {
 import { matchesClinicalPolicy, redactSecrets, validatePcMailCommand } from "./security";
 import { isRetiredMonitorTarget } from "./monitorStatus";
 import { failuresBeforeAlert } from "./pcLink";
-import { buildLegacyGithubAlertEvent, buildMonitorAlertEvent, buildStalledInboxAlert, INBOX_STALLED_MINUTES, type AlertEventInput } from "./alertEvents";
+import { buildExpiredInboxAlert, buildLegacyGithubAlertEvent, buildMonitorAlertEvent, buildStalledInboxAlert, INBOX_STALLED_MINUTES, isHealthOnly, type AlertEventInput } from "./alertEvents";
 import { fetchExpectedRulesManifest, RulesManifestRejectedError } from "./rulesCheckin";
 import { readRulesToken } from "./hubRules";
 
@@ -504,6 +504,11 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
            ON CONFLICT(id) DO UPDATE SET drained = excluded.drained, at_ms = excluded.at_ms`,
           expiredIds.length,
           nowMs,
+        );
+        // Same transaction as the drain count: a later no-op drain cannot be overtaken by an earlier open.
+        this.insertAlertEventSync(
+          buildExpiredInboxAlert(expiredIds.length, nowMs, isHealthOnly(this.env)),
+          { suppressRepeatOpen: true },
         );
       }
 

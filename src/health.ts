@@ -9,7 +9,7 @@ import { listPaperclipAgents, paperclipRunReader } from "./alertBridge";
 import { failuresBeforeAlert, PC_LINK_TARGETS, pcLinkDown } from "./pcLink";
 import { lastChangeLine } from "./lastChange";
 import { PAPERCLIP_CACHE_MAX_AGE_MS, readPaperclipIssueCache, type PaperclipIssueCache } from "./paperclipIssueCache";
-import { buildExpiredInboxAlert, buildStalledInboxAlert, INBOX_STALLED_MINUTES, isHealthOnly, isAlertsToPaperclipEnabled, type AlertEventInput } from "./alertEvents";
+import { buildStalledInboxAlert, INBOX_STALLED_MINUTES, isHealthOnly, isAlertsToPaperclipEnabled, type AlertEventInput } from "./alertEvents";
 
 /** Read-only health aggregate + Paperclip alert issues for sustained problems (JOSA-653). */
 
@@ -588,9 +588,6 @@ export async function evaluateHealthAlerts(env: Env, report: HealthReport, nowMs
   // In health-only mode the DO records this incident atomically with the drain.
   if (!isHealthOnly(env) && report.inbox.stalledDeliverable != null) {
     events.push(buildStalledInboxAlert(report.inbox.stalledDeliverable, nowMs, false));
-  }
-  if (report.inbox.expiredRecent != null) {
-    events.push(buildExpiredInboxAlert(report.inbox.expiredRecent, nowMs, isHealthOnly(env)));
   }
   for (const c of checks) {
     const base = { sourceKey: c.key, kind: "health" as const, priority: "high" as const };
