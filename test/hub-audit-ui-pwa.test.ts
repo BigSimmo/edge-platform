@@ -101,7 +101,7 @@ describe("hub audit UI, PWA, alerts, docs, and PowerShell fixes", () => {
     assert.match(html, /viewport-fit=cover/);
     assert.match(html, /<meta name="color-scheme" content="light dark">/);
     assert.equal((html.match(/name="theme-color"/g) ?? []).length, 2);
-    assert.match(html, /<link rel="manifest" href="\/manifest\.webmanifest">/);
+    assert.ok(html.includes('<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">'));
     assert.match(html, /overflow-x:hidden/);
     assert.match(html, /env\(safe-area-inset-top\)/);
     assert.match(html, /env\(safe-area-inset-bottom\)/);
