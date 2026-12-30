@@ -971,7 +971,7 @@ export function renderHubHtml(nonce: string, auth: DashboardAuthResult): Respons
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Hub">
 <meta name="format-detection" content="telephone=no"><meta name="application-name" content="Hub">
 <meta name="robots" content="noindex, nofollow"><title>Josh's hub</title>
-<link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style nonce="${nonce}">${HUB_CSS}</style></head>
 <body data-who="${who}">
 <a class="skip" href="#view">Skip to content</a><div id="live" class="sr" role="status" aria-live="polite"></div>
