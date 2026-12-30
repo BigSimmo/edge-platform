@@ -175,6 +175,11 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
           remote_id TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_inbox_status ON inbox_items (status, created_at);
+        CREATE TABLE IF NOT EXISTS inbox_expiry_drain (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          drained INTEGER NOT NULL,
+          at_ms INTEGER NOT NULL
+        );
 
         CREATE TABLE IF NOT EXISTS monitor_state (
           target TEXT PRIMARY KEY,
@@ -454,7 +459,7 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
     const cutoffMs = nowMs - ttlHours * 3600 * 1000;
     const cutoffIso = new Date(cutoffMs).toISOString();
 
-    return this.ctx.storage.transactionSync(() => {
+    const result = this.ctx.storage.transactionSync(() => {
       // Rows backing a still-pending alert event stay queued; excluded in SQL so they never consume the scan limit.
       const candidates = this.ctx.storage.sql
         .exec<{ id: string; created_at: string }>(
@@ -493,8 +498,18 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
         );
       }
 
+      if (!dryRun) {
+        this.ctx.storage.sql.exec(
+          `INSERT INTO inbox_expiry_drain (id, drained, at_ms) VALUES (1, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET drained = excluded.drained, at_ms = excluded.at_ms`,
+          expiredIds.length,
+          nowMs,
+        );
+      }
+
       return { checked: candidates.length, drained: expiredIds.length, protected: protectedCount, dryRun, cutoffIso };
     });
+    return result;
   }
 
   /**
@@ -1383,6 +1398,7 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
     inboxDelivered: number;
     inboxAcked: number;
     inboxExpired: number;
+    inboxExpiredRecent: number;
     monitors: MonitorRow[];
     recentWebhooks: WebhookEventRecord[];
     recentEmails: EmailEventRow[];
@@ -1397,11 +1413,18 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
     const backupCount = Number(
       this.ctx.storage.sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM backup_snapshots").one().c,
     );
+    const lastDrain = this.ctx.storage.sql
+      .exec<{ drained: number }>("SELECT drained FROM inbox_expiry_drain WHERE id = 1")
+      .toArray()[0];
+    const inboxExpiredRecent = typeof lastDrain?.drained === "number" && Number.isFinite(lastDrain.drained) && lastDrain.drained >= 0
+      ? Math.floor(lastDrain.drained)
+      : 0;
     return {
       inboxQueued: countStatus("queued"),
       inboxDelivered: countStatus("delivered"),
       inboxAcked: countStatus("acked"),
       inboxExpired: countStatus("expired_ttl"),
+      inboxExpiredRecent,
       monitors: await this.getMonitorSnapshot(),
       recentWebhooks: await this.getRecentWebhooks(10),
       recentEmails: await this.listEmailEvents(10),

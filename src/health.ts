@@ -91,7 +91,7 @@ export interface HealthReport {
   agents: { ok: boolean; error?: string; cached?: boolean; cached_at?: string; items: AgentHealth[]; inError: number; silent: string[]; asleep: string[]; idleInteractive: string[]; outOfCredits: string[]; creditsLog: CreditsLogLine[] };
   pc: { status: "unknown" | "ok" | "stale" | "down"; lastSeenAt: string | null; cpuPercent: number | null; reason?: string; source?: string };
   backup: { ageHours: number | null; newestUploadedAt: string | null; problem: string | null; ok: boolean; stale: boolean };
-  inbox: { queued: number; overLimit: boolean; known: boolean; stalledWithoutAttempts: number | null; stalledDeliverable: number | null; expiredTtl: number | null; deadLetterBacklog: number | null };
+  inbox: { queued: number; overLimit: boolean; known: boolean; stalledWithoutAttempts: number | null; stalledDeliverable: number | null; expiredTtl: number | null; expiredRecent: number | null; deadLetterBacklog: number | null };
   monitors: Array<{ target: string; status: string }>;
   /** PC services that are unreachable together: one fault, one alert. */
   pcLinkDown: string[];
@@ -231,7 +231,7 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
     readAgentCheckins(env, nowMs),
   ]);
   // Dependency failures surface as fixed codes only, never as exception text.
-  const summary = summaryRes.ok ? summaryRes.v : { monitors: [] as Array<{ target: string; last_ok: number; consecutive_failures: number; last_checked_at: string; last_code: number | null }>, inboxQueued: 0, inboxExpired: 0 as number | undefined };
+  const summary = summaryRes.ok ? summaryRes.v : { monitors: [] as Array<{ target: string; last_ok: number; consecutive_failures: number; last_checked_at: string; last_code: number | null }>, inboxQueued: 0, inboxExpired: 0 as number | undefined, inboxExpiredRecent: 0 as number | undefined };
   if (!summaryRes.ok) problems.push("hub state unavailable (health_state_unavailable)");
 
   const pcLinkRows = summary.monitors.filter((m) => PC_LINK_TARGETS.has(m.target));
@@ -411,7 +411,8 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
   if (overLimit) problems.push(`inbox backlog ${queued}`);
   if (stalledDeliverable) problems.push(`deliverable inbox stalled without attempts: ${stalledDeliverable} (Paperclip/PC mail; PC offline leaves pc-mail-cmd at 0 attempts)`);
   const expiredTtl = summaryRes.ok ? (summary.inboxExpired ?? 0) : 0;
-  if (expiredTtl > 0) problems.push(`inbox expired_ttl: ${expiredTtl} notice(s) expired unacknowledged`);
+  const expiredRecent = summaryRes.ok ? (summary.inboxExpiredRecent ?? 0) : 0;
+  if (expiredRecent > 0) problems.push(`inbox expired_ttl: ${expiredRecent} notice(s) expired in the latest drain (${expiredTtl} retained)`);
   if (deadLetterBacklog) problems.push(`dead-letter queue backlog: ${deadLetterBacklog}`);
 
   // Preserve the scheduler's existing transition thresholds. All read-only
@@ -443,7 +444,7 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
       ok: backup !== null && backupAgeMs !== null && !backupStale,
       stale: backupStale,
     },
-    inbox: { queued, overLimit, known: summaryRes.ok, stalledWithoutAttempts, stalledDeliverable, expiredTtl: summaryRes.ok ? (summary.inboxExpired ?? null) : null, deadLetterBacklog },
+    inbox: { queued, overLimit, known: summaryRes.ok, stalledWithoutAttempts, stalledDeliverable, expiredTtl: summaryRes.ok ? (summary.inboxExpired ?? null) : null, expiredRecent: summaryRes.ok ? (summary.inboxExpiredRecent ?? 0) : null, deadLetterBacklog },
     monitors,
     // The same bar as the alert for a single monitor.
     pcLinkDown: pcLinkDown(summary.monitors.map((m) => ({ target: m.target, ok: Boolean(m.last_ok) || m.consecutive_failures < failuresBeforeAlert(m.target), code: m.last_code }))),
@@ -588,8 +589,8 @@ export async function evaluateHealthAlerts(env: Env, report: HealthReport, nowMs
   if (!isHealthOnly(env) && report.inbox.stalledDeliverable != null) {
     events.push(buildStalledInboxAlert(report.inbox.stalledDeliverable, nowMs, false));
   }
-  if (report.inbox.expiredTtl != null) {
-    events.push(buildExpiredInboxAlert(report.inbox.expiredTtl, nowMs, isHealthOnly(env)));
+  if (report.inbox.expiredRecent != null) {
+    events.push(buildExpiredInboxAlert(report.inbox.expiredRecent, nowMs, isHealthOnly(env)));
   }
   for (const c of checks) {
     const base = { sourceKey: c.key, kind: "health" as const, priority: "high" as const };

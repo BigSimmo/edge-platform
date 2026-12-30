@@ -4,6 +4,8 @@ import { describe, it } from "node:test";
 import worker from "../src/index.ts";
 import { ESTOP_KV_KEY, setGlobalEstop } from "../src/estop.ts";
 import { INBOX_TTL_HOURS, drainExpiredInboxItems, runMonitorCycle } from "../src/monitor.ts";
+import { collectHealth, evaluateHealthAlerts } from "../src/health.ts";
+import { bridgeInboxAlerts } from "../src/alertBridge.ts";
 import { EdgeHubState } from "../src/state.ts";
 import type { Env } from "../src/types.ts";
 
@@ -276,6 +278,73 @@ describe("Edge Hub 48h inbox TTL drain", () => {
       assert.equal(drainJson.ok, true);
       assert.equal(drainJson.drained, 1);
       assert.equal(f.getRow("inbox-estop-old")?.status, "expired_ttl");
+    } finally {
+      globalThis.fetch = origFetch;
+      f.db.close();
+    }
+  });
+
+  it("opens on a drain expiry, resolves after a no-op drain, and opens again for a later batch", async () => {
+    const f = createRealStateFixture();
+    (f.env as { ALERTS_TO_PAPERCLIP?: string }).ALERTS_TO_PAPERCLIP = "true";
+    const nowMs = Date.now();
+    const staleIso = new Date(nowMs - 72 * 3600 * 1000).toISOString();
+    const ops = () =>
+      (f.db.prepare("SELECT op, detail FROM alert_events WHERE source_key LIKE '%inbox-expired-ttl%' ORDER BY seq").all() as Array<{ op: string; detail: string }>);
+
+    await f.state.enqueueItem({ id: "expire-batch-1", source: "github", title: "Old notice", body: "stale", target: "inbox" });
+    f.setCreatedAt("expire-batch-1", staleIso);
+
+    const origFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async (input) => {
+        const u = String(input);
+        if (u.includes("/health")) return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        return new Response("ok", { status: 200 });
+      };
+
+      const first = await drainExpiredInboxItems(f.env, INBOX_TTL_HOURS, { nowMs });
+      assert.equal(first.drained, 1);
+      let summary = await f.state.getSummary();
+      assert.equal(summary.inboxExpired, 1);
+      assert.equal(summary.inboxExpiredRecent, 1);
+      assert.deepEqual(ops().map((r) => r.op), ["open"]);
+      assert.match(ops()[0].detail, /1 plain inbox notice/);
+
+      const afterExpiry = await collectHealth(f.env, { nowMs });
+      assert.equal(afterExpiry.inbox.expiredTtl, 1);
+      assert.equal(afterExpiry.inbox.expiredRecent, 1);
+      assert.ok(afterExpiry.problems.some((p) => p.includes("expired in the latest drain")));
+      await evaluateHealthAlerts(f.env, afterExpiry, nowMs);
+
+      const noop = await drainExpiredInboxItems(f.env, INBOX_TTL_HOURS, { nowMs: nowMs + 60_000 });
+      assert.equal(noop.drained, 0);
+      summary = await f.state.getSummary();
+      assert.equal(summary.inboxExpired, 1);
+      assert.equal(summary.inboxExpiredRecent, 0);
+      assert.deepEqual(ops().map((r) => r.op), ["open", "resolve"]);
+
+      const afterNoop = await collectHealth(f.env, { nowMs: nowMs + 60_000 });
+      assert.equal(afterNoop.inbox.expiredTtl, 1);
+      assert.equal(afterNoop.inbox.expiredRecent, 0);
+      assert.equal(afterNoop.problems.some((p) => p.includes("expired")), false);
+      await evaluateHealthAlerts(f.env, afterNoop, nowMs + 60_000);
+
+      await f.state.enqueueItem({ id: "expire-batch-2", source: "github", title: "Later notice", body: "stale", target: "inbox" });
+      f.setCreatedAt("expire-batch-2", staleIso);
+      const later = await drainExpiredInboxItems(f.env, INBOX_TTL_HOURS, { nowMs: nowMs + 120_000 });
+      assert.equal(later.drained, 1);
+      summary = await f.state.getSummary();
+      assert.equal(summary.inboxExpired, 2);
+      assert.equal(summary.inboxExpiredRecent, 1);
+      assert.deepEqual(ops().map((r) => r.op), ["open", "resolve", "open"]);
+      assert.match(ops()[2].detail, /1 plain inbox notice/);
+
+      const cycle = await runMonitorCycle(f.env, { flushInboxIfHealthy: true, notifyOnTransition: false });
+      assert.equal(cycle.inboxDrain?.drained, 0);
+      assert.deepEqual(ops().map((r) => r.op), ["open", "resolve", "open", "resolve"]);
+      const bridged = await bridgeInboxAlerts(f.env, { dryRun: true });
+      assert.equal(typeof bridged.pending, "number");
     } finally {
       globalThis.fetch = origFetch;
       f.db.close();

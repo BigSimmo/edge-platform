@@ -338,6 +338,7 @@ export interface EdgeHubStateRpc {
     inboxDelivered: number;
     inboxAcked: number;
     inboxExpired?: number;
+    inboxExpiredRecent?: number;
     monitors: MonitorRow[];
     recentWebhooks: WebhookEventRecord[];
     recentEmails: EmailEventRow[];
