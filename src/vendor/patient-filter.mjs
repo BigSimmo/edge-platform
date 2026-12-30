@@ -1908,13 +1908,24 @@ const IDENTIFIER_KEY_RE = /^(?:u?mrn|urn|umrn_?(?:no|number)|mrn_?(?:no|number))
 // Five or more digits in such a field, with the separators a person types; the second is the spelling known before.
 const KEYED_NUMBER_RE = /\d(?:[ \t\u00a0\u2000-\u200a\u202f\u2010-\u2015\u2212./-]{0,3}\d){4,}/;
 const KEYED_NUMBER_KNOWN_RE = /\d(?:[ \t\u00a0\u2000-\u200a\u202f\u2010-\u2013-]?\d){4,}/;
+// Medicare fields and labelled Medicare numbers in text. When a record is masked across fields because a name and a
+// Medicare number sit apart, the Medicare number is masked too, not only the name (30 Dec 2026 review).
+const MEDICARE_FIELD_KEY_RE = /^medicare(?:[ _-]?(?:card|number|num|no|id))*$/i;
+const MEDICARE_FIELD_NUMBER_RE = /\d(?:[ \t\u00a0\u2000-\u200a\u202f.\u2010-\u2015\u2212/-]{0,2}\d){8,10}/;
+const MEDICARE_TEXT_NUMBER_RE = /(\bmedicare\b[^\d\n]{0,24})(\d(?:[ \t\u00a0\u2000-\u200a\u202f.\u2010-\u2015\u2212/-]{0,2}\d){8,10})(?!\d)/gi;
+const maskMedicareInText = (s, replacement) => s.replace(MEDICARE_TEXT_NUMBER_RE, (_m, label) => `${label}${replacement}`);
 // Fields that hold a person's name outright (`patient_name`, `name`, `full_name`, `patient`).
 const NAME_KEY_RE = /^(?:(?:patient|person|client|full|given|first|last|family|sur)[-_ ]?name|name|patient|surname)$/i;
 
 function mapStrings(value, fn, key = '', depth = 0) {
   if (value === null || value === undefined) return value;
   if (typeof value === 'string') return fn(value, key);
-  if (asLeafText(value) !== null && IDENTIFIER_KEY_RE.test(key)) return fn(asLeafText(value), key);
+  if (asLeafText(value) !== null && (IDENTIFIER_KEY_RE.test(key) || MEDICARE_FIELD_KEY_RE.test(key))) {
+    // A number that comes back unchanged keeps its own type.
+    const text = asLeafText(value);
+    const out = fn(text, key);
+    return out === text ? value : out;
+  }
   if (depth > 64) {
     // Too deep to rewrite field by field. Unchanged when its text holds nothing to mask; otherwise the deep part is
     // replaced by its masked text, so the write still goes through. Depth alone never refuses.
@@ -2044,11 +2055,12 @@ function maskObjectFields(value, tier, spec, replacement, switchState, acrossFie
     // A field masked whole is judged on what it first held, not on what pass 1 left of it. The known-only run keeps the
     // older judgement, so that it refuses exactly what was refused before.
     out = mapStrings(c.knownOnly ? out : value, (s, key) => (IDENTIFIER_KEY_RE.test(key) && (c.knownOnly ? KEYED_NUMBER_KNOWN_RE : KEYED_NUMBER_RE).test(s)) || (NAME_KEY_RE.test(key) && s.trim())
+      || (!c.knownOnly && MEDICARE_FIELD_KEY_RE.test(key) && MEDICARE_FIELD_NUMBER_RE.test(s))
       ? replacement
       : c.knownOnly
         ? maskIdentifiers(s, c, replacement)
         // Numbers are looked for in the original text too: masking a name first can take the number's own letter with it.
-        : maskIdentifiers(maskIdentifiers(s, c, replacement, patientSpans(s, tier, spec)), c, replacement));
+        : maskMedicareInText(maskIdentifiers(maskIdentifiers(s, c, replacement, patientSpans(s, tier, spec)), c, replacement), replacement));
     ({ blocked } = checkObjectPatientData(out, { tier, spec, switchState }));
   }
   return { out, blocked, acrossFields: across };
