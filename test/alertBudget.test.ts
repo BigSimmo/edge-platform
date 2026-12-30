@@ -537,8 +537,9 @@ describe("alert budget delivery rules", () => {
       Date.now = origDateNow;
     }
 
-    assert.equal(f.telegramPings.length, 1);
-    assert.match(f.telegramPings[0], /Guideline update: NMBA/);
+    assert.equal(f.telegramPings.length, 2);
+    assert.ok(f.telegramPings.some((t) => /Guideline update: NMBA/.test(t)));
+    assert.ok(f.telegramPings.some((t) => /Edge Hub digest/.test(t)));
     assert.equal(f.paperclipCreates.length, 1);
     assert.match(f.paperclipCreates[0].title, /Daily Edge Hub alert digest \(2026-12-20\)/);
   });
@@ -995,7 +996,7 @@ describe("outside watch hears about failed jobs", () => {
       }
     });
     assert.deepEqual(pings, ["ok", "ok", "ok", "ok"]);
-    assert.deepEqual(told.map((t) => t.split(".")[0]), [
+    assert.deepEqual(told.filter((t) => !t.startsWith("Edge Hub digest")).map((t) => t.split(".")[0]), [
       "AMBER: One hub alert couldn't be filed as a task: ci made-up",
       "AMBER: One hub alert couldn't be filed as a task: health agent",
     ]);
@@ -1019,7 +1020,7 @@ describe("outside watch hears about failed jobs", () => {
         (f.state as any)[method] = async () => { throw new Error("made up failure"); };
         sent = f.telegramPings;
       }, 2), ["none", "fail"], method);
-      assert.deepEqual(sent, [], "nothing is sent that would repeat every run");
+      assert.deepEqual(sent.filter((t) => !t.startsWith("Edge Hub digest")), [], "nothing is sent that would repeat every run");
     }
     assert.deepEqual(await pingsFor((f) => stuckEvent(f, 0)), ["ok"], "under an hour is not stuck");
   });
@@ -1092,7 +1093,7 @@ describe("outside watch hears about failed jobs", () => {
     };
     let sent: string[] = [];
     assert.deepEqual(await pingsFor(async (f) => { await refuse(f); f.setTelegramOk(true); sent = f.telegramPings; }, 2), ["ok", "ok"]);
-    assert.deepEqual(sent, ["Made-up alert"]);
+    assert.deepEqual(sent.filter((t) => !t.startsWith("Edge Hub digest")), ["Made-up alert"]);
     assert.deepEqual(await pingsFor(refuse, 2), ["fail", "ok"]);
   });
 

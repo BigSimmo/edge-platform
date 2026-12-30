@@ -1,4 +1,5 @@
 import { getAgentBrief } from "./agentBrief";
+import { buildCommandDigest } from "./commandDigest";
 import { recordCheckin, validateCheckin } from "./hub";
 import type { Env, JobPayload } from "./types";
 import { observedMonitorStatus } from "./monitorStatus";
@@ -94,6 +95,12 @@ const MCP_TOOLS = [
     name: "edge_brief",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     description: "Compact (<6 KB) brief for agents: ok flag, problems, stale/failing agents, top needs-you items (no detail), Paperclip task counts, newest backup age per kind, ESTOP state, rules alignment. Prefer this over edge_status.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "edge_command_digest",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    description: "Phone-first morning summary for Josh: needs-you counts, JOSA ids, screened titles, and Paperclip links. Read-only.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
@@ -493,6 +500,9 @@ async function executeTool(
 
     case "edge_brief":
       return await getAgentBrief(env);
+
+    case "edge_command_digest":
+      return await buildCommandDigest(env);
 
     case "edge_checkin": {
       const row = await recordCheckin(env, validateCheckin(args as Record<string, unknown>));

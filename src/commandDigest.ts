@@ -1,0 +1,91 @@
+/**
+ * Phone-first Command Digest for Josh. One morning (and on-demand) Telegram/JSON summary
+ * with JOSA ids, titles already screened for the owner page, and clickable Paperclip links.
+ */
+import { AWST_OFFSET_MS, DIGEST_HOUR_AWST, DIGEST_MINUTE_AWST } from "./alertBudget";
+import { collectHealth } from "./health";
+import { buildHubSummary } from "./hub";
+import { redactSecrets } from "./security";
+import { sendTelegramMessage } from "./telegram";
+import { shouldHold } from "./quietHours";
+import type { Env } from "./types";
+
+export const COMMAND_DIGEST_SENT_PREFIX = "command-digest:sent:";
+const ISSUE_BASE = "https://paperclip.joshsimpson.me/JOSA/issues/";
+const MAX_LINES = 12;
+
+const clean = (v: unknown, n = 80): string => redactSecrets(String(v ?? "")).replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, n);
+
+export interface CommandDigest {
+  generated_at: string;
+  ok: boolean;
+  text: string;
+  needs_you: number;
+  waiting_ids: string[];
+}
+
+export async function buildCommandDigest(env: Env, nowMs = Date.now()): Promise<CommandDigest> {
+  const [summary, health] = await Promise.all([
+    buildHubSummary(env, nowMs, true),
+    collectHealth(env, { nowMs, persist: false }),
+  ]);
+  const waiting = summary.needs_you.waiting;
+  const tasks = summary.owner_tasks?.items?.filter((t) => !t.parked) ?? [];
+  const lines: string[] = [];
+  lines.push(`Edge Hub digest ${new Date(nowMs + AWST_OFFSET_MS).toISOString().slice(0, 16).replace("T", " ")} AWST`);
+  lines.push(health.ok && summary.ok ? "Status: ok" : "Status: needs attention");
+  if (summary.tiles.estop.stopped) lines.push("ESTOP is on.");
+  lines.push(`Needs you: ${summary.needs_you.total}`);
+  if (!waiting.known) lines.push("Waiting tasks: unknown — check Paperclip.");
+  else if (waiting.count === 0) lines.push("Waiting tasks: none");
+  else {
+    lines.push(`Waiting tasks: ${waiting.count}`);
+    for (const task of tasks.slice(0, MAX_LINES)) {
+      const id = clean(task.id, 24);
+      const title = task.title ? clean(task.title, 70) : "title withheld";
+      lines.push(`- ${id} ${title}`);
+      lines.push(`  ${ISSUE_BASE}${id}`);
+    }
+    if (tasks.length > MAX_LINES) lines.push(`- +${tasks.length - MAX_LINES} more`);
+  }
+  const stale = summary.tiles.agents.items.filter((a) => a.observed === "stale" || a.observed === "fail").slice(0, 6);
+  if (stale.length) lines.push(`Agents: ${stale.map((a) => `${clean(a.agent, 24)} ${a.observed}`).join(", ")}`);
+  if (health.problems.length) lines.push(`Problems: ${health.problems.slice(0, 5).map((p) => clean(p, 80)).join("; ")}`);
+  if (summary.tiles.backups.age_hours != null) lines.push(`Newest backup: ${summary.tiles.backups.age_hours} h`);
+  return {
+    generated_at: summary.generated_at,
+    ok: Boolean(summary.ok && health.ok),
+    text: lines.join("\n").slice(0, 3500),
+    needs_you: summary.needs_you.total,
+    waiting_ids: waiting.ids ?? [],
+  };
+}
+
+function awstDate(nowMs: number): string {
+  return new Date(nowMs + AWST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+function morningDue(nowMs: number): boolean {
+  const awst = new Date(nowMs + AWST_OFFSET_MS);
+  const mins = awst.getUTCHours() * 60 + awst.getUTCMinutes();
+  return mins >= DIGEST_HOUR_AWST * 60 + DIGEST_MINUTE_AWST;
+}
+
+export async function sendCommandDigest(env: Env, nowMs = Date.now()): Promise<{ sent: boolean; digest: CommandDigest }> {
+  const digest = await buildCommandDigest(env, nowMs);
+  const sent = await sendTelegramMessage(env, digest.text);
+  return { sent: sent.ok, digest };
+}
+
+/** Once per AWST morning after 07:30, reuse the existing 5-minute cron. */
+export async function flushCommandDigest(env: Env, scheduledMs: number, nowMs = Date.now()): Promise<{ due: boolean; sent: boolean }> {
+  if (!morningDue(scheduledMs) || shouldHold("digest", scheduledMs) || shouldHold("digest", nowMs)) {
+    return { due: false, sent: false };
+  }
+  const key = `${COMMAND_DIGEST_SENT_PREFIX}${awstDate(scheduledMs)}`;
+  if (!env.OAUTH_KV) return { due: true, sent: false };
+  if (await env.OAUTH_KV.get(key)) return { due: true, sent: false };
+  const result = await sendCommandDigest(env, nowMs);
+  if (result.sent) await env.OAUTH_KV.put(key, new Date(nowMs).toISOString());
+  return { due: true, sent: result.sent };
+}
