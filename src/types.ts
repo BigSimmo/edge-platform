@@ -100,6 +100,8 @@ export type ClientProfileId =
   | "openclaw-search"
   | "dot-search"
   | "grok-search"
+  | "antigravity-cloud"
+  | "antigravity-cloud-search"
   | "pc-operator"
   | "hermes-local"
   | "antigravity-local"
@@ -444,23 +446,25 @@ export interface Env {
   APPROVAL_CLAIM_KEYS?: string;
   /** Optional second accepted bearer during a token rotation grace window. Unset = current behaviour. */
   EDGE_HUB_TOKEN_NEXT?: string;
-  /** Optional secret: JSON {"<search profile>":"<bearer>"}. Only hermes-cloud-search, openclaw-search, dot-search and grok-search; each bearer works only for search_everywhere on /mcp. Never set in cloudflare.config.ts. */
+  /** Optional secret: JSON {"<search profile>":"<bearer>"}. Only hermes-cloud-search, openclaw-search, dot-search, grok-search, and antigravity-cloud-search; each bearer works only for search_everywhere on /mcp. Never hardcode values in cloudflare.config.ts (declared as bindings.secret() reference only). */
   EDGE_CLIENT_TOKENS?: string;
   // Optional secrets for search_everywhere's direct routes while the PC is off. Unset = that source is "not configured".
   /** Notion internal connection, "Read content" only; it sees only the pages shared with it. */
   NOTION_SEARCH_TOKEN?: string;
   /** Google service account key (JSON) with Viewer on the AI-Agent-Storage folder only; used with drive.metadata.readonly. */
   DRIVE_SEARCH_SA_KEY?: string;
-  /** Optional secret: JSON {"<agent>":"<lowercase hex sha256 of that consumer's key>"}. Keys work only for POST /api/checkin for their own agent. Never set in cloudflare.config.ts. */
+  /** Optional secret: JSON {"<agent>":"<lowercase hex sha256 of that consumer's key>"}. Keys work only for POST /api/checkin for their own agent. Never hardcode values in cloudflare.config.ts (declared as bindings.secret() reference only). */
   HUB_CHECKIN_KEYS?: string;
   /** Same shape as HUB_CHECKIN_KEYS, honoured only for live reports (src/liveTracker.ts). */
   HUB_RECEIPT_KEYS?: string;
-  /** Optional secret, same shape as HUB_CHECKIN_KEYS. Keys work only for GET /api/agent/ask (read-only "ask the hub"). Never set in cloudflare.config.ts. */
+  /** Optional secret, same shape as HUB_CHECKIN_KEYS. Keys work only for GET /api/agent/ask (read-only "ask the hub"). Never hardcode values in cloudflare.config.ts (declared as bindings.secret() reference only). */
   HUB_ASK_KEYS?: string;
   /** Voice-only keys for POST /api/voice-note (src/checkinKeys.ts), same shape as HUB_CHECKIN_KEYS. */
   HUB_VOICE_KEYS?: string;
-  /** Optional secret, same shape. Keys read the brief and open incidents and press the emergency stop, nothing else. Never set in cloudflare.config.ts. */
+  /** Optional secret, same shape. Keys read the brief and open incidents and press the emergency stop, nothing else. Never hardcode values in cloudflare.config.ts (declared as bindings.secret() reference only). */
   HUB_TEXT_KEYS?: string;
+  /** Optional secret, same shape as HUB_CHECKIN_KEYS. Read-only keys bound to antigravity-cloud / antigravity-cloud-search / dot-search for GET /api/{status,brief,incidents,estop,capabilities} and POST /mcp (read-only hub tools, own-agent edge_checkin, search_everywhere). Never hardcode values in cloudflare.config.ts (declared as bindings.secret() reference only). */
+  HUB_READ_KEYS?: string;
   /** "on" = the hub closes its own outage tickets once the fault stays clear (src/alertBridge.ts). */
   HUB_ALERT_AUTOCLOSE?: string;
   /** Switch: exactly "true" enables the dashboard buttons that create a Paperclip task (POST /hub-api/action). Default off. */
