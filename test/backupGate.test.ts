@@ -196,7 +196,7 @@ describe("hub page backups-open tile", () => {
 describe("backup gate review fixes", () => {
   const base = { checkedAt: "2026-12-18T00:00:00Z", ok: true, passed: 4, failed: 0, skipped: 0, kinds: [{ kind: "paperclip", ok: true, files: 3, msElapsed: 10 }] };
   it("refuses a reason that looks like patient details (top level and per kind)", () => {
-    const phi = "copy failed: D:\\Letters\\URN 1234567 DOB 01/02/1980 discharge.docx";
+    const phi = "copy failed: D:\\Letters\\Patient Avery Example URN 1234567 DOB 01/02/1980 discharge.docx";
     assert.throws(() => validateBackupGate({ ...base, ok: false, reason: phi }, NOW), /patient_data_refused/);
     assert.throws(() => validateBackupGate({ ...base, kinds: [{ kind: "paperclip", ok: false, files: 0, msElapsed: 1, reason: phi }] }, NOW), /patient_data_refused/);
   });

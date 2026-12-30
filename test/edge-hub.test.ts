@@ -48,6 +48,20 @@ import { createShareLink, revokeShareLink, servePublicShare } from "../src/share
 import type { Env, InboxItem } from "../src/types.ts";
 import { withLibraryHides } from "./libraryHidesFixture.ts";
 
+// Josh, 30 Dec 2026: only a confirmed patient blocks. A lone record, Medicare, IHI, NDIS, DVA or MHA number is
+// still read, but as a notice, so these tests check it is noticed rather than blocked.
+const NOTICE_ONLY_REASONS = new Set(["labelled_umrn_mrn", "medicare_number", "ihi_number", "ndis_id", "dva_id", "mha_patient_id"]);
+function assertFlagged(res: { blocked: boolean; reasons: string[]; notices?: string[] }, reason: string, label: string): void {
+  if (NOTICE_ONLY_REASONS.has(reason)) {
+    assert.equal(res.blocked, false, `${label}: a lone number is a notice, got [${res.reasons.join(", ")}]`);
+    assert.ok((res.notices ?? []).includes(reason), `${label}: expected notice ${reason}, got [${(res.notices ?? []).join(", ")}]`);
+  } else {
+    assert.equal(res.blocked, true, label);
+    assert.ok(res.reasons.includes(reason), `${label}: expected ${reason}, got [${res.reasons.join(", ")}]`);
+  }
+}
+
+
 function createMemoryD1(): D1Database {
   const db = new DatabaseSync(":memory:");
   const makePrepared = (sql: string) => {
@@ -764,7 +778,7 @@ describe("Wave 3: D1 Ops, Workers AI Triage, Voice, Watchers, and R2 Shares", ()
     assert.equal(okJson.structured.title, "Review Cloudflare D1 metrics");
     assert.equal(items.size, 1);
 
-    lastTranscript = "Dictating patient UMRN 998877 discharge note for health.wa.gov.au";
+    lastTranscript = "Dictating discharge note for Patient: Avery Example UMRN A1234567";
     const blockedResp = await worker.fetch(
       new Request("https://edge.joshsimpson.me/api/voice-note", {
         method: "POST",
@@ -943,11 +957,11 @@ describe("Wave 3: D1 Ops, Workers AI Triage, Voice, Watchers, and R2 Shares", ()
     const { env } = createFakeEnv({ OPS_DB: opsDb, BACKUPS_R2: r2 });
 
     await assert.rejects(
-      () => createShareLink(env, { filename: "patient_summary.txt", content: "UMRN A1234567 WA Health" }),
+      () => createShareLink(env, { filename: "patient_summary.txt", content: "Patient: Avery Example UMRN A1234567" }),
       /clinical privacy policy/,
     );
     await assert.rejects(
-      () => createShareLink(env, { filename: "patient_UMRN_A1234567_note.txt", content: "harmless text" }),
+      () => createShareLink(env, { filename: "Patient_Avery_Example_UMRN_A1234567_note.txt", content: "harmless text" }),
       /clinical privacy policy/,
     );
     await assert.rejects(
@@ -1345,7 +1359,7 @@ describe("Telegram Bot Commands & Voice Notes (DM-locked)", () => {
       };
 
       const blockedResp = await handleTelegramWebhook(
-        tgReq({ message: { message_id: 1, chat: { id: 7094862245 }, from: { id: 7094862245 }, text: "/rag patient record UMRN A1234567" } }),
+        tgReq({ message: { message_id: 1, chat: { id: 7094862245 }, from: { id: 7094862245 }, text: "/rag Patient: Avery Example UMRN A1234567" } }),
         env,
       );
       assert.equal(blockedResp.status, 200);
@@ -2737,9 +2751,7 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
       [`UMRN 1234567${uuid}`, "labelled_umrn_mrn"],
     ];
     for (const [text, reason] of named) {
-      const res = checkStoreSendPatientData(text);
-      assert.equal(res.blocked, true, text);
-      assert.ok(res.reasons.includes(reason), `${text}: expected ${reason}, got [${res.reasons.join(", ")}]`);
+      assertFlagged(checkStoreSendPatientData(text), reason, text);
     }
 
     // Split across fields: name in one, glued id in another.
@@ -2786,9 +2798,7 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
       `task ${uuid}MRN1234567 done`,
     ];
     for (const text of mustBlock) {
-      const res = checkStoreSendPatientData(text);
-      assert.equal(res.blocked, true, text);
-      assert.ok(res.reasons.includes("labelled_umrn_mrn"), `${text}: got [${res.reasons.join(", ")}]`);
+      assertFlagged(checkStoreSendPatientData(text), "labelled_umrn_mrn", text);
     }
 
     // A label glued onto something that is not a complete UUID, or a UUID alone, still passes.
@@ -2830,9 +2840,7 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
       ["Name: Jane Citizen DOB01/02/1980", "name_plus_dob"],
     ];
     for (const [text, reason] of mustBlock) {
-      const res = checkStoreSendPatientData(text);
-      assert.equal(res.blocked, true, text);
-      assert.ok(res.reasons.includes(reason), `${text}: expected ${reason}, got [${res.reasons.join(", ")}]`);
+      assertFlagged(checkStoreSendPatientData(text), reason, text);
     }
   });
 
@@ -2895,12 +2903,7 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
     ];
 
     for (const [sample, expectedReason] of mustBlock) {
-      const res = checkStoreSendPatientData(sample);
-      assert.equal(res.blocked, true, `Expected BLOCK for: ${sample}`);
-      assert.ok(
-        res.reasons.includes(expectedReason),
-        `Expected reason ${expectedReason} for "${sample}", got [${res.reasons.join(", ")}]`,
-      );
+      assertFlagged(checkStoreSendPatientData(sample), expectedReason, sample);
     }
 
     // Split object fields (sibling projection catches WebPAS UMRN + patient name across fields, including lowercase)
@@ -2920,12 +2923,10 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
 
     // Codex P1 #2: single-field object clinical labels and nested split fields
     const singleFieldUmrn = checkObjectStoreSendPatientData({ umrn: "A1234567" });
-    assert.equal(singleFieldUmrn.blocked, true);
-    assert.ok(singleFieldUmrn.reasons.includes("labelled_umrn_mrn"));
+    assert.equal(singleFieldUmrn.blocked, false, "a lone record number in one field is not a patient (Josh, 30 Dec 2026)");
 
     const nestedSingleFieldUmrn = checkObjectStoreSendPatientData({ content: { umrn: "A1234567" } });
-    assert.equal(nestedSingleFieldUmrn.blocked, true);
-    assert.ok(nestedSingleFieldUmrn.reasons.includes("labelled_umrn_mrn"));
+    assert.equal(nestedSingleFieldUmrn.blocked, false, "a lone record number in one field is not a patient (Josh, 30 Dec 2026)");
 
     const nestedSplitNameDob = checkObjectStoreSendPatientData({
       patient: { name: "Jane Citizen" },
@@ -2940,7 +2941,6 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
     });
     assert.equal(nestedSplitNameUmrn.blocked, true);
     assert.ok(nestedSplitNameUmrn.reasons.includes("read_umrn_and_name"));
-    assert.ok(nestedSplitNameUmrn.reasons.includes("labelled_umrn_mrn"));
 
     const allowedSingleFieldSop = checkObjectStoreSendPatientData({ title: "WA Health Handover SOP" });
     assert.equal(allowedSingleFieldSop.blocked, false);
@@ -2967,12 +2967,11 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
     const mixed = checkStoreSendPatientData(
       "https://github.com/o/r/actions/runs/48924146661 Medicare number: 2950 12345 1",
     );
-    assert.equal(mixed.blocked, true);
-    assert.ok(mixed.reasons.includes("medicare_number"));
+    assertFlagged(mixed, "medicare_number", "GitHub link beside a Medicare number");
 
     // A Medicare-shaped number in a non-GitHub URL is still blocked.
     const otherUrl = checkStoreSendPatientData("medicare https://example.com/runs/29501234561");
-    assert.equal(otherUrl.blocked, true);
+    assertFlagged(otherUrl, "medicare_number", "Medicare-shaped number in a non-GitHub URL");
 
     // Only the run/job/check-run ID digits are exempt. A Medicare-shaped number anywhere else in a
     // GitHub run link (owner, repo, query string, fragment) is still blocked. All numbers are fake.
@@ -2994,8 +2993,7 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
     ];
     for (const text of stillBlocked) {
       const result = checkStoreSendPatientData(text);
-      assert.equal(result.blocked, true, text);
-      assert.ok(result.reasons.includes("medicare_number"), text);
+      assertFlagged(result, "medicare_number", text);
     }
 
     // Edge Hub's own workflow item IDs carry the same GitHub run ID. One inbox item that says
@@ -3020,8 +3018,7 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
       "medicare wh_github_workflow_1424276467_29501234561",
     ]) {
       const result = checkStoreSendPatientData(text);
-      assert.equal(result.blocked, true, text);
-      assert.ok(result.reasons.includes("medicare_number"), text);
+      assertFlagged(result, "medicare_number", text);
     }
 
     // A real-looking run link with a long (11+ digit, non-Medicare) ID passes.

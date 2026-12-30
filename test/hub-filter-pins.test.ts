@@ -18,7 +18,7 @@ describe("store_send blocks a made-up name followed by a labelled record number 
         const text = `${NAME} ${label} ${id}`;
         const asString = checkObjectStoreSendPatientData(text);
         assert.equal(asString.blocked, true, `string: ${label} ${len} digits`);
-        assert.ok(asString.reasons.includes("labelled_umrn_mrn"), `string reasons [${asString.reasons.join(",")}]`);
+        assert.ok(asString.reasons.includes("read_umrn_and_name"), `string reasons [${asString.reasons.join(",")}]`);
 
         const nested = checkObjectStoreSendPatientData({ note: { text } });
         assert.equal(nested.blocked, true, `nested: ${label} ${len} digits`);

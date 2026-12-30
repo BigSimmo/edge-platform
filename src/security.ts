@@ -313,6 +313,8 @@ export interface PatientFilterResult {
   tier: "store_send";
   reasons: string[];
   s1aCalibrated: true;
+  /** A lone identifier (UMRN, Medicare, IHI, NDIS, DVA, MHA ID) with no name: noticed, never blocked (30 Dec 2026). */
+  notices?: string[];
 }
 
 // Vendored canonical policy from BigSimmo/ai-rules main @ ab124b78ab74acb910548f13ac4d84b250e361f4 (unchanged from fccb28fe).
@@ -349,6 +351,7 @@ const WEBPAS_UMRN_SRC =
 const LABELLED_UMRN_MRN_SRC =
   `(?=[MU])${ID_START_SRC}(?:(?:UMRN|MRN|URN)\\s*(?:(?:no\\.?|number|#)\\s*)?|medical\\s+record\\s+number\\b\\s*)` +
   `(?:[:#-]\\s*)?(?:[A-Z]${ID_SEP_SRC}{0,3})?\\d(?:${ID_SEP_SRC}{0,3}\\d){4,9}${ID_END_SRC}`;
+const LABELLED_UMRN_MRN_GLOBAL_RE = new RegExp(LABELLED_UMRN_MRN_SRC, "gi");
 const ANY_UMRN_FOR_PROXIMITY_RE = new RegExp(`(?:${LABELLED_UMRN_MRN_SRC}|${WEBPAS_UMRN_SRC})`, "gi");
 // Hub stricter rule: separate a UMRN glued directly onto a complete UUID so the canonical filter sees it too.
 // Works even when underscores/zero-width chars were normalised to spaces or two UUIDs sit back to back.
@@ -371,7 +374,7 @@ function prepareObjectForCore(
 ): unknown {
   if (value === null || value === undefined) return value;
   if (depth > 64) {
-    extraReasons.add("nesting_depth_exceeded");
+    // 30 Dec 2026: past 64 levels the shared filter scans the rest in full, so nothing is refused for depth alone.
     return value;
   }
   if (typeof value === "string") {
@@ -540,6 +543,81 @@ function blankGithubRunIds(text: string): string {
 
 // As in LABELLED_UMRN_MRN_SRC, every `\s*` after a label is followed by a required token, so a label followed
 // by a long run of whitespace is rejected in linear time (back-to-back `\s*` runs backtrack polynomially).
+// Single IDs that the canonical check does not pair with a name itself (it pairs UMRN/MRN and Medicare).
+const NAME_CHECKED_SINGLE_IDS = new Set(["ndis_id", "dva_id", "mha_patient_id", "ihi_number"]);
+
+// A person's name after a patient label ("Patient: Avery Example", "Name: Avery Example", "Surname: Example"),
+// never after a staff, contact, author, file or service label, and never made of service or document words.
+const PERSON_NAME_AFTER_LABEL_RE =
+  /(?:^|[^A-Za-z])(?<label>[Pp]atient(?:[ \t]+[Nn]ame)?|PATIENT(?:[ \t]+NAME)?|[Pp]t|PT|[Cc]lient|CLIENT|[Ss]urname|SURNAME|[Gg]iven[ \t]+[Nn]ame|GIVEN[ \t]+NAME|[Nn]ame|NAME)[ \t]*[:#-][ \t]*(?<name>[A-Z][a-z'’-]{1,24}(?:[ \t]+[A-Z][a-z'’-]{1,24}){0,2})(?![A-Za-z])/g;
+const NOT_PERSON_LABEL_BEFORE_RE = /(?:contact|staff|author|user|file|document|service|team|ward|unit|clinic|hospital|doctor|clinician|nurse|form|template|policy|program|programme|project|site|org|organisation|organization|business|account|display|product|brand|agent|tool|app)[ \t]*$/i;
+const NOT_PERSON_NAME_WORDS = new Set([
+  "office", "chief", "psychiatrist", "act", "mental", "health", "service", "services", "agreement", "template", "form",
+  "policy", "guideline", "guidelines", "procedure", "department", "team", "unit", "ward", "clinic", "hospital",
+  "doctor", "nurse", "consultant", "registrar", "manager", "coordinator", "director", "board", "committee", "program",
+  "programme", "plan", "scheme", "support", "provider", "agency", "fund", "insurance", "western", "australia", "wa",
+  "government", "council", "system", "agent", "example", "sample", "test", "unknown", "redacted", "withheld",
+]);
+
+const STICKER_NAME_RE = /(?<![A-Za-z])(?<surname>[A-Z][A-Z'’-]{1,24}),[ \t]*(?<given>[A-Z][a-z'’-]{1,24}(?:[ \t]+[A-Z][a-z'’-]{1,24})?)(?![A-Za-z])/g;
+const STICKER_NOT_SURNAME = new Set([
+  "warning", "note", "notes", "caution", "alert", "important", "attention", "please", "nb", "draft", "confidential",
+  "urgent", "stop", "reminder", "update", "action", "tip", "re", "fyi",
+  // services and ID schemes written in capitals
+  "wachs", "emhs", "smhs", "nmhs", "cahs", "rph", "scgh", "fsh", "kemh", "pch", "fh", "ndis", "dva", "mha", "ihi",
+  "medicare", "ahpra", "tga", "pbs", "mbs", "wa", "who", "nsw", "vic", "qld", "sa", "nt", "act", "tas", "nhs", "gp",
+  "ed", "icu", "ccu", "mhu", "camhs", "ocp", "mhrt", "mhlc",
+]);
+// Stand-ins used in templates and examples ("Patient: Example Person").
+const PLACEHOLDER_NAME_WORDS = new Set(["example", "sample", "test", "dummy", "placeholder", "person", "patient", "unknown", "redacted", "withheld", "xxx", "anon", "anonymous"]);
+
+function isPersonName(name: string, opts: { allServiceWordsOnly?: boolean } = {}): boolean {
+  const words = name.toLowerCase().split(/[ \t]+/).filter(Boolean);
+  if (!words.length) return false;
+  if (words.some((w) => PLACEHOLDER_NAME_WORDS.has(w))) return false;
+  // A surname can be a service word ("Jessica Ward"), so only a name made of service words is skipped.
+  if (words.every((w) => NOT_PERSON_NAME_WORDS.has(w))) return false;
+  if (opts.allServiceWordsOnly && words.some((w) => NOT_PERSON_NAME_WORDS.has(w)) && words.length > 1) return false;
+  return true;
+}
+
+function hasPersonNameNear(text: string, idRe: RegExp, maxDistance = S1A_PROXIMITY_CHARS): boolean {
+  const ids: Array<[number, number]> = [];
+  const gid = new RegExp(idRe.source, idRe.flags.includes("g") ? idRe.flags : `${idRe.flags}g`);
+  for (const m of text.matchAll(gid)) if (m.index !== undefined) ids.push([m.index, m.index + m[0].length]);
+  if (!ids.length) return false;
+  const names: Array<[number, number]> = [];
+  for (const m of text.matchAll(PERSON_NAME_AFTER_LABEL_RE)) {
+    const label = m.groups?.label ?? "";
+    const name = m.groups?.name ?? "";
+    const at = (m.index ?? 0) + m[0].indexOf(label);
+    if (/^name$/i.test(label) && NOT_PERSON_LABEL_BEFORE_RE.test(text.slice(Math.max(0, at - 24), at))) continue;
+    if (!isPersonName(name)) continue;
+    names.push([at, (m.index ?? 0) + m[0].length]);
+  }
+  // A lower-case name after a patient label ("patient: jane citizen"), with the same label and word checks.
+  for (const m of text.matchAll(LOWERCASE_LABELLED_NAME_RE)) {
+    if (m.index === undefined) continue;
+    const label = /^[^:#]*/.exec(m[0])?.[0].trim() ?? "";
+    if (/^name$/i.test(label) && NOT_PERSON_LABEL_BEFORE_RE.test(text.slice(Math.max(0, m.index - 24), m.index))) continue;
+    const name = m[0].replace(/^[^:#]*[:#]+\s*/, "");
+    if (!isPersonName(name)) continue;
+    names.push([m.index, m.index + m[0].length]);
+  }
+  // A hospital sticker: "CITIZEN, Jane".
+  for (const m of text.matchAll(STICKER_NAME_RE)) {
+    if (m.index === undefined) continue;
+    const surname = (m.groups?.surname ?? "").toLowerCase();
+    // A surname can be a service word ("WARD, Jessica"), so only headings and acronyms are skipped here.
+    if (STICKER_NOT_SURNAME.has(surname)) continue;
+    // A ward or unit may follow the given name ("CITIZEN, Jane Ward 5A"), so only the first given word is checked.
+    const firstGiven = (m.groups?.given ?? "").split(/[ \t]+/)[0] ?? "";
+    if (!firstGiven || NOT_PERSON_NAME_WORDS.has(firstGiven.toLowerCase()) || PLACEHOLDER_NAME_WORDS.has(firstGiven.toLowerCase())) continue;
+    names.push([m.index, m.index + m[0].length]);
+  }
+  return names.length > 0 && anySpansWithinDistance(ids, names, maxDistance);
+}
+
 const STORE_SEND_SINGLE_PATTERNS: ReadonlyArray<{
   id: string;
   regex: RegExp;
@@ -702,6 +780,7 @@ export function checkStoreSendPatientData(text: string): PatientFilterResult {
   }
   const variants = Array.from(variantSet);
   const reasons: string[] = [];
+  const notices: string[] = [];
   const addReason = (id: string) => {
     if (!reasons.includes(id)) reasons.push(id);
   };
@@ -737,12 +816,35 @@ export function checkStoreSendPatientData(text: string): PatientFilterResult {
       addReason("lowercase_name_plus_umrn");
     }
 
-    // 2. Store/send single-identifier patterns (UMRN/MRN/URN 5-10 digits, Medicare, IHI, NDIS, DVA, MHA patient ID)
+    // 2. Single identifiers (UMRN/MRN/URN, Medicare, IHI, NDIS, DVA, MHA patient ID) with no name beside them.
+    //    Josh, 30 Dec 2026: only a confirmed patient blocks, so these are noticed, never blocked. Beside a name, the
+    //    canonical check above (UMRN or Medicare next to a name) blocks.
     for (const rule of STORE_SEND_SINGLE_PATTERNS) {
       if (rule.requireContext && !rule.requireContext.test(candidate)) continue;
       const tested = rule.id === "medicare_number" ? blankGithubRunIds(candidate) : candidate;
       if (rule.regex.test(tested)) {
-        addReason(rule.id);
+        if (!notices.includes(rule.id)) notices.push(rule.id);
+        // Beside a person's name, an NDIS, DVA, MHA or IHI number identifies a patient, so it blocks (30 Dec 2026
+        // review). Only a name after a patient label counts, so a heading such as "Re: Mental Health Act" or
+        // "Contact Name: Office Chief Psychiatrist" next to such a number still passes.
+        if (
+          NAME_CHECKED_SINGLE_IDS.has(rule.id) &&
+          !reasons.includes("read_umrn_and_name") &&
+          !reasons.includes(`name_plus_${rule.id}`)
+        ) {
+          if (hasPersonNameNear(tested, rule.regex)) addReason(`name_plus_${rule.id}`);
+        }
+      }
+    }
+    // 2a. A name beside a labelled record number of any length (5 to 10 digits): the canonical check knows names but
+    //     reads only 7-digit hospital numbers, so each labelled number is shown to it in that shape.
+    if (!reasons.includes("read_umrn_and_name") && notices.includes("labelled_umrn_mrn")) {
+      const reshaped = candidate.replace(LABELLED_UMRN_MRN_GLOBAL_RE, (m) => {
+        const d = m.replace(/\D/g, "");
+        return `UMRN B${(d + "3141592").slice(0, 7)}`;
+      });
+      if (reshaped !== candidate && hasCanonicalCorePatientMatch(checkCorePatientData(reshaped))) {
+        addReason("read_umrn_and_name");
       }
     }
 
@@ -760,6 +862,7 @@ export function checkStoreSendPatientData(text: string): PatientFilterResult {
     tier: "store_send",
     reasons,
     s1aCalibrated: true,
+    notices,
   };
 }
 
@@ -784,9 +887,6 @@ export function checkObjectStoreSendPatientData(value: unknown): PatientFilterRe
   const coreRes = checkCorePatientData(value);
   if (hasCanonicalCorePatientMatch(coreRes)) {
     reasons.add("read_umrn_and_name");
-  }
-  if (coreRes.reasons.includes("nesting_depth_exceeded")) {
-    reasons.add("nesting_depth_exceeded");
   }
 
   const addReasons = (res: PatientFilterResult) => {
@@ -825,7 +925,22 @@ export function checkObjectStoreSendPatientData(value: unknown): PatientFilterRe
   const walk = (node: unknown, depth: number, keyLabel?: string) => {
     if (node === null || node === undefined) return;
     if (depth > 20) {
-      reasons.add("nesting_depth_exceeded");
+      // 30 Dec 2026: past this depth the rest is scanned as one block of text, never refused for depth alone.
+      let rest = "";
+      try {
+        rest = JSON.stringify(node) ?? "";
+      } catch {
+        rest = String(node);
+      }
+      // Every character is read, in overlapping 1 MB parts, so nothing past the first part goes unchecked.
+      const PART = 1_000_000;
+      const OVERLAP = 2_000;
+      for (let at = 0; at < rest.length; at += PART - OVERLAP) {
+        const projected = project(rest.slice(at, at + PART), keyLabel);
+        leaves.push(projected);
+        addReasons(checkStoreSendPatientData(projected));
+        if (at + PART >= rest.length) break;
+      }
       return;
     }
     if (typeof node === "string") {

@@ -435,6 +435,12 @@ export const CORE_REASONS = Object.freeze({
   passport: 'passport_number',
 });
 const CORE_NON_PATIENT_REASONS = new Set(Object.values(CORE_REASONS));
+// Josh, 30 Dec 2026: filters that only guard Josh's own details never stop an agent. A card, bank, tax file, passport or
+// Medicare number on its own is reported in `notices` and passes. A Medicare number next to a likely person name is a
+// patient detail and still blocks (paperclip_umrn_and_name). Secrets still block: keys open mail and the clinical library.
+export const NOTICE_REASONS = Object.freeze(new Set([
+  CORE_REASONS.card, CORE_REASONS.bank, CORE_REASONS.tfn, CORE_REASONS.passport, CORE_REASONS.medicare,
+]));
 
 export function coreFilterStrict(env = (typeof process !== 'undefined' ? process.env : {})) {
   return String(env?.HARDSTOPS_STRICT ?? '').trim() === '1';
@@ -810,12 +816,12 @@ const SECRET_KEY_RE = /^(?:[A-Za-z0-9]+[_-])*(?:password|pass[_-]?phrase|passcod
 export function describeFilterReasons(reasons = []) {
   const words = {
     secret: 'a secret (password, key or token)',
+    medicare_and_name: 'a Medicare number next to a name',
     card_number: 'a card number',
     bank_account: 'a bank account number',
     tax_file_number: 'a tax file number',
     medicare_number: 'a Medicare number',
     passport_number: 'a passport number',
-    nesting_depth_exceeded: 'an object nested too deeply to inspect',
   };
   const parts = [];
   let patient = false;
@@ -838,6 +844,8 @@ export function hasCoreNonPatientReason(reasons = []) {
 // guards writes). Mirrors _PAPERCLIP_* in ./patient_filter.py.
 export const PAPERCLIP_WRITE_TIER = 'paperclip_write';
 const PAPERCLIP_REASON = 'paperclip_umrn_and_name';
+// A Medicare number next to a likely person name (30 Dec 2026). Every route, Colab included, holds it.
+export const MEDICARE_NAME_REASON = 'medicare_and_name';
 const PAPERCLIP_PROXIMITY_CHARS = 200;
 
 // Case-insensitive literal as character classes, so the capitalised word after it stays case-sensitive.
@@ -871,6 +879,8 @@ const PP_WORD_CHAR_RUN_RE = /[a-zA-Z'’-]+/g;
 const PP_NOT_ID_AT_RE = new RegExp(PP_NOT_ID, 'y');
 const PP_DOB_TAIL_RE = new RegExp(`(?:\\s*[,(]\\s*|\\s+)(?:${ci('DOB')}|D\\.O\\.B\\.?)(?![A-Za-z])`, 'y');
 function capWordBeforeDobSpans(text) {
+  // Every DOB tail starts with one of these two spellings.
+  if (!/dob|D\.O\.B/i.test(text)) return [];
   const spans = [];
   const runRe = PP_WORD_CHAR_RUN_RE;
   runRe.lastIndex = 0;
@@ -937,6 +947,8 @@ const PAPERCLIP_NAME_STOPLIST = new Set(
     'Last First New Old All Our Your My We You And But Or For With From Not No Yes If When Then Is Are ' +
     // tech and task-ledger words
     'Paperclip Supabase Railway Cloudflare GitHub Notion Hermes Claude Codex Task Tasks Issue Issues ' +
+    // Josh's own tools, agents and product words: never a person's name (Josh, 30 Dec 2026: specific, not sensitive)
+    'Code Colab Pro Worker Hub Daily Switchboard Telegram Cloud Local Bot Copilot PsychSift Docling Zotero Gateway Desktop CLI Edge Estate Proxy Sidecar Runner Pipeline Library Server Portal Broker Notary Sweeper Watchdog Vault Drive Gmail Docs Sheets Wrangler Workers Fly Nous Ollama MiniMax Perplexity Firecrawl Composio Todoist Wispr Plaud Obsidian ' +
     'Project Projects Gemini Grok OpenClaw Supermemory Crosswalk Antigravity Cursor Anthropic OpenAI ' +
     'Google Microsoft Outlook Windows Linux Python Node JavaScript TypeScript JSON API MCP Hook Guard ' +
     'Filter Agent Agents Ledger Todo Backlog Progress Done Blocked Open Closed High Medium Low Critical ' +
@@ -976,15 +988,16 @@ function paperclipViews(text, knownOnly = false) {
   const spaced = joined
     ? text.replace(/_|(?<=[A-Za-z])-(?=[A-Za-z])/g, (ch, at) => (ch === '-' && hyphens.has(at) ? ch : ' '))
     : text;
+  let stripped;
   if (PAPERCLIP_ZERO_WIDTH_RE.test(text)) {
-    const chars = [];
-    const map = [];
+    const map = new Uint32Array(spaced.length);
+    let kept = 0;
     for (let i = 0; i < spaced.length; i += 1) {
       if (spaced.charCodeAt(i) >= 0x200b && PAPERCLIP_ZERO_WIDTH_RE.test(spaced[i])) continue;
-      chars.push(spaced[i]);
-      map.push(i);
+      map[kept++] = i;
     }
-    views.push({ text: chars.join(''), map });
+    stripped = { text: spaced.replace(new RegExp(PAPERCLIP_ZERO_WIDTH_RE.source, 'g'), ''), map: map.subarray(0, kept) };
+    views.push(stripped);
   } else if (spaced !== text) {
     views.push({ text: spaced, map: null });
   }
@@ -994,7 +1007,11 @@ function paperclipViews(text, knownOnly = false) {
   }
   const web = knownOnly ? null : webTextView(text);
   if (web) views.push(web);
-  const hidden = knownOnly ? null : hiddenTextView(text);
+  // When both stripping rules are identical, share the map but keep both
+  // views. The decoded flag still controls how dose spans are projected.
+  const hidden = knownOnly ? null :
+    stripped && spaced === text && !/[\0\u00ad]/.test(text) && !webTextView(stripped.text)
+      ? { ...stripped, decoded: true } : hiddenTextView(text);
   if (hidden) views.push(hidden);
   if (!knownOnly && views.some((view) => ACCENT_RE.test(view.text))) pushAll(views, views.map(plainLetterView));
   return views;
@@ -1258,6 +1275,9 @@ function paperclipLowerLabelSpans(text) {
   return spans;
 }
 
+// Josh's product words (30 Dec 2026). A field labelled as a name ("Surname: Code") still counts them as a name.
+const PRODUCT_NAME_WORDS = new Set('Code Colab Pro Worker Hub Daily Switchboard Telegram Cloud Local Bot Copilot PsychSift Docling Zotero Gateway Desktop CLI Edge Estate Proxy Sidecar Runner Pipeline Library Server Portal Broker Notary Sweeper Watchdog Vault Drive Gmail Docs Sheets Wrangler Workers Fly Nous Ollama MiniMax Perplexity Firecrawl Composio Todoist Wispr Plaud Obsidian'.toLowerCase().split(' '));
+const LABELLED_NAME_START_RE = /^[\s"'(]*(?:patient(?:[ _-]?name)?|surname|family[ _-]?name|last[ _-]?name|given[ _-]?names?|first[ _-]?name|full[ _-]?name|name)[ \t]*[:=]/i;
 function isPaperclipStopword(word) {
   const w = word.toLowerCase().replace(/['’]s?$/, '');
   // Plurals of stoplisted words ("Drafts", "Reviews") are stoplisted too.
@@ -1307,7 +1327,14 @@ function withoutMedicines(text, spans) {
       out.push([start, end, done]);
       continue;
     }
-    const words = [...text.slice(start, end).matchAll(/[A-Za-z\u00c0-\u024f][A-Za-z\u00c0-\u024f'’]*/g)];
+    const part = text.slice(start, end);
+    // Medicine names, units and routes all require consecutive letters.
+    // Avoid materialising tens of thousands of isolated initials.
+    if (!/[A-Za-z\u00c0-\u024f]{2}/.test(part)) {
+      out.push([start, end]);
+      continue;
+    }
+    const words = [...part.matchAll(/[A-Za-z\u00c0-\u024f][A-Za-z\u00c0-\u024f'’]*/g)];
     const medicine = medicineFlags(text, start, words);
     if (!medicine.includes(true)) {
       out.push([start, end]);
@@ -1451,11 +1478,13 @@ const READ_LABEL_WORDS = new Set(
 
 // Broad name spans for the read tier: the Paperclip patterns, minus spans whose only words (after title and label
 // words) are stoplisted, so "RE: Voluntary referral, UMRN A1234567" (no name) still shows its UMRN.
-function readWideNameSpans(text) {
+function readWideNameSpans(text, { broad, lower }) {
   const out = [];
-  for (const [start, end] of [...paperclipNameSpans(text), ...paperclipLowerLabelSpans(text)]) {
-    const words = (text.slice(start, end).match(/[A-Za-z][A-Za-z'’-]*/g) || []).filter((w) => !READ_LABEL_WORDS.has(w.toLowerCase()));
-    if (words.some((w) => !isPaperclipStopword(w) && !/^(?:u?mrn|urn|dob)$/i.test(w))) out.push([start, end]);
+  for (const [start, end] of [...broad, ...lower]) {
+    const span = text.slice(start, end);
+    const labelled = LABELLED_NAME_START_RE.test(span);
+    const words = (span.match(/[A-Za-z][A-Za-z'’-]*/g) || []).filter((w) => !READ_LABEL_WORDS.has(w.toLowerCase()));
+    if (words.some((w) => (!isPaperclipStopword(w) || (labelled && PRODUCT_NAME_WORDS.has(w.toLowerCase()))) && !/^(?:u?mrn|urn|dob)$/i.test(w))) out.push([start, end]);
   }
   return out;
 }
@@ -1497,15 +1526,31 @@ function evaluateText(text, tier, spec, { switchName, switchState } = {}) {
   // Josh, 19 Dec 2026 13:51 AWST: 'store_send' is the core filter unless HARDSTOPS_STRICT=1 (then the older store_send patterns).
   const legacyStoreSend = normalizedTier === 'store_send' && coreFilterStrict();
   const coreTier = normalizedTier !== 'read';
-  let views = null; // built once, when a check below first needs it
+  // Reuse only within this evaluation. Identifier offsets depend on the original
+  // view and its decoding map. Name patterns depend only on the resulting text.
+  let views = null;
+  let nameCache;
+  function namesFor(value) {
+    const cache = nameCache ??= new Map();
+    if (!cache.has(value)) cache.set(value, {
+      broad: paperclipNameSpans(value),
+      lower: paperclipLowerLabelSpans(value),
+    });
+    return cache.get(value);
+  }
+  function scanViews() {
+    return views ??= paperclipViews(text, c.knownOnly).map(view => ({
+      ...view, ids: identifierSpans(c, view, text),
+    }));
+  }
   const mayHoldNumber = SIX_DIGITS_RE.test(text);
   if (patientCheckEnabled && mayHoldNumber && (normalizedTier === PAPERCLIP_WRITE_TIER || (normalizedTier === 'store_send' && !legacyStoreSend))) {
     // A bare identifier is allowed; an identifier with digits near a likely person name is not. This also covers
     // everything the read tier blocks, so it never allows what the read tier would refuse.
     const prox = [];
-    for (const view of (views ??= paperclipViews(text, c.knownOnly))) {
+    for (const view of scanViews()) {
       const vt = view.text;
-      const ids = identifierSpans(c, view, text);
+      const ids = view.ids;
       const umrnSpans = [...ids.bare, ...ids.labelled];
       if (!umrnSpans.length) continue;
       // Next to a broad (unlabelled) name guess, a bare id that starts with a lower-case hex letter (a-f) is skipped:
@@ -1516,10 +1561,11 @@ function evaluateText(text, tier, spec, { switchName, switchState } = {}) {
         ...ids.labelled,
       ];
       const readNames = findSpans(c.patientNameRe, vt);
+      const { broad, lower } = namesFor(vt);
       pushAll(prox, mapViewSpans([
         ...findProximitySpans(umrnSpans, readNames, c.proximityChars),
-        ...findProximitySpans(broadUmrns, paperclipNameSpans(vt), PAPERCLIP_PROXIMITY_CHARS),
-        ...findProximitySpans(umrnSpans, paperclipLowerLabelSpans(vt), PAPERCLIP_PROXIMITY_CHARS),
+        ...findProximitySpans(broadUmrns, broad, PAPERCLIP_PROXIMITY_CHARS),
+        ...findProximitySpans(umrnSpans, lower, PAPERCLIP_PROXIMITY_CHARS),
         ...labelledUmrnAfterNameSpans(vt, ids.labelled),
       ], view, text.length));
     }
@@ -1533,7 +1579,7 @@ function evaluateText(text, tier, spec, { switchName, switchState } = {}) {
   const runRead = patientCheckEnabled && mayHoldNumber && (normalizedTier === 'read' || (normalizedTier === 'store_send' && c.inheritsReadTier));
   if (runRead) {
     // The views come first: web text can hold a number the raw text does not show.
-    const viewIds = (views ??= paperclipViews(text, c.knownOnly)).map((view) => identifierSpans(c, view, text));
+    const viewIds = scanViews().map(view => view.ids);
     const umrnSpans = [...viewIds[0].bare, ...viewIds[0].labelled];
     const found = c.knownOnly ? viewIds.slice(0, 1) : viewIds;
     if (found.some((ids) => ids.bare.length || ids.labelled.length)) {
@@ -1555,7 +1601,7 @@ function evaluateText(text, tier, spec, { switchName, switchState } = {}) {
             ...viewIds[i].labelled,
           ];
           if (!viewUmrns.length) continue;
-          pushAll(prox, mapViewSpans(findProximitySpans(viewUmrns, readWideNameSpans(vt), PAPERCLIP_PROXIMITY_CHARS), view, text.length));
+          pushAll(prox, mapViewSpans(findProximitySpans(viewUmrns, readWideNameSpans(vt, namesFor(vt)), PAPERCLIP_PROXIMITY_CHARS), view, text.length));
         }
         if (prox.length) {
           reasons.push('read_umrn_and_name');
@@ -1565,8 +1611,25 @@ function evaluateText(text, tier, spec, { switchName, switchState } = {}) {
     }
   }
 
+  const notices = [];
+  const noticeSpans = [];
   if (coreTier) {
     for (const [reason, found] of Object.entries(findCoreSpans(text, c.knownOnly))) {
+      if (NOTICE_REASONS.has(reason)) {
+        notices.push(reason);
+        pushAll(noticeSpans, found);
+        // A Medicare number beside a likely person name identifies a patient, so it blocks like a UMRN beside a name.
+        if (reason === CORE_REASONS.medicare && patientCheckEnabled) {
+          const { broad, lower } = namesFor(text);
+          const names = [...findSpans(c.patientNameRe, text), ...readWideNameSpans(text, { broad, lower })];
+          const near = findProximitySpans(found, names, PAPERCLIP_PROXIMITY_CHARS);
+          if (near.length) {
+            reasons.push(MEDICARE_NAME_REASON);
+            pushAll(spans, near);
+          }
+        }
+        continue;
+      }
       reasons.push(reason);
       pushAll(spans, found);
     }
@@ -1598,6 +1661,8 @@ function evaluateText(text, tier, spec, { switchName, switchState } = {}) {
     blocked: uniqueReasons.length > 0,
     tier: normalizedTier,
     reasons: uniqueReasons,
+    notices: [...new Set(notices)],
+    noticeSpans,
     spans: withoutDoses(text, spans, c.cutDoses),
     s1aCalibrated: c.s1aCalibrated,
     degraded: Boolean(resolvedSpec.degraded),
@@ -1613,6 +1678,7 @@ export function checkPatientData(text, { tier = 'store_send', spec, sourcePath, 
     blocked: res.blocked,
     tier: res.tier,
     reasons: res.reasons,
+    notices: res.notices || [],
     s1aCalibrated: res.s1aCalibrated,
     degraded: res.degraded,
   };
@@ -1636,16 +1702,20 @@ function mergeSpans(spans) {
 
 export function redactPatientData(
   text,
-  { tier = 'store_send', spec, replacement = '[PATIENT_REDACTED]', switchName, switchState } = {},
+  { tier = 'store_send', spec, replacement = '[PATIENT_REDACTED]', switchName, switchState, maskNotices = false } = {},
 ) {
   if (typeof text !== 'string' || !text) {
     return { text: typeof text === 'string' ? text : '', redacted: false, reasons: [] };
   }
   const res = evaluateText(text, tier, spec, { switchName, switchState });
-  if (!res.blocked || !res.spans.length) {
+  // maskNotices (30 Dec 2026): a route that masks and passes (cloud mail) still hides a card, bank, tax file, passport
+  // or Medicare number on its own. Nothing is blocked for it.
+  const noticeSpans = maskNotices ? res.noticeSpans || [] : [];
+  const spans = [...(res.blocked ? res.spans : []), ...noticeSpans];
+  if (!spans.length) {
     return { text, redacted: false, reasons: [] };
   }
-  const merged = mergeSpans(res.spans);
+  const merged = mergeSpans(spans);
   let out = '';
   let cursor = 0;
   for (const [start, end] of merged) {
@@ -1653,7 +1723,7 @@ export function redactPatientData(
     cursor = end;
   }
   out += text.slice(cursor);
-  return { text: out, redacted: true, reasons: res.reasons };
+  return { text: out, redacted: true, reasons: res.blocked ? [...res.reasons, ...(maskNotices ? res.notices || [] : [])] : res.notices || [] };
 }
 
 // Whole-number fields (`{ mrn: 1234567 }`) are read as text so a numeric UMRN/MRN cannot skip the check.
@@ -1663,10 +1733,41 @@ function asLeafText(value) {
   return null;
 }
 
+// Everything under a too-deep value as plain text, walked with an explicit stack (no recursion). Every leaf is read.
+function deepLeafText(value, info = {}) {
+  const parts = [];
+  let size = 0;
+  const stack = [value];
+  const seenObjects = new Set();
+  info.complete = true;
+  while (stack.length) {
+    const v = stack.pop();
+    if (v === null || v === undefined) continue;
+    const leaf = asLeafText(v);
+    if (typeof v === 'string' || leaf !== null) {
+      const t = typeof v === 'string' ? v : leaf;
+      if (t) { parts.push(t); size += t.length; }
+      continue;
+    }
+    if (typeof v !== 'object' || seenObjects.has(v)) continue;
+    seenObjects.add(v);
+    const entries = Array.isArray(v) ? v.map((x) => ['', x]) : Object.entries(v);
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const [k, x] = entries[i];
+      if (k && (typeof x === 'string' || asLeafText(x) !== null)) stack.push(`${k}: ${typeof x === 'string' ? x : asLeafText(x)}`);
+      else stack.push(x);
+    }
+  }
+  return parts.join('\n');
+}
+
 function collectStrings(value, leaves, siblingGroups, seen, depth = 0, keyPath = [], meta = null) {
   if (value === null || value === undefined) return;
   if (depth > 64) {
-    if (meta && (typeof value === 'object' || asLeafText(value) !== null)) meta.depthExceeded = true;
+    // Read what lies deeper as one text leaf instead of stopping (no stack overflow, nothing skipped).
+    const deepText = deepLeafText(value);
+    if (deepText) leaves.push(deepText);
+    if (meta) meta.depthExceeded = true;
     return;
   }
   if (asLeafText(value) !== null) value = asLeafText(value);
@@ -1745,24 +1846,34 @@ export function checkObjectPatientData(value, { tier = 'store_send', spec, sourc
 
   const leaves = [];
   const siblingGroups = [];
+  const notices = new Set();
   const meta = { depthExceeded: false };
   collectStrings(value, leaves, siblingGroups, new Set(), 0, [], meta);
-  if (meta.depthExceeded) reasons.add('nesting_depth_exceeded');
+  // Josh, 30 Dec 2026: deep nesting alone never blocks. collectStrings hands anything past depth 64 over as text, so it
+  // is still read in full and only real patient details or secrets in it block.
 
+  // Reasons are a set for this call. Repeated, identically formatted
+  // leaves add no new reasons. Keep every occurrence in both projections.
+  const seenLeaves = new Set();
   for (const leaf of leaves) {
+    if (seenLeaves.has(leaf)) continue;
+    if (seenLeaves.size < 1024) seenLeaves.add(leaf);
     const res = evaluateText(leaf, normalizedTier, resolvedSpec, { switchState: state });
     for (const r of res.reasons) reasons.add(r);
+    for (const r of res.notices) notices.add(r);
   }
   for (const group of siblingGroups) {
     for (const chunk of chunkProjection(group)) {
       const res = evaluateText(chunk, normalizedTier, resolvedSpec, { switchState: state });
       for (const r of res.reasons) reasons.add(r);
+      for (const r of res.notices) notices.add(r);
     }
   }
   if (leaves.length > 1) {
     for (const chunk of chunkProjection(leaves)) {
       const res = evaluateText(chunk, normalizedTier, resolvedSpec, { switchState: state });
       for (const r of res.reasons) reasons.add(r);
+      for (const r of res.notices) notices.add(r);
     }
   }
 
@@ -1771,6 +1882,7 @@ export function checkObjectPatientData(value, { tier = 'store_send', spec, sourc
     blocked: list.length > 0,
     tier: normalizedTier,
     reasons: list,
+    notices: [...notices],
     s1aCalibrated: c.s1aCalibrated,
     degraded: Boolean(resolvedSpec.degraded),
   };
@@ -1796,21 +1908,63 @@ const IDENTIFIER_KEY_RE = /^(?:u?mrn|urn|umrn_?(?:no|number)|mrn_?(?:no|number))
 // Five or more digits in such a field, with the separators a person types; the second is the spelling known before.
 const KEYED_NUMBER_RE = /\d(?:[ \t\u00a0\u2000-\u200a\u202f\u2010-\u2015\u2212./-]{0,3}\d){4,}/;
 const KEYED_NUMBER_KNOWN_RE = /\d(?:[ \t\u00a0\u2000-\u200a\u202f\u2010-\u2013-]?\d){4,}/;
+// Medicare fields and labelled Medicare numbers in text. When a record is masked across fields because a name and a
+// Medicare number sit apart, the Medicare number is masked too, not only the name (30 Dec 2026 review).
+const MEDICARE_FIELD_KEY_RE = /^medicare(?:[ _-]?(?:card|number|num|no|id))*$/i;
+const MEDICARE_FIELD_NUMBER_RE = /\d(?:[ \t\u00a0\u2000-\u200a\u202f.\u2010-\u2015\u2212/-]{0,2}\d){8,10}/;
+const MEDICARE_TEXT_NUMBER_RE = /(\bmedicare\b[^\d\n]{0,24})(\d(?:[ \t\u00a0\u2000-\u200a\u202f.\u2010-\u2015\u2212/-]{0,2}\d){8,10})(?!\d)/gi;
+const maskMedicareInText = (s, replacement) => s.replace(MEDICARE_TEXT_NUMBER_RE, (_m, label) => `${label}${replacement}`);
 // Fields that hold a person's name outright (`patient_name`, `name`, `full_name`, `patient`).
 const NAME_KEY_RE = /^(?:(?:patient|person|client|full|given|first|last|family|sur)[-_ ]?name|name|patient|surname)$/i;
 
 function mapStrings(value, fn, key = '', depth = 0) {
   if (value === null || value === undefined) return value;
   if (typeof value === 'string') return fn(value, key);
-  if (asLeafText(value) !== null && IDENTIFIER_KEY_RE.test(key)) return fn(asLeafText(value), key);
+  if (asLeafText(value) !== null && (IDENTIFIER_KEY_RE.test(key) || MEDICARE_FIELD_KEY_RE.test(key))) {
+    // A number that comes back unchanged keeps its own type.
+    const text = asLeafText(value);
+    const out = fn(text, key);
+    return out === text ? value : out;
+  }
   if (depth > 64) {
-    if (typeof value === 'object') throw new Error('nesting_depth_exceeded');
-    return value;
+    // Too deep to rewrite field by field. Unchanged when its text holds nothing to mask; otherwise the deep part is
+    // replaced by its masked text, so the write still goes through. Depth alone never refuses.
+    if (typeof value !== 'object') return value;
+    const info = {};
+    const deepText = deepLeafText(value, info);
+    const masked = deepText ? fn(deepText, key) : deepText;
+    if (masked === deepText) return value;
+    // The scan stopped before the last leaf: never hand back a cut-short copy as if it were the whole part.
+    return info.complete ? masked : PATIENT_MASK;
   }
   if (Array.isArray(value)) return value.map((item) => mapStrings(item, fn, key, depth + 1));
   if (value && typeof value === 'object') {
     const out = {};
     for (const [k, v] of Object.entries(value)) out[k] = mapStrings(v, fn, k, depth + 1);
+    return out;
+  }
+  return value;
+}
+
+// maskNotices on a structured write: a lone number masks in place; a field whose value is a number only by its label
+// ({ medicareNumber: 2123456781 }, { tfn: "123 456 782" }) is masked whole, string or number, so the label is kept in view.
+function maskNoticeLeaves(value, maskOne, labelledHasNotice, replacement, key = '', keyPath = [], depth = 0) {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint') {
+    const text = String(value);
+    if (typeof value === 'string') {
+      const masked = maskOne(text);
+      if (masked !== text) return masked;
+    }
+    if (key && labelledHasNotice(formatClinicalLeaf([...keyPath, key], key, text))) return replacement;
+    return value;
+  }
+  if (depth > 64) return mapStrings(value, (s) => maskOne(s), key, depth);
+  if (Array.isArray(value)) return value.map((item) => maskNoticeLeaves(item, maskOne, labelledHasNotice, replacement, key, keyPath, depth + 1));
+  if (typeof value === 'object') {
+    const out = {};
+    const path = key ? [...keyPath, key] : keyPath;
+    for (const [k, v] of Object.entries(value)) out[k] = maskNoticeLeaves(v, maskOne, labelledHasNotice, replacement, k, path, depth + 1);
     return out;
   }
   return value;
@@ -1845,19 +1999,24 @@ function maskIdentifiers(text, c, replacement, found = []) {
  * - changed=true, blocked=false: `value` is the input with the name and number masked; send that instead.
  * - blocked=true: masking could not clear it; refuse the call.
  */
-export function redactObjectPatientData(value, { tier = PATIENT_WRITE_TIER, spec, replacement = PATIENT_MASK, maskCore = false, switchName, switchState } = {}) {
+export function redactObjectPatientData(value, { tier = PATIENT_WRITE_TIER, spec, replacement = PATIENT_MASK, maskCore = false, maskNotices = false, switchName, switchState } = {}) {
   const state = switchState ?? resolveSwitchState(switchName);
   const first = checkObjectPatientData(value, { tier, spec, switchState: state });
-  if (!first.blocked) return { value, changed: false, blocked: false, reasons: [] };
-  if (first.reasons.includes('nesting_depth_exceeded')) return { value, changed: false, blocked: true, reasons: first.reasons };
+  if (!first.blocked) {
+    // maskNotices (only the cloud mail route asks for it) also hides Josh's own numbers, and passes.
+    if (!maskNotices || !(first.notices || []).length) return { value, changed: false, blocked: false, reasons: [] };
+    const maskOne = (s) => redactPatientData(s, { tier, spec, replacement, switchState: state, maskNotices: true }).text;
+    const out = maskNoticeLeaves(value, maskOne, (labelled) => (checkPatientData(labelled, { tier, spec, switchState: state }).notices || []).length > 0, replacement);
+    return { value: out, changed: true, blocked: false, reasons: first.notices };
+  }
   // Only a UMRN/MRN next to a name is masked; a secret, card, bank or ID number is refused (19 Dec 2026 core filter).
   // maskCore (internal routes, Josh 19 Dec 2026 20:10 AWST: mask and pass) masks those too; the default still refuses.
   if (!maskCore && hasCoreNonPatientReason(first.reasons)) return { value, changed: false, blocked: true, reasons: first.reasons };
   const resolvedSpec = isValidPatientSpec(spec) ? spec : loadPatientSpec();
-  const known = maskObjectFields(value, tier, knownSpellingsSpec(resolvedSpec), replacement, state);
+  const known = maskObjectFields(value, tier, knownSpellingsSpec(resolvedSpec), replacement, state, false, maskNotices);
   // Refused before the newer spellings were read: still refused.
   if (known.blocked) return { value, changed: false, blocked: true, reasons: first.reasons };
-  const { out, blocked } = maskObjectFields(value, tier, resolvedSpec, replacement, state, known.acrossFields);
+  const { out, blocked } = maskObjectFields(value, tier, resolvedSpec, replacement, state, known.acrossFields, maskNotices);
   return { value: blocked ? value : keepHidden(out, known.out, replacement), changed: !blocked, blocked, reasons: first.reasons };
 }
 
@@ -1883,10 +2042,10 @@ function keepHidden(now, earlier, replacement, depth = 0) {
 }
 
 // { out, blocked, acrossFields }. `acrossFields` (in and out): the numbers and name fields were masked in every field.
-function maskObjectFields(value, tier, spec, replacement, switchState, acrossFields = false) {
+function maskObjectFields(value, tier, spec, replacement, switchState, acrossFields = false, maskNotices = false) {
   const c = compileSpec(spec);
   // Pass 1: mask the matched name and number inside each text field.
-  let out = mapStrings(value, (s) => redactPatientData(s, { tier, spec, replacement, switchState }).text);
+  let out = mapStrings(value, (s) => redactPatientData(s, { tier, spec, replacement, switchState, maskNotices }).text);
   let { blocked } = checkObjectPatientData(out, { tier, spec, switchState });
   const across = blocked || acrossFields;
   if (across) {
@@ -1896,11 +2055,12 @@ function maskObjectFields(value, tier, spec, replacement, switchState, acrossFie
     // A field masked whole is judged on what it first held, not on what pass 1 left of it. The known-only run keeps the
     // older judgement, so that it refuses exactly what was refused before.
     out = mapStrings(c.knownOnly ? out : value, (s, key) => (IDENTIFIER_KEY_RE.test(key) && (c.knownOnly ? KEYED_NUMBER_KNOWN_RE : KEYED_NUMBER_RE).test(s)) || (NAME_KEY_RE.test(key) && s.trim())
+      || (!c.knownOnly && MEDICARE_FIELD_KEY_RE.test(key) && MEDICARE_FIELD_NUMBER_RE.test(s))
       ? replacement
       : c.knownOnly
         ? maskIdentifiers(s, c, replacement)
         // Numbers are looked for in the original text too: masking a name first can take the number's own letter with it.
-        : maskIdentifiers(maskIdentifiers(s, c, replacement, patientSpans(s, tier, spec)), c, replacement));
+        : maskMedicareInText(maskIdentifiers(maskIdentifiers(s, c, replacement, patientSpans(s, tier, spec)), c, replacement), replacement));
     ({ blocked } = checkObjectPatientData(out, { tier, spec, switchState }));
   }
   return { out, blocked, acrossFields: across };

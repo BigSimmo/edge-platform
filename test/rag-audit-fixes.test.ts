@@ -256,7 +256,7 @@ describe("SYNC-DOC-08 / XPAR-07: canonical byte-for-byte vendored patient-filter
       createHash("sha256").update(readFileSync(new URL(rel, import.meta.url))).digest("hex");
     assert.equal(
       sha256("../src/vendor/patient-filter.mjs"),
-      "29d76b0b75e9609d98a3b2b6f12450d06756bdc91c91a6dbaff4c2b5945a4fb1",
+      "1e93fae3b163d05a17bffd72a5e9cafaa2c7d813d2d00731627495a441495b29",
     );
     assert.equal(
       sha256("../src/vendor/sensitive-patterns.json"),
@@ -293,10 +293,12 @@ describe("SYNC-DOC-15: spaced UMRN parity in LABELLED_UMRN_MRN_SRC and WEBPAS_UM
       "UMRN 1234 - 5678",
       "MRN\u00a0123\u00a04567",
     ];
+    // Josh, 30 Dec 2026: alone, each is a notice. Beside a name, each blocks.
     for (const sample of mustBlock) {
       const res = checkStoreSendPatientData(sample);
-      assert.equal(res.blocked, true, sample);
-      assert.ok(res.reasons.includes("labelled_umrn_mrn"), `${sample}: [${res.reasons.join(",")}]`);
+      assert.equal(res.blocked, false, sample);
+      assert.ok((res.notices ?? []).includes("labelled_umrn_mrn"), `${sample}: [${(res.notices ?? []).join(",")}]`);
+      assert.equal(checkStoreSendPatientData(`Patient: Jane Citizen ${sample}`).blocked, true, `named: ${sample}`);
     }
   });
 
@@ -313,6 +315,55 @@ describe("SYNC-DOC-15: spaced UMRN parity in LABELLED_UMRN_MRN_SRC and WEBPAS_UM
       "MRN: see the guide",
     ]) {
       assert.equal(checkStoreSendPatientData(safe).blocked, false, safe);
+    }
+  });
+});
+
+describe("a name beside any single patient ID blocks; the ID alone is a notice (30 Dec 2026 review)", () => {
+  it("blocks NDIS, DVA, MHA and IHI numbers next to a made-up name", () => {
+    for (const [text, reason] of [
+      ["Patient: Jane Citizen NDIS participant no: 123456789", "name_plus_ndis_id"],
+      ["Name: Jane Citizen DVA file no: WX123456", "name_plus_dva_id"],
+      ["Patient: Jane Citizen MHA order ref: MHA-2026-01", "name_plus_mha_patient_id"],
+      ["Patient: Jane Citizen IHI 800360 1234 5678 90", "name_plus_ihi_number"],
+    ] as const) {
+      const res = checkStoreSendPatientData(text);
+      assert.equal(res.blocked, true, text);
+      assert.ok(res.reasons.includes(reason), `${text}: [${res.reasons.join(",")}]`);
+      const alone = checkStoreSendPatientData(text.replace(/^(?:Patient|Name): Jane Citizen /, ""));
+      assert.equal(alone.blocked, false, `alone: ${text}`);
+    }
+  });
+
+  it("reads a service-word surname, a lower-case name and a hospital sticker as names", () => {
+    for (const text of [
+      "Patient: Jessica Ward NDIS participant no: 123456789",
+      "CITIZEN, Jane NDIS participant no: 123456789",
+      "patient: jane citizen DVA file no: WX123456",
+      "QUENNETH, Zorblat IHI 800360 1234 5678 90",
+      "CITIZEN, Jane Ward 5A NDIS participant no: 123456789",
+      "SMITH, John Mental Health Unit NDIS participant no: 123456789",
+      "WARD, Jessica NDIS participant no: 123456789",
+    ]) {
+      assert.equal(checkStoreSendPatientData(text).blocked, true, text);
+    }
+  });
+
+  it("does not read a heading or a service contact as a name beside such a number", () => {
+    for (const text of [
+      "Re: Mental Health Act. Form 1A needs the person's details. MHA order ref: MHA-2026-01",
+      "Contact Name: Office Chief Psychiatrist. NDIS participant no: 123456789",
+      "Re: Service Agreement Template NDIS participant no: 123456789",
+      "WARNING, Do not share NDIS participant no: 123456789",
+      "WACHS, Mental Health NDIS participant no: 123456789",
+      "Contact name: office chief psychiatrist NDIS participant no: 123456789",
+      "file name: discharge template NDIS participant no: 123456789",
+      "Patient: Example Person NDIS participant no: 123456789",
+      "NDIS, Medicare and DVA numbers: NDIS participant no: 123456789",
+      "RPH, Mental Health Unit NDIS participant no: 123456789",
+    ]) {
+      const res = checkStoreSendPatientData(text);
+      assert.equal(res.blocked, false, `${text}: [${res.reasons.join(",")}]`);
     }
   });
 });

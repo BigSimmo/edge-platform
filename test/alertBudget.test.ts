@@ -1165,9 +1165,9 @@ describe("email: plain faults and refused clinical mail", () => {
   it("tries the refused-mail alert again if Telegram did not take it", async () => {
     const f = createFixture();
     f.setTelegramOk(false);
-    assert.equal((await mail(f.env, "UMRN A1234567")).alertSent, false);
+    assert.equal((await mail(f.env, "Discharge for UMRN A1234567", "Patient John Citizen, made up")).alertSent, false);
     f.setTelegramOk(true);
-    assert.equal((await mail(f.env, "UMRN A1234567")).alertSent, true);
+    assert.equal((await mail(f.env, "Discharge for UMRN A1234567", "Patient John Citizen, made up")).alertSent, true);
   });
 });
 
