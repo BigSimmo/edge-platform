@@ -48,7 +48,7 @@ export function buildExpiredInboxAlert(count: number, nowMs: number, healthOnly 
   const sourceKey = healthOnly ? "cloud-health:inbox-expired-ttl" : "inbox-expired-ttl";
   const op = count > 0 ? "open" : "resolve";
   return {
-    eventId: `${sourceKey}:${op}:${nowMs}`, sourceKey, op, kind: "health", priority: "medium",
+    eventId: `${sourceKey}:${op}:${nowMs}:${crypto.randomUUID()}`, sourceKey, op, kind: "health", priority: "medium",
     title: "Edge Hub inbox items expired",
     detail: count > 0
       ? `${count} plain inbox notice(s) expired after 48 hours without being acknowledged. Deliverable Paperclip and PC-mail items are not expired by this drain.`

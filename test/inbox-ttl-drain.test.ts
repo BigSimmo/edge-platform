@@ -401,4 +401,31 @@ describe("Edge Hub 48h inbox TTL drain", () => {
       f.db.close();
     }
   });
+
+  it("records a later same-millisecond expiry open after a resolve", async () => {
+    const f = createRealStateFixture();
+    (f.env as { ALERTS_TO_PAPERCLIP?: string }).ALERTS_TO_PAPERCLIP = "health-only";
+    const nowMs = Date.now();
+    await f.state.enqueueItem({ id: "same-ms-72h", source: "github", title: "Older notice", body: "stale", target: "inbox" });
+    await f.state.enqueueItem({ id: "same-ms-60h", source: "github", title: "Later notice", body: "stale", target: "inbox" });
+    f.setCreatedAt("same-ms-72h", new Date(nowMs - 72 * 3600 * 1000).toISOString());
+    f.setCreatedAt("same-ms-60h", new Date(nowMs - 60 * 3600 * 1000).toISOString());
+
+    try {
+      const first = await drainExpiredInboxItems(f.env, 66, { nowMs });
+      const second = await drainExpiredInboxItems(f.env, 66, { nowMs });
+      const third = await drainExpiredInboxItems(f.env, 48, { nowMs });
+      assert.deepEqual([first.drained, second.drained, third.drained], [1, 0, 1]);
+
+      const summary = await f.state.getSummary();
+      assert.equal(summary.inboxExpiredRecent, 1);
+      const ops = f.db.prepare(
+        "SELECT op, event_id FROM alert_events WHERE source_key LIKE '%inbox-expired-ttl%' ORDER BY seq",
+      ).all() as Array<{ op: string; event_id: string }>;
+      assert.deepEqual(ops.map((r) => r.op), ["open", "resolve", "open"]);
+      assert.equal(new Set(ops.map((r) => r.event_id)).size, 3);
+    } finally {
+      f.db.close();
+    }
+  });
 });
