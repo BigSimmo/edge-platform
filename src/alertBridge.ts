@@ -340,10 +340,11 @@ async function refreshOpenAlertDetail(ctx: PaperclipCtx, issueId: string, detail
     const row = (await cur.json().catch(() => null)) as { description?: unknown } | null;
     if (typeof row?.description !== "string") return;
     const description = row.description;
-    if (description.includes(detail)) return;
     const footerAt = description.search(/\n\n_Raised by josh-edge-hub /);
     const markerAt = description.indexOf(MARKER_PREFIX);
     const keepFrom = footerAt >= 0 ? footerAt : markerAt >= 0 ? markerAt - (description.slice(0, markerAt).endsWith("\n\n") ? 2 : 0) : -1;
+    // Compare the whole detail paragraph: "15 plain inbox notices" contains "5 plain inbox notices".
+    if ((keepFrom >= 0 ? description.slice(0, keepFrom) : description).trim() === detail.trim()) return;
     const next = keepFrom >= 0 ? `${detail}${description.slice(keepFrom).startsWith("\n\n") ? "" : "\n\n"}${description.slice(keepFrom)}` : `${detail}\n\n${description}`.trim();
     const resp = await pcFetch(ctx, `/api/issues/${encodeURIComponent(issueId)}`, {
       method: "PATCH",
