@@ -699,6 +699,7 @@ export async function buildHubV3(env: Env, nowMs = Date.now()) {
           agentsStale: agentItems.filter((a) => a.observed === "stale").length,
           agentsFailing: agentItems.filter((a) => a.observed === "fail").length,
           backupAgeHours: newest ? Math.round(((nowMs - Date.parse(newest.created_at)) / 3600000) * 10) / 10 : null,
+          backupMaxAgeHours: newest ? backupMaxAgeHours(backupKindOf(newest.label)) : BACKUP_MAX_AGE_H,
           estopStopped: estop.value ? Boolean(estop.value.stopped || estop.value.corrupt) : true,
         })
       : null;

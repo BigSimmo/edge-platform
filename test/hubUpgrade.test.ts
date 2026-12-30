@@ -5,6 +5,7 @@ import { HUB_SW_JS, HUB_SW_SHELL, HUB_OFFLINE_HTML } from "../src/hubPwa.ts";
 import { renderHubHtml, hubHostRouteAllowed } from "../src/hub.ts";
 import { PLAN_PHASES, phaseStatus, isPhaseCheckin } from "../src/hubPlan.ts";
 import { backupKinds, newestRegular, buildNeedsYou, expiryRadar, rulesNeeds } from "../src/hubPanels.ts";
+import { weeklyReview } from "../src/hubExtras.ts";
 
 const L = new Function(`${HUB_LOGIC_JS}; return {themeColor,applyThemeMeta,freshness,matchesQuery,mergeNeeds,subLabel};`)() as any;
 const now = Date.parse("2026-12-19T12:00:00Z");
@@ -84,6 +85,14 @@ describe("stale greying and panels", () => {
     assert.equal(snap[0]?.kind, "snapshot");
     assert.equal(snap[0]?.max_age_hours, 192);
     assert.equal(snap[0]?.stale, false);
+    const review = weeklyReview({
+      nowIso: new Date(now).toISOString(),
+      rules: { source: { state: "ok" }, totals: { files: 1, agents: 1, problems: 0 } } as any,
+      docs: { total: 1, overdue: 0, due_soon: 0 } as any,
+      threads: { known: true, total: 0, items: [], owners_connected: false },
+      agentsStale: 0, agentsFailing: 0, backupAgeHours: 46, backupMaxAgeHours: 192, estopStopped: false,
+    });
+    assert.equal(review.lines.find((l) => l.area === "Backups")?.status, "ok");
     assert.equal(newestRegular([mk("before-5901fb6d", 1), mk("snapshot-20261219-193021", 135)])!.label, "snapshot-20261219-193021");
     assert.equal(newestRegular([mk("before-5901fb6d", 1)]), null);
     assert.equal(k[1].age_hours, 5);
