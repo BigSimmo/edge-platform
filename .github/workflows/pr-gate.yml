@@ -11,7 +11,10 @@ on:
     - cron: '7,37 * * * *'
 permissions: {}
 concurrency:
-  group: pr-gate-${{ github.event.workflow_run.pull_requests[0].number || github.event.issue.number || github.ref }}
+  # workflow_run.pull_requests is often empty, and this workflow itself runs on
+  # phaseA-estop, so github.ref would collapse every PR into one group and cancel
+  # unrelated gate checks. The ping run's head_branch is the PR branch.
+  group: pr-gate-${{ github.event.issue.number || github.event.workflow_run.head_branch || github.run_id }}
   cancel-in-progress: true
 jobs:
   gate:
