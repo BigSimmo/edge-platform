@@ -335,11 +335,24 @@ describe("a name beside any single patient ID blocks; the ID alone is a notice (
     }
   });
 
+  it("reads a service-word surname, a lower-case name and a hospital sticker as names", () => {
+    for (const text of [
+      "Patient: Jessica Ward NDIS participant no: 123456789",
+      "CITIZEN, Jane NDIS participant no: 123456789",
+      "patient: jane citizen DVA file no: WX123456",
+      "QUENNETH, Zorblat IHI 800360 1234 5678 90",
+    ]) {
+      assert.equal(checkStoreSendPatientData(text).blocked, true, text);
+    }
+  });
+
   it("does not read a heading or a service contact as a name beside such a number", () => {
     for (const text of [
       "Re: Mental Health Act. Form 1A needs the person's details. MHA order ref: MHA-2026-01",
       "Contact Name: Office Chief Psychiatrist. NDIS participant no: 123456789",
       "Re: Service Agreement Template NDIS participant no: 123456789",
+      "WARNING, Do not share NDIS participant no: 123456789",
+      "WACHS, Mental Health NDIS participant no: 123456789",
     ]) {
       const res = checkStoreSendPatientData(text);
       assert.equal(res.blocked, false, `${text}: [${res.reasons.join(",")}]`);

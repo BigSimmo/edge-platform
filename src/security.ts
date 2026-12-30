@@ -559,6 +559,12 @@ const NOT_PERSON_NAME_WORDS = new Set([
   "government", "council", "system", "agent", "example", "sample", "test", "unknown", "redacted", "withheld",
 ]);
 
+const STICKER_NAME_RE = /(?<![A-Za-z])(?<surname>[A-Z][A-Z'’-]{1,24}),[ \t]*[A-Z][a-z'’-]{1,24}(?:[ \t]+[A-Z][a-z'’-]{1,24})?(?![A-Za-z])/g;
+const STICKER_NOT_SURNAME = new Set([
+  "warning", "note", "notes", "caution", "alert", "important", "attention", "please", "nb", "draft", "confidential",
+  "urgent", "stop", "reminder", "update", "action", "tip", "re", "fyi", "wachs", "emhs", "smhs", "nmhs", "cahs",
+]);
+
 function hasPersonNameNear(text: string, idRe: RegExp, maxDistance = S1A_PROXIMITY_CHARS): boolean {
   const ids: Array<[number, number]> = [];
   const gid = new RegExp(idRe.source, idRe.flags.includes("g") ? idRe.flags : `${idRe.flags}g`);
@@ -571,9 +577,20 @@ function hasPersonNameNear(text: string, idRe: RegExp, maxDistance = S1A_PROXIMI
     const at = (m.index ?? 0) + m[0].indexOf(label);
     if (/^name$/i.test(label) && NOT_PERSON_LABEL_BEFORE_RE.test(text.slice(Math.max(0, at - 24), at))) continue;
     const words = name.toLowerCase().split(/[ \t]+/);
-    if (words.some((w) => NOT_PERSON_NAME_WORDS.has(w))) continue;
-    const start = at;
-    names.push([start, (m.index ?? 0) + m[0].length]);
+    // A surname can be a service word ("Jessica Ward"), so only a name made of service words is skipped.
+    if (words.every((w) => NOT_PERSON_NAME_WORDS.has(w))) continue;
+    names.push([at, (m.index ?? 0) + m[0].length]);
+  }
+  // A lower-case name after a patient label ("patient: jane citizen").
+  for (const m of text.matchAll(LOWERCASE_LABELLED_NAME_RE)) {
+    if (m.index !== undefined) names.push([m.index, m.index + m[0].length]);
+  }
+  // A hospital sticker: "CITIZEN, Jane".
+  for (const m of text.matchAll(STICKER_NAME_RE)) {
+    if (m.index === undefined) continue;
+    const surname = (m.groups?.surname ?? "").toLowerCase();
+    if (NOT_PERSON_NAME_WORDS.has(surname) || STICKER_NOT_SURNAME.has(surname)) continue;
+    names.push([m.index, m.index + m[0].length]);
   }
   return names.length > 0 && anySpansWithinDistance(ids, names, maxDistance);
 }
