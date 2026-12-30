@@ -1,6 +1,6 @@
 import type { Env, MonitorRow } from "./types";
 import { getHubState } from "./state";
-import { HEALTH_BACKLOG_MAX } from "./health";
+import { HEALTH_BACKLOG_MAX, readQueueBacklog } from "./health";
 import { observedMonitorStatus, type MonitorHealthStatus } from "./monitorStatus";
 export { classifyMonitor, observedMonitorStatus, type MonitorHealthStatus } from "./monitorStatus";
 
@@ -201,17 +201,9 @@ export async function buildEstateHealthSummary(env: Env, options: { nowMs?: numb
   else if (monitors.active === 0 && (inbox.total ?? 0) === 0) status = "empty";
   else status = "ok";
 
-  const readQueueBacklog = async (readMetrics: () => Promise<QueueMetrics> | undefined): Promise<number | null> => {
-    try {
-      const count = (await readMetrics())?.backlogCount;
-      return typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : null;
-    } catch {
-      return null;
-    }
-  };
   const [intakeBacklog, deadLetterBacklog] = await Promise.all([
-    readQueueBacklog(() => env.INTAKE_QUEUE?.metrics?.()),
-    readQueueBacklog(() => env.RECOVERY_QUEUE?.metrics?.()),
+    readQueueBacklog(env.INTAKE_QUEUE),
+    readQueueBacklog(env.RECOVERY_QUEUE),
   ]);
   const depthAvailable = intakeBacklog !== null || deadLetterBacklog !== null;
   const queueNote =
