@@ -543,6 +543,41 @@ function blankGithubRunIds(text: string): string {
 
 // As in LABELLED_UMRN_MRN_SRC, every `\s*` after a label is followed by a required token, so a label followed
 // by a long run of whitespace is rejected in linear time (back-to-back `\s*` runs backtrack polynomially).
+// Single IDs that the canonical check does not pair with a name itself (it pairs UMRN/MRN and Medicare).
+const NAME_CHECKED_SINGLE_IDS = new Set(["ndis_id", "dva_id", "mha_patient_id", "ihi_number"]);
+
+// A person's name after a patient label ("Patient: Avery Example", "Name: Avery Example", "Surname: Example"),
+// never after a staff, contact, author, file or service label, and never made of service or document words.
+const PERSON_NAME_AFTER_LABEL_RE =
+  /(?:^|[^A-Za-z])(?<label>[Pp]atient(?:[ \t]+[Nn]ame)?|PATIENT(?:[ \t]+NAME)?|[Pp]t|PT|[Cc]lient|CLIENT|[Ss]urname|SURNAME|[Gg]iven[ \t]+[Nn]ame|GIVEN[ \t]+NAME|[Nn]ame|NAME)[ \t]*[:#-][ \t]*(?<name>[A-Z][a-z'’-]{1,24}(?:[ \t]+[A-Z][a-z'’-]{1,24}){0,2})(?![A-Za-z])/g;
+const NOT_PERSON_LABEL_BEFORE_RE = /(?:contact|staff|author|user|file|document|service|team|ward|unit|clinic|hospital|doctor|clinician|nurse|form|template|policy|program|programme|project|site|org|organisation|organization|business|account|display|product|brand|agent|tool|app)[ \t]*$/i;
+const NOT_PERSON_NAME_WORDS = new Set([
+  "office", "chief", "psychiatrist", "act", "mental", "health", "service", "services", "agreement", "template", "form",
+  "policy", "guideline", "guidelines", "procedure", "department", "team", "unit", "ward", "clinic", "hospital",
+  "doctor", "nurse", "consultant", "registrar", "manager", "coordinator", "director", "board", "committee", "program",
+  "programme", "plan", "scheme", "support", "provider", "agency", "fund", "insurance", "western", "australia", "wa",
+  "government", "council", "system", "agent", "example", "sample", "test", "unknown", "redacted", "withheld",
+]);
+
+function hasPersonNameNear(text: string, idRe: RegExp, maxDistance = S1A_PROXIMITY_CHARS): boolean {
+  const ids: Array<[number, number]> = [];
+  const gid = new RegExp(idRe.source, idRe.flags.includes("g") ? idRe.flags : `${idRe.flags}g`);
+  for (const m of text.matchAll(gid)) if (m.index !== undefined) ids.push([m.index, m.index + m[0].length]);
+  if (!ids.length) return false;
+  const names: Array<[number, number]> = [];
+  for (const m of text.matchAll(PERSON_NAME_AFTER_LABEL_RE)) {
+    const label = m.groups?.label ?? "";
+    const name = m.groups?.name ?? "";
+    const at = (m.index ?? 0) + m[0].indexOf(label);
+    if (/^name$/i.test(label) && NOT_PERSON_LABEL_BEFORE_RE.test(text.slice(Math.max(0, at - 24), at))) continue;
+    const words = name.toLowerCase().split(/[ \t]+/);
+    if (words.some((w) => NOT_PERSON_NAME_WORDS.has(w))) continue;
+    const start = at;
+    names.push([start, (m.index ?? 0) + m[0].length]);
+  }
+  return names.length > 0 && anySpansWithinDistance(ids, names, maxDistance);
+}
+
 const STORE_SEND_SINGLE_PATTERNS: ReadonlyArray<{
   id: string;
   regex: RegExp;
@@ -749,14 +784,15 @@ export function checkStoreSendPatientData(text: string): PatientFilterResult {
       const tested = rule.id === "medicare_number" ? blankGithubRunIds(candidate) : candidate;
       if (rule.regex.test(tested)) {
         if (!notices.includes(rule.id)) notices.push(rule.id);
-        // Beside a labelled name, any of these identifies a patient, so it blocks (30 Dec 2026 review: NDIS, DVA,
-        // MHA and IHI numbers had no name check of their own).
+        // Beside a person's name, an NDIS, DVA, MHA or IHI number identifies a patient, so it blocks (30 Dec 2026
+        // review). Only a name after a patient label counts, so a heading such as "Re: Mental Health Act" or
+        // "Contact Name: Office Chief Psychiatrist" next to such a number still passes.
         if (
-          !reasons.includes(`name_plus_${rule.id}`) &&
-          (hasProximityMatch(tested, rule.regex, PATIENT_NAME_RE, S1A_PROXIMITY_CHARS) ||
-            hasProximityMatch(tested, rule.regex, LOWERCASE_LABELLED_NAME_RE, S1A_PROXIMITY_CHARS))
+          NAME_CHECKED_SINGLE_IDS.has(rule.id) &&
+          !reasons.includes("read_umrn_and_name") &&
+          !reasons.includes(`name_plus_${rule.id}`)
         ) {
-          addReason(`name_plus_${rule.id}`);
+          if (hasPersonNameNear(tested, rule.regex)) addReason(`name_plus_${rule.id}`);
         }
       }
     }

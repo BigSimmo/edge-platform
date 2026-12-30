@@ -334,4 +334,15 @@ describe("a name beside any single patient ID blocks; the ID alone is a notice (
       assert.equal(alone.blocked, false, `alone: ${text}`);
     }
   });
+
+  it("does not read a heading or a service contact as a name beside such a number", () => {
+    for (const text of [
+      "Re: Mental Health Act. Form 1A needs the person's details. MHA order ref: MHA-2026-01",
+      "Contact Name: Office Chief Psychiatrist. NDIS participant no: 123456789",
+      "Re: Service Agreement Template NDIS participant no: 123456789",
+    ]) {
+      const res = checkStoreSendPatientData(text);
+      assert.equal(res.blocked, false, `${text}: [${res.reasons.join(",")}]`);
+    }
+  });
 });
