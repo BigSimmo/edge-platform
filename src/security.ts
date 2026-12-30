@@ -608,8 +608,11 @@ function hasPersonNameNear(text: string, idRe: RegExp, maxDistance = S1A_PROXIMI
   for (const m of text.matchAll(STICKER_NAME_RE)) {
     if (m.index === undefined) continue;
     const surname = (m.groups?.surname ?? "").toLowerCase();
-    if (NOT_PERSON_NAME_WORDS.has(surname) || STICKER_NOT_SURNAME.has(surname)) continue;
-    if (!isPersonName(m.groups?.given ?? "", { allServiceWordsOnly: true })) continue;
+    // A surname can be a service word ("WARD, Jessica"), so only headings and acronyms are skipped here.
+    if (STICKER_NOT_SURNAME.has(surname)) continue;
+    // A ward or unit may follow the given name ("CITIZEN, Jane Ward 5A"), so only the first given word is checked.
+    const firstGiven = (m.groups?.given ?? "").split(/[ \t]+/)[0] ?? "";
+    if (!firstGiven || NOT_PERSON_NAME_WORDS.has(firstGiven.toLowerCase()) || PLACEHOLDER_NAME_WORDS.has(firstGiven.toLowerCase())) continue;
     names.push([m.index, m.index + m[0].length]);
   }
   return names.length > 0 && anySpansWithinDistance(ids, names, maxDistance);

@@ -341,6 +341,9 @@ describe("a name beside any single patient ID blocks; the ID alone is a notice (
       "CITIZEN, Jane NDIS participant no: 123456789",
       "patient: jane citizen DVA file no: WX123456",
       "QUENNETH, Zorblat IHI 800360 1234 5678 90",
+      "CITIZEN, Jane Ward 5A NDIS participant no: 123456789",
+      "SMITH, John Mental Health Unit NDIS participant no: 123456789",
+      "WARD, Jessica NDIS participant no: 123456789",
     ]) {
       assert.equal(checkStoreSendPatientData(text).blocked, true, text);
     }
