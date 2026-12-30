@@ -29,9 +29,35 @@ function withTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
 }
 
 async function readCapped(resp: Response, max: number): Promise<string | null> {
-  const text = await resp.text();
-  if (text.length > max) return null;
-  return text;
+  const declared = resp.headers.get("content-length")?.trim();
+  if (declared && /^\d+$/.test(declared) && Number(declared) > max) {
+    await resp.body?.cancel?.().catch(() => {});
+    return null;
+  }
+  if (!resp.body) {
+    const text = await resp.text();
+    return new TextEncoder().encode(text).byteLength > max ? null : text;
+  }
+  const reader = resp.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(total);
+  let off = 0;
+  for (const chunk of chunks) {
+    all.set(chunk, off);
+    off += chunk.byteLength;
+  }
+  return new TextDecoder().decode(all);
 }
 
 function ragFailedClosed(body: unknown): string | null {
