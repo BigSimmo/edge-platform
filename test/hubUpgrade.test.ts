@@ -93,6 +93,19 @@ describe("stale greying and panels", () => {
       agentsStale: 0, agentsFailing: 0, backupAgeHours: 46, backupMaxAgeHours: 192, estopStopped: false,
     });
     assert.equal(review.lines.find((l) => l.area === "Backups")?.status, "ok");
+    const mixed = [mk("snapshot-20261228-135849", 46), mk("paperclip-db-2026-12-28", 50)];
+    const mixedKinds = backupKinds(mixed, now);
+    assert.equal(mixedKinds.find((x) => x.kind === "snapshot")?.stale, false);
+    assert.equal(mixedKinds.find((x) => x.kind === "paperclip-db")?.stale, true);
+    const mixedReview = weeklyReview({
+      nowIso: new Date(now).toISOString(),
+      rules: { source: { state: "ok" }, totals: { files: 1, agents: 1, problems: 0 } } as any,
+      docs: { total: 1, overdue: 0, due_soon: 0 } as any,
+      threads: { known: true, total: 0, items: [], owners_connected: false },
+      agentsStale: 0, agentsFailing: 0, backupAgeHours: 46, backupMaxAgeHours: 192, backupKinds: mixedKinds, estopStopped: false,
+    });
+    assert.equal(mixedReview.lines.find((l) => l.area === "Backups")?.status, "bad");
+    assert.match(mixedReview.lines.find((l) => l.area === "Backups")?.text ?? "", /paperclip-db/);
     assert.equal(newestRegular([mk("before-5901fb6d", 1), mk("snapshot-20261219-193021", 135)])!.label, "snapshot-20261219-193021");
     assert.equal(newestRegular([mk("before-5901fb6d", 1)]), null);
     assert.equal(k[1].age_hours, 5);
