@@ -338,7 +338,7 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
       // Asleep is a grey display state, not proof of health: it never counts toward recovery, so sleeping alone
       // cannot close an error or silence incident.
       // The same goes for quiet with no work waiting: the hub has not seen the agent run.
-      const confirmedHealthy = statusHealthy && !silent && !heartbeatStale && !asleep && !quietNoWork && !outOfCredits;
+      const confirmedHealthy = statusHealthy && !silent && !heartbeatStale && !asleep && !quietNoWork && !outOfCredits && agentRes.cached !== true;
       if (heartbeatStale) {
         const context = workWaitingSince ? ` (no Paperclip run for waiting work${checkinFresh ? "; Hub check-in fresh" : ""})` : "";
         problems.push((heartbeatAgeMs !== null

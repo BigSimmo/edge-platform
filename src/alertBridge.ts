@@ -92,6 +92,13 @@ function slimAgent(a: Record<string, unknown>): Record<string, unknown> {
   for (const key of ["id", "name", "status", "lastHeartbeatAt", "role"] as const) {
     if (a[key] !== undefined) out[key] = a[key];
   }
+  const runtime = a.runtimeConfig;
+  if (runtime && typeof runtime === "object" && !Array.isArray(runtime)) {
+    const heartbeat = (runtime as { heartbeat?: unknown }).heartbeat;
+    if (heartbeat && typeof heartbeat === "object" && !Array.isArray(heartbeat) && "enabled" in heartbeat) {
+      out.runtimeConfig = { heartbeat: { enabled: (heartbeat as { enabled?: unknown }).enabled === true } };
+    }
+  }
   return out;
 }
 

@@ -49,6 +49,22 @@ describe("Paperclip agents last-known-good cache", () => {
     }
   });
 
+  it("keeps an on-demand heartbeat-disabled flag in the cache", async () => {
+    const store = kv();
+    const now = Date.parse("2026-12-30T01:00:00Z");
+    const live = env(async () => Response.json([{
+      id: "cd", name: "claude-duet", status: "idle",
+      runtimeConfig: { heartbeat: { enabled: false }, other: "drop-me" },
+    }]), store);
+    await listPaperclipAgents(live, now);
+    const down = env(async () => { throw new Error("timed out"); }, store);
+    const cached = await listPaperclipAgents(down, now + 1000);
+    assert.equal(cached.ok, true);
+    if (cached.ok) {
+      assert.deepEqual(cached.agents[0]?.runtimeConfig, { heartbeat: { enabled: false } });
+    }
+  });
+
   it("opens the circuit after consecutive failures and serves cache without calling Paperclip", async () => {
     const store = kv();
     const now = Date.parse("2026-12-30T01:00:00Z");
