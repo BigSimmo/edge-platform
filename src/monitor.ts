@@ -5,7 +5,7 @@ import { ensureOpsSchema, logMonitorHistory } from "./opsDb";
 import { HELD_BY_STOP_ERROR, heldByStop, readStopGate } from "./estop";
 import { bridgeInboxAlerts, tellStuckAlerts, type BridgeRunResult } from "./alertBridge";
 import { collectHealth, evaluateHealthAlerts, type HealthAlertRun } from "./health";
-import { isHealthOnly } from "./alertEvents";
+import { buildExpiredInboxAlert, isHealthOnly } from "./alertEvents";
 import { runFunctionalProbes } from "./functionalProbes";
 import { runRepairThenAlert } from "./incidents";
 import { isRetiredMonitorTarget } from "./monitorStatus";
@@ -784,6 +784,11 @@ export async function drainExpiredInboxItems(
       console.log(
         `[inbox-ttl] Drained ${res.drained} expired inbox item(s) older than ${ttlHours}h (cutoff=${res.cutoffIso})`,
       );
+      try {
+        await state.recordAlertEvent(buildExpiredInboxAlert(res.drained, options.nowMs ?? Date.now()), { suppressRepeatOpen: true });
+      } catch (err) {
+        console.log(`[inbox-ttl] expiry alert failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
     return res;
   }

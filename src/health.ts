@@ -9,7 +9,7 @@ import { listPaperclipAgents, paperclipRunReader } from "./alertBridge";
 import { failuresBeforeAlert, PC_LINK_TARGETS, pcLinkDown } from "./pcLink";
 import { lastChangeLine } from "./lastChange";
 import { PAPERCLIP_CACHE_MAX_AGE_MS, readPaperclipIssueCache, type PaperclipIssueCache } from "./paperclipIssueCache";
-import { buildStalledInboxAlert, INBOX_STALLED_MINUTES, isHealthOnly, isAlertsToPaperclipEnabled, type AlertEventInput } from "./alertEvents";
+import { buildExpiredInboxAlert, buildStalledInboxAlert, INBOX_STALLED_MINUTES, isHealthOnly, isAlertsToPaperclipEnabled, type AlertEventInput } from "./alertEvents";
 
 /** Read-only health aggregate + Paperclip alert issues for sustained problems (JOSA-653). */
 
@@ -409,8 +409,9 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
   const queued = summary.inboxQueued;
   const overLimit = queued > HEALTH_BACKLOG_MAX;
   if (overLimit) problems.push(`inbox backlog ${queued}`);
-  if (stalledWithoutAttempts) problems.push(`inbox stalled without attempts: ${stalledWithoutAttempts}`);
   if (stalledDeliverable) problems.push(`deliverable inbox stalled without attempts: ${stalledDeliverable} (Paperclip/PC mail; PC offline leaves pc-mail-cmd at 0 attempts)`);
+  const expiredTtl = summaryRes.ok ? (summary.inboxExpired ?? 0) : 0;
+  if (expiredTtl > 0) problems.push(`inbox expired_ttl: ${expiredTtl} notice(s) expired unacknowledged`);
   if (deadLetterBacklog) problems.push(`dead-letter queue backlog: ${deadLetterBacklog}`);
 
   // Preserve the scheduler's existing transition thresholds. All read-only
@@ -584,8 +585,11 @@ export async function evaluateHealthAlerts(env: Env, report: HealthReport, nowMs
   const state = getHubState(env);
   const events: AlertEventInput[] = [];
   // In health-only mode the DO records this incident atomically with the drain.
-  if (!isHealthOnly(env) && report.inbox.stalledWithoutAttempts != null) {
-    events.push(buildStalledInboxAlert(report.inbox.stalledWithoutAttempts, nowMs, false));
+  if (!isHealthOnly(env) && report.inbox.stalledDeliverable != null) {
+    events.push(buildStalledInboxAlert(report.inbox.stalledDeliverable, nowMs, false));
+  }
+  if (!isHealthOnly(env) && report.inbox.expiredTtl != null) {
+    events.push(buildExpiredInboxAlert(report.inbox.expiredTtl, nowMs));
   }
   for (const c of checks) {
     const base = { sourceKey: c.key, kind: "health" as const, priority: "high" as const };

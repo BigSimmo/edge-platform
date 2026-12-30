@@ -100,6 +100,21 @@ describe("agent brief", () => {
     assert.ok(json.includes('"by_status":{"in_review":2,"done":1}'));
   });
 
+  it("collapses identical waiting-on-you alerts into one row with a count", async () => {
+    const summary = await buildHubSummary(makeEnv(), NOW);
+    const fake = {
+      ...summary,
+      needs_you: {
+        items: Array.from({ length: 12 }, (_, i) => ({ id: `task-${i}`, kind: "waiting_you", sev: "need", title: `Paperclip task JOSA-${i} is waiting on you`, detail: "", since: null })),
+        total: 12, hidden: 0,
+      },
+    } as unknown as Awaited<ReturnType<typeof buildHubSummary>>;
+    const brief = buildAgentBrief(fake, health);
+    assert.equal(brief.needs_you.items.length, 1);
+    assert.equal(brief.needs_you.items[0]?.count, 12);
+    assert.equal(brief.needs_you.items[0]?.title, "12 tasks waiting on you");
+  });
+
   it("does not call an unknown waiting list a task waiting on you", async () => {
     const summary = await buildHubSummary(makeEnv(), NOW);
     const fake = { ...summary, needs_you: { items: [{ id: "waiting-unknown", kind: "waiting_you", sev: "warn", title: "Tasks waiting on you: unknown", detail: "", since: null }], total: 1, hidden: 0 } } as unknown as Awaited<ReturnType<typeof buildHubSummary>>;

@@ -984,6 +984,7 @@ describe("JOSA-877 inbox and PC health", () => {
       .run("unconfirmed-telegram", now);
     await f.state.enqueueItem({ id: "unverified", source: "github", target: "inbox", title: "Synthetic", body: "Synthetic" });
     await f.state.enqueueItem({ id: "explicit-delivery", source: "github", target: "paperclip", title: "Synthetic", body: "Synthetic" });
+    f.setCreatedAt("explicit-delivery", new Date(now - 31 * 60_000).toISOString());
     await f.state.enqueueItem({ id: "older-audited", source: "github", target: "inbox", title: "Synthetic", body: "Synthetic" });
     f.env.OPS_DB = {
       prepare: (sql: string) => ({
@@ -1017,7 +1018,7 @@ describe("JOSA-877 inbox and PC health", () => {
       const posts = calls.filter((call) => call.method === "POST" && call.path.endsWith("/issues"));
       const inboxPosts = posts.filter((call) => call.body.title === "Edge Hub inbox stalled");
       assert.equal(inboxPosts.length, 1);
-      assert.match(inboxPosts[0].body.description, /2 items have been queued for more than 30 minutes with zero delivery attempts/);
+      assert.match(inboxPosts[0].body.description, /1 deliverable item \(Paperclip or PC mail\) has been queued for more than 30 minutes with zero delivery attempts/);
       assert.ok(posts.every((call) => !/CI failing|inbox text is never trusted/.test(JSON.stringify(call.body))));
       // The legacy CI event is kept (never deleted) but recorded as skipped: health-only will never bridge it.
       assert.ok((f.db.prepare("SELECT source_key FROM alert_events WHERE status = 'skipped'").all() as Array<{ source_key: string }>).some((row) => row.source_key.startsWith("ci-legacy:")));

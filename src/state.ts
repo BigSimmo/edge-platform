@@ -550,11 +550,15 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
   }
 
   /** Deliverable rows only: paperclip / pc-mail-cmd with zero attempts. Plain `inbox` notices have no consumer. */
-  async countStalledDeliverableInbox(cutoffIso: string): Promise<number> {
+  private countStalledDeliverableInboxSync(cutoffIso: string): number {
     return Number(this.ctx.storage.sql.exec<{ c: number }>(
       "SELECT COUNT(*) AS c FROM inbox_items WHERE status = 'queued' AND attempts = 0 AND target IN ('paperclip','pc-mail-cmd') AND created_at < ?",
       cutoffIso,
     ).one().c);
+  }
+
+  async countStalledDeliverableInbox(cutoffIso: string): Promise<number> {
+    return this.countStalledDeliverableInboxSync(cutoffIso);
   }
 
   /** Retain inbox and alert records. Watch the queue atomically so a concurrent drain cannot hide a stall. */
@@ -585,7 +589,7 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
     return this.ctx.storage.transactionSync(() => {
       const nowMs = Date.now();
       const cutoffIso = new Date(nowMs - INBOX_STALLED_MINUTES * 60_000).toISOString();
-      this.insertAlertEventSync(buildStalledInboxAlert(this.countStalledInboxSync(cutoffIso), nowMs, true),
+      this.insertAlertEventSync(buildStalledInboxAlert(this.countStalledDeliverableInboxSync(cutoffIso), nowMs, true),
         { suppressRepeatOpen: true });
       this.ctx.storage.sql.exec(
         `UPDATE inbox_items SET status = 'archived'

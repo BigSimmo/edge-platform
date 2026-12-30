@@ -17,13 +17,39 @@ function cap<T>(list: readonly T[]): { items: T[]; more: number } {
   return { items: list.slice(0, BRIEF_MAX_ITEMS), more: Math.max(0, list.length - BRIEF_MAX_ITEMS) };
 }
 
+type BriefNeed = { title: string; kind: string; sev: string; since: string | null; count: number };
+
+/** One brief row per distinct cause. Identical waiting-on-you rows collapse to a count. */
+export function collapseNeedsYouForBrief(
+  items: ReadonlyArray<{ id: string; kind: string; sev: string; title: string; since: string | null }>,
+): BriefNeed[] {
+  const out: BriefNeed[] = [];
+  const index = new Map<string, number>();
+  for (const n of items) {
+    const waiting = n.kind === "waiting_you" && n.id !== "waiting-unknown";
+    const title = waiting ? "Task waiting on you" : s(n.title, 80);
+    const key = waiting ? "waiting_you" : `${n.kind}:${title}`;
+    const existing = index.get(key);
+    if (existing !== undefined) {
+      const row = out[existing];
+      row.count += 1;
+      if (waiting) row.title = `${row.count} tasks waiting on you`;
+      if (n.since && (!row.since || n.since < row.since)) row.since = n.since;
+      continue;
+    }
+    index.set(key, out.length);
+    out.push({ title, kind: n.kind, sev: n.sev, since: n.since, count: 1 });
+  }
+  return out;
+}
+
 /** Pure: shrink a hub summary + health report into the brief. */
 export function buildAgentBrief(summary: Summary, health: Pick<HealthReport, "ok" | "problems">) {
   const t = summary.tiles;
   const all = t.agents.items;
   const notable = all.filter((a) => a.observed === "stale" || a.observed === "fail");
   const agents = cap(notable.map((a) => ({ id: s(a.agent, 48), observed: a.observed, age_min: a.age_min, lane: s(a.lane, 16) })));
-  const needs = cap(summary.needs_you.items.map((n) => ({ title: n.kind === "waiting_you" && n.id !== "waiting-unknown" ? "Task waiting on you" : s(n.title, 80), kind: n.kind, sev: n.sev, since: n.since })));
+  const needs = cap(collapseNeedsYouForBrief(summary.needs_you.items));
   const problems = cap(health.problems.map((p) => s(p, 120)));
   const kinds = cap(t.backups.kinds.map((k) => ({ kind: s(k.kind, 40), age_hours: k.age_hours })));
   const rules = t.rules;

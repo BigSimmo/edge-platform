@@ -63,8 +63,10 @@ export function switchboardPanel(
 
 export const BACKUP_MAX_AGE_H = 36;
 export const WEEKLY_BACKUP_MAX_AGE_H = 192;
-/** Weekly backup kinds get an 8-day window (7 days + 24 h grace); everything else uses 36 h. */
-export const backupMaxAgeHours = (kind: string): number => (/(^|-)weekly(-|$)/.test(kind) ? WEEKLY_BACKUP_MAX_AGE_H : BACKUP_MAX_AGE_H);
+/** Weekly backup kinds get an 8-day window (7 days + 24 h grace); everything else uses 36 h.
+ * Edge Hub encrypted snapshots are labelled `snapshot-YYYYMMDD-HHMMSS` by the weekly PC task. */
+export const backupMaxAgeHours = (kind: string): number =>
+  (/(^|-)weekly(-|$)/.test(kind) || kind === "snapshot" ? WEEKLY_BACKUP_MAX_AGE_H : BACKUP_MAX_AGE_H);
 const SEV_RANK: Record<NeedSev, number> = { bad: 0, need: 1, warn: 2 };
 const MAX_ITEMS = 24;
 const MAX_RULES = 6;

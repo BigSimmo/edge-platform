@@ -39,8 +39,20 @@ export function buildStalledInboxAlert(count: number, nowMs: number, healthOnly:
     eventId: `${sourceKey}:${op}:${nowMs}`, sourceKey, op, kind: "health", priority: "high",
     title: "Edge Hub inbox stalled",
     detail: count > 0
-      ? `${count} items have been queued for more than ${INBOX_STALLED_MINUTES} minutes with zero delivery attempts. Check the inbox drain and delivery routes. Plain inbox notices have no consumer; paperclip/pc-mail-cmd stay at 0 attempts when Paperclip or the PC tunnel is down.`
-      : "No queued items older than 30 minutes remain without a delivery attempt.",
+      ? `${count} deliverable item${count === 1 ? "" : "s"} (Paperclip or PC mail) ${count === 1 ? "has" : "have"} been queued for more than ${INBOX_STALLED_MINUTES} minutes with zero delivery attempts. Check the inbox drain and delivery routes. Plain inbox notices have no consumer and are not counted here.`
+      : "No deliverable queued items older than 30 minutes remain without a delivery attempt.",
+  };
+}
+
+export function buildExpiredInboxAlert(count: number, nowMs: number): AlertEventInput {
+  const sourceKey = "inbox-expired-ttl";
+  const op = count > 0 ? "open" : "resolve";
+  return {
+    eventId: `${sourceKey}:${op}:${nowMs}`, sourceKey, op, kind: "health", priority: "medium",
+    title: "Edge Hub inbox items expired",
+    detail: count > 0
+      ? `${count} plain inbox notice(s) expired after 48 hours without being acknowledged. Deliverable Paperclip and PC-mail items are not expired by this drain.`
+      : "No inbox notices expired in the latest drain.",
   };
 }
 

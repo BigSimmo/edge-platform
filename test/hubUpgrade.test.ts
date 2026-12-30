@@ -80,6 +80,10 @@ describe("stale greying and panels", () => {
     const k = backupKinds([mk("paperclip-db-2026-12-19", 5), mk("paperclip-db-2026-12-18", 29), mk("hermes-vault-2026-12-15", 171), mk("before-5901fb6d", 1), mk("weekly-edge-backup-test", 1)], now);
     // A stale daily copy stays stale. A copy taken before a change, or a test, is not a regular one.
     assert.deepEqual(k.map((x) => [x.kind, x.stale]), [["hermes-vault", true], ["paperclip-db", false]]);
+    const snap = backupKinds([mk("snapshot-20261228-135849", 46)], now);
+    assert.equal(snap[0]?.kind, "snapshot");
+    assert.equal(snap[0]?.max_age_hours, 192);
+    assert.equal(snap[0]?.stale, false);
     assert.equal(newestRegular([mk("before-5901fb6d", 1), mk("snapshot-20261219-193021", 135)])!.label, "snapshot-20261219-193021");
     assert.equal(newestRegular([mk("before-5901fb6d", 1)]), null);
     assert.equal(k[1].age_hours, 5);
