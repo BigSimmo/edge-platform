@@ -26,6 +26,7 @@ export const READONLY_PC_COMMANDS = new Set<ReadonlyPcCommandName>([
 const BASE_READ_TOOLS = [
   "edge_status",
   "edge_brief",
+  "edge_command_digest",
   "estate_health_summary",
   "edge_monitor_check",
   "edge_inbox_list",

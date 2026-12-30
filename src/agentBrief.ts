@@ -8,9 +8,9 @@ import { redactSecrets } from "./security";
 import type { Env } from "./types";
 
 export const BRIEF_MAX_ITEMS = 10;
+export const PAPERCLIP_ISSUE_BASE = "https://paperclip.joshsimpson.me/JOSA/issues/";
 
 type Summary = Awaited<ReturnType<typeof buildHubSummary>>;
-type NeedRow = { id: string; kind: string; sev: string; title: string; since: string | null };
 
 const s = (v: unknown, n = 80): string => redactSecrets(String(v ?? "")).replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, n);
 
@@ -18,28 +18,56 @@ function cap<T>(list: readonly T[]): { items: T[]; more: number } {
   return { items: list.slice(0, BRIEF_MAX_ITEMS), more: Math.max(0, list.length - BRIEF_MAX_ITEMS) };
 }
 
-type BriefNeed = { title: string; kind: string; sev: string; since: string | null; count: number };
+function josaFromNeedId(id: string): string | null {
+  const m = /^task-([a-z]+-\d+)$/i.exec(id);
+  return m ? m[1].toUpperCase() : null;
+}
 
-/** One brief row per distinct cause. Identical waiting-on-you rows collapse to a count. */
-export function collapseNeedsYouForBrief(
-  items: ReadonlyArray<{ id: string; kind: string; sev: string; title: string; since: string | null }>,
-): BriefNeed[] {
-  const out: BriefNeed[] = [];
-  const index = new Map<string, number>();
-  for (const n of items) {
-    const waiting = n.kind === "waiting_you" && n.id !== "waiting-unknown";
-    const title = waiting ? "Task waiting on you" : s(n.title, 80);
-    const key = waiting ? "waiting_you" : `${n.kind}:${title}`;
-    const existing = index.get(key);
-    if (existing !== undefined) {
-      const row = out[existing];
-      row.count += 1;
-      if (waiting) row.title = `${row.count} tasks waiting on you`;
-      if (n.since && (!row.since || n.since < row.since)) row.since = n.since;
+function briefNeed(n: Summary["needs_you"]["items"][number]) {
+  if (n.kind === "waiting_you" && n.id !== "waiting-unknown") {
+    const josa = josaFromNeedId(n.id);
+    return {
+      id: s(n.id, 40),
+      josa,
+      title: josa ? `Paperclip task ${josa} is waiting on you` : "Task waiting on you",
+      link: josa ? `${PAPERCLIP_ISSUE_BASE}${josa}` : null,
+      kind: n.kind,
+      sev: n.sev,
+      since: n.since,
+    };
+  }
+  return { id: s(n.id, 40), title: s(n.title, 80), kind: n.kind, sev: n.sev, since: n.since };
+}
+
+/** Collapse a burst of identical waiting-on-you rows into one grouped item, keeping severity order. */
+function groupNeeds(items: Summary["needs_you"]["items"]) {
+  const waitingIdx = items
+    .map((n, i) => (n.kind === "waiting_you" && n.id !== "waiting-unknown" ? i : -1))
+    .filter((i) => i >= 0);
+  if (waitingIdx.length <= 1) return items.map(briefNeed);
+  const waiting = waitingIdx.map((i) => items[i]);
+  const ids = waiting.map((n) => josaFromNeedId(n.id)).filter((id): id is string => Boolean(id));
+  const grouped = {
+    id: "waiting-you-group",
+    title: `${waiting.length} tasks waiting on you`,
+    kind: "waiting_you" as const,
+    sev: waiting[0]?.sev ?? "need",
+    since: waiting.map((n) => n.since).filter(Boolean).sort()[0] ?? null,
+    count: waiting.length,
+    ids,
+    links: ids.map((id) => `${PAPERCLIP_ISSUE_BASE}${id}`),
+  };
+  const out: Array<ReturnType<typeof briefNeed> | typeof grouped> = [];
+  let placed = false;
+  for (let i = 0; i < items.length; i++) {
+    if (waitingIdx.includes(i)) {
+      if (!placed) {
+        out.push(grouped);
+        placed = true;
+      }
       continue;
     }
-    index.set(key, out.length);
-    out.push({ title, kind: n.kind, sev: n.sev, since: n.since, count: 1 });
+    out.push(briefNeed(items[i]));
   }
   return out;
 }
@@ -50,9 +78,9 @@ export function buildAgentBrief(summary: Summary, health: Pick<HealthReport, "ok
   const all = t.agents.items;
   const notable = all.filter((a) => a.observed === "stale" || a.observed === "fail");
   const agents = cap(notable.map((a) => ({ id: s(a.agent, 48), observed: a.observed, age_min: a.age_min, lane: s(a.lane, 16) })));
-  // Collapse the full actionable list. The hub page's 24-row slice is display-only and must not shrink the brief count.
+  // Group the full actionable list. The hub page's 24-row slice is display-only and must not shrink the brief count.
   const source = Array.isArray(summary.needs_you_all) ? summary.needs_you_all : summary.needs_you.items;
-  const needs = cap(collapseNeedsYouForBrief(source as NeedRow[]));
+  const needs = cap(groupNeeds(source as Summary["needs_you"]["items"]));
   const problems = cap(health.problems.map((p) => s(p, 120)));
   const kinds = cap(t.backups.kinds.map((k) => ({ kind: s(k.kind, 40), age_hours: k.age_hours })));
   const rules = t.rules;

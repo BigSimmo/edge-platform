@@ -47,7 +47,9 @@ before(() => {
 });
 after(() => fetchMock?.mock.restore());
 function mkEnv(extra: Record<string, unknown> = {}) {
-  return { OAUTH_KV: memKV(), EDGE_HUB_TOKEN: MAIN, ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: AUD, HUB_ACCESS_AUD: AUD, ...extra } as unknown as Env;
+  return { OAUTH_KV: memKV(), EDGE_HUB_TOKEN: MAIN, ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: AUD, HUB_ACCESS_AUD: AUD,
+    // GET /api/estop reads the newest-stop note too, and counts as stopped when it can't.
+    HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null }) }, ...extra } as unknown as Env;
 }
 function call(e: Env, path: string, opts: { token?: string | null; method?: string; body?: unknown; host?: string; ct?: string; access?: boolean; extra?: Record<string, string> } = {}) {
   const method = opts.method ?? "POST";

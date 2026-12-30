@@ -867,6 +867,7 @@ export function hubHostRouteAllowed(method: string, path: string): boolean {
     path === "/hub" ||
     isHubV2Path(path) ||
     path === "/hub-api/summary" ||
+    path === "/hub-api/digest" ||
     path === "/hub-api/v3" ||
     path === "/hub-api/ledger" ||
     path === ALERTS_PAGE_PATH ||

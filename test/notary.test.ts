@@ -876,6 +876,10 @@ it("measures MAX_PARSE_BYTES in UTF-8 bytes rather than UTF-16 code units", asyn
     assert.ok(body.length < 4 * 1024 * 1024);
     assert.ok(Buffer.byteLength(body, "utf8") > 4 * 1024 * 1024);
     await notarise(n.env, BOT, "sendMessage", body, T0);
-    assert.deepEqual(n.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all(), []);
+    assert.deepEqual(n.db.prepare("SELECT * FROM notary_asks").all(), []);
+    assert.deepEqual(
+      n.db.prepare("SELECT bot_id, code FROM notary_events").all().map((r) => ({ ...(r as Record<string, unknown>) })),
+      [{ bot_id: BOT, code: "body-too-large" }],
+    );
   } finally { n.restore(); }
 });
