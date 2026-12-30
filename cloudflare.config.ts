@@ -24,6 +24,11 @@ function gitRun(args: string): string {
 const canaryHost = (globalThis as { process?: { env: Record<string, string | undefined> } })
   .process?.env.CLOUD_RULES_CANARY_HOST?.trim() || "hermes-cloud";
 
+// Enables the private R2 Paperclip runtime pulse in collectHealth ("enabled"). Defaults to "off" so deploys
+// without the variable fail safe; set PAPERCLIP_RUNTIME_PULSE=enabled at deploy time to opt in.
+const pulseMode = (globalThis as { process?: { env: Record<string, string | undefined> } })
+  .process?.env.PAPERCLIP_RUNTIME_PULSE?.trim() || "off";
+
 const buildInfo = resolveBuildInfo(
   (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {},
   gitRun,
@@ -86,6 +91,17 @@ export default defineConfig({
       HEALTHCHECKS_HUB_PING_URL: bindings.secret(),
       NOTION_SEARCH_TOKEN: bindings.secret(),
       HUB_REGISTRY_CHECKS: bindings.secret(),
+      // Live scoped-key and approval-key secret references only (never commit values here).
+      EDGE_CLIENT_TOKENS: bindings.secret(),
+      HUB_CHECKIN_KEYS: bindings.secret(),
+      HUB_ASK_KEYS: bindings.secret(),
+      HUB_VOICE_KEYS: bindings.secret(),
+      HUB_TEXT_KEYS: bindings.secret(),
+      HUB_RECEIPT_KEYS: bindings.secret(),
+      HUB_READ_KEYS: bindings.secret(),
+      APPROVAL_PUBLIC_KEYS: bindings.secret(),
+      APPROVAL_CLAIM_KEYS: bindings.secret(),
+      PAPERCLIP_RUNTIME_PULSE: bindings.text(pulseMode),
       SS_EDGE_HUB_TOKEN: bindings.secretsStoreSecret({
         storeId: "9b61e2a4c79046099a180290bca6dfcb",
         secretName: "EDGE_HUB_TOKEN",

@@ -406,8 +406,8 @@ describe("search_everywhere: isolation, ESTOP and audit", () => {
 });
 
 describe("search_everywhere: MCP wiring and client allow-list", () => {
-  const searchOnlyClients: ClientProfileId[] = ["hermes-cloud-search", "openclaw-search", "dot-search", "grok-search"];
-  const cloudClients: ClientProfileId[] = ["hermes-cloud", "openclaw", "dot", "grok", ...searchOnlyClients];
+  const searchOnlyClients: ClientProfileId[] = ["hermes-cloud-search", "openclaw-search", "dot-search", "grok-search", "antigravity-cloud-search"];
+  const cloudClients: ClientProfileId[] = ["hermes-cloud", "openclaw", "dot", "grok", "antigravity-cloud", ...searchOnlyClients];
 
   it("search-only labels add only search_everywhere to what an unlabelled caller gets (no mail, no PC command)", () => {
     for (const c of searchOnlyClients) {

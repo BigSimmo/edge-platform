@@ -6,6 +6,7 @@ import { HELD_BY_STOP_ERROR, heldByStop, readStopGate } from "./estop";
 import { bridgeInboxAlerts, tellStuckAlerts, type BridgeRunResult } from "./alertBridge";
 import { collectHealth, evaluateHealthAlerts, type HealthAlertRun } from "./health";
 import { isHealthOnly } from "./alertEvents";
+import { runFunctionalProbes } from "./functionalProbes";
 import { runRepairThenAlert } from "./incidents";
 import { isRetiredMonitorTarget } from "./monitorStatus";
 import { PC_LINK_TARGETS, failuresBeforeAlert } from "./pcLink";
@@ -835,7 +836,10 @@ export async function runMonitorCycle(
   failedJobs: string[];
 }> {
   const targets = await buildMonitorTargetsAsync(env);
-  const results = await Promise.all(targets.map((t) => probeEndpoint(t, env)));
+  const results = [
+    ...(await Promise.all(targets.map((t) => probeEndpoint(t, env)))),
+    ...(await runFunctionalProbes(env)),
+  ];
   const state = getHubState(env);
   const alertsSent: string[] = [];
   // Under ESTOP (or an unreadable ESTOP state) the engine does not act, so the old transition alerts stay on:

@@ -46,7 +46,11 @@ export async function loadHubV2(env: Env, path: string, nonce: string, pinned = 
   try {
     const page = await readKey(env, HUB_V2_PAGE_KEY);
     if (!page || (await sha256Hex(page)) !== pinned) return null;
-    return page.replaceAll(HUB_V2_NONCE_MARK, nonce);
+    // The pinned template predates Access protection for the manifest. Change only its local link.
+    return page.replaceAll(HUB_V2_NONCE_MARK, nonce).replace(
+      '<link rel="manifest" href="/manifest.webmanifest">',
+      '<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">',
+    );
   } catch {
     return null;
   }

@@ -693,7 +693,7 @@ describe("hub host", () => {
     assert.match(html, /apple-mobile-web-app-capable/);
     assert.match(html, /black-translucent/);
     assert.match(html, /viewport-fit=cover/);
-    assert.match(html, /rel="manifest"/);
+    assert.ok(html.includes('<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">'));
     assert.match(html, /\/sw\.js/);
     assert.match(html, /data-who="josh@example\.com"/);
   });
