@@ -454,10 +454,18 @@ export async function buildHubSummary(env: Env, nowMs = Date.now(), owner = fals
   };
 
   const stuckV = stuckRes.value;
-  const inbox: Tile & { queued: number | null; stuck: { count: number | null; oldest_age_min: number | null }; stuck_breakdown: InboxStuckBreakdown | null } = {
-    ok: summary.value !== null && (summary.value.inboxQueued ?? 0) <= 50 && stuckV?.count === 0,
+  const deadLetterBacklog = await Promise.resolve()
+    .then(async () => {
+      const count = (await env.RECOVERY_QUEUE?.metrics?.())?.backlogCount;
+      return typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : null;
+    })
+    .catch(() => null);
+  const inbox: Tile & { queued: number | null; expired_ttl: number | null; dead_letter: number | null; stuck: { count: number | null; oldest_age_min: number | null }; stuck_breakdown: InboxStuckBreakdown | null } = {
+    ok: summary.value !== null && (summary.value.inboxQueued ?? 0) <= 50 && stuckV?.count === 0 && (deadLetterBacklog ?? 0) === 0,
     as_of: nowIso,
     queued: summary.value?.inboxQueued ?? null,
+    expired_ttl: summary.value && "inboxExpired" in summary.value ? (summary.value.inboxExpired ?? null) : null,
+    dead_letter: deadLetterBacklog,
     // null = the check failed; never report that as 0 stuck.
     stuck: { count: stuckV?.count ?? null, oldest_age_min: stuckV?.oldestAgeMs == null ? null : Math.round(stuckV.oldestAgeMs / 60000) },
     stuck_breakdown: stuckV?.breakdown ?? null,
