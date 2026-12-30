@@ -21,5 +21,6 @@ describe("command digest", () => {
     assert.match(digest.text, /Edge Hub digest/);
     assert.match(digest.text, /Needs you:/);
     assert.equal(typeof digest.needs_you, "number");
+    assert.ok(!digest.text.includes("SECRET-ISSUE-TITLE"));
   });
 });

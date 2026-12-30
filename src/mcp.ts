@@ -502,7 +502,7 @@ async function executeTool(
       return await getAgentBrief(env);
 
     case "edge_command_digest":
-      return await buildCommandDigest(env);
+      return await buildCommandDigest(env, Date.now(), false);
 
     case "edge_checkin": {
       const row = await recordCheckin(env, validateCheckin(args as Record<string, unknown>));

@@ -24,13 +24,13 @@ export interface CommandDigest {
   waiting_ids: string[];
 }
 
-export async function buildCommandDigest(env: Env, nowMs = Date.now()): Promise<CommandDigest> {
+export async function buildCommandDigest(env: Env, nowMs = Date.now(), ownerTitles = false): Promise<CommandDigest> {
   const [summary, health] = await Promise.all([
-    buildHubSummary(env, nowMs, true),
+    buildHubSummary(env, nowMs, ownerTitles),
     collectHealth(env, { nowMs, persist: false }),
   ]);
   const waiting = summary.needs_you.waiting;
-  const tasks = summary.owner_tasks?.items?.filter((t) => !t.parked) ?? [];
+  const tasks = ownerTitles ? (summary.owner_tasks?.items?.filter((t) => !t.parked) ?? []) : [];
   const lines: string[] = [];
   lines.push(`Edge Hub digest ${new Date(nowMs + AWST_OFFSET_MS).toISOString().slice(0, 16).replace("T", " ")} AWST`);
   lines.push(health.ok && summary.ok ? "Status: ok" : "Status: needs attention");
@@ -40,13 +40,14 @@ export async function buildCommandDigest(env: Env, nowMs = Date.now()): Promise<
   else if (waiting.count === 0) lines.push("Waiting tasks: none");
   else {
     lines.push(`Waiting tasks: ${waiting.count}`);
-    for (const task of tasks.slice(0, MAX_LINES)) {
-      const id = clean(task.id, 24);
-      const title = task.title ? clean(task.title, 70) : "title withheld";
-      lines.push(`- ${id} ${title}`);
-      lines.push(`  ${ISSUE_BASE}${id}`);
+    const rows = ownerTitles
+      ? tasks.map((t) => ({ id: clean(t.id, 24), title: t.title ? clean(t.title, 70) : "title withheld" }))
+      : (waiting.ids ?? []).map((id) => ({ id: clean(id, 24), title: "" }));
+    for (const task of rows.slice(0, MAX_LINES)) {
+      lines.push(task.title ? `- ${task.id} ${task.title}` : `- ${task.id}`);
+      lines.push(`  ${ISSUE_BASE}${task.id}`);
     }
-    if (tasks.length > MAX_LINES) lines.push(`- +${tasks.length - MAX_LINES} more`);
+    if (rows.length > MAX_LINES) lines.push(`- +${rows.length - MAX_LINES} more`);
   }
   const stale = summary.tiles.agents.items.filter((a) => a.observed === "stale" || a.observed === "fail").slice(0, 6);
   if (stale.length) lines.push(`Agents: ${stale.map((a) => `${clean(a.agent, 24)} ${a.observed}`).join(", ")}`);
@@ -72,7 +73,7 @@ function morningDue(nowMs: number): boolean {
 }
 
 export async function sendCommandDigest(env: Env, nowMs = Date.now()): Promise<{ sent: boolean; digest: CommandDigest }> {
-  const digest = await buildCommandDigest(env, nowMs);
+  const digest = await buildCommandDigest(env, nowMs, true);
   const sent = await sendTelegramMessage(env, digest.text);
   return { sent: sent.ok, digest };
 }

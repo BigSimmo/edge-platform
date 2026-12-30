@@ -115,7 +115,7 @@ export default {
       if ((method === "GET" || method === "HEAD") && path === "/hub-api/digest") {
         const auth = await verifyHubAuth(request, env);
         if (auth instanceof Response) return auth;
-        return jsonResponse(await buildCommandDigest(env));
+        return jsonResponse(await buildCommandDigest(env, Date.now(), true));
       }
       // Manifest and icons hold no data and are fetched by iOS without cookies, so they skip auth.
       if (HUB_PUBLIC_ASSET_PATHS.has(path)) return servePwaAsset(path, host, method) ?? jsonResponse({ error: "not_found" }, 404);
@@ -265,7 +265,7 @@ export default {
     }
 
     if (method === "GET" && path === "/api/digest") {
-      return jsonResponse(await buildCommandDigest(env));
+      return jsonResponse(await buildCommandDigest(env, Date.now(), false));
     }
 
     if (method === "POST" && path === "/api/digest/send") {

@@ -39,11 +39,13 @@ function briefNeed(n: Summary["needs_you"]["items"][number]) {
   return { id: s(n.id, 40), title: s(n.title, 80), kind: n.kind, sev: n.sev, since: n.since };
 }
 
-/** Collapse a burst of identical waiting-on-you rows into one grouped item. */
+/** Collapse a burst of identical waiting-on-you rows into one grouped item, keeping severity order. */
 function groupNeeds(items: Summary["needs_you"]["items"]) {
-  const waiting = items.filter((n) => n.kind === "waiting_you" && n.id !== "waiting-unknown");
-  const rest = items.filter((n) => !(n.kind === "waiting_you" && n.id !== "waiting-unknown")).map(briefNeed);
-  if (waiting.length <= 1) return [...waiting.map(briefNeed), ...rest];
+  const waitingIdx = items
+    .map((n, i) => (n.kind === "waiting_you" && n.id !== "waiting-unknown" ? i : -1))
+    .filter((i) => i >= 0);
+  if (waitingIdx.length <= 1) return items.map(briefNeed);
+  const waiting = waitingIdx.map((i) => items[i]);
   const ids = waiting.map((n) => josaFromNeedId(n.id)).filter((id): id is string => Boolean(id));
   const grouped = {
     id: "waiting-you-group",
@@ -55,7 +57,19 @@ function groupNeeds(items: Summary["needs_you"]["items"]) {
     ids,
     links: ids.map((id) => `${PAPERCLIP_ISSUE_BASE}${id}`),
   };
-  return [grouped, ...rest];
+  const out: Array<ReturnType<typeof briefNeed> | typeof grouped> = [];
+  let placed = false;
+  for (let i = 0; i < items.length; i++) {
+    if (waitingIdx.includes(i)) {
+      if (!placed) {
+        out.push(grouped);
+        placed = true;
+      }
+      continue;
+    }
+    out.push(briefNeed(items[i]));
+  }
+  return out;
 }
 
 /** Pure: shrink a hub summary + health report into the brief. */

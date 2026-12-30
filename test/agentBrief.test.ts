@@ -123,6 +123,25 @@ describe("agent brief", () => {
     assert.ok(!JSON.stringify(brief).includes("SECRET-ISSUE-TITLE"));
   });
 
+  it("does not let a waiting-task group jump ahead of a bad fault", async () => {
+    const summary = await buildHubSummary(makeEnv(), NOW);
+    const fake = {
+      ...summary,
+      needs_you: {
+        items: [
+          { id: "agent-down", kind: "fault", sev: "bad", title: "Agent down", detail: "", since: null },
+          { id: "task-josa-11", kind: "waiting_you", sev: "need", title: "Paperclip task JOSA-11 is waiting on you", detail: "", since: null },
+          { id: "task-josa-12", kind: "waiting_you", sev: "need", title: "Paperclip task JOSA-12 is waiting on you", detail: "", since: null },
+        ],
+        total: 3,
+        hidden: 0,
+      },
+    } as unknown as Awaited<ReturnType<typeof buildHubSummary>>;
+    const brief = buildAgentBrief(fake, health);
+    assert.equal(brief.needs_you.items[0]?.id, "agent-down");
+    assert.equal((brief.needs_you.items[1] as { id: string }).id, "waiting-you-group");
+  });
+
   it("does not call an unknown waiting list a task waiting on you", async () => {
     const summary = await buildHubSummary(makeEnv(), NOW);
     const fake = { ...summary, needs_you: { items: [{ id: "waiting-unknown", kind: "waiting_you", sev: "warn", title: "Tasks waiting on you: unknown", detail: "", since: null }], total: 1, hidden: 0 } } as unknown as Awaited<ReturnType<typeof buildHubSummary>>;
