@@ -88,7 +88,7 @@ export interface AgentHealth {
 export interface HealthReport {
   ok: boolean;
   generatedAt: string;
-  agents: { ok: boolean; error?: string; items: AgentHealth[]; inError: number; silent: string[]; asleep: string[]; idleInteractive: string[]; outOfCredits: string[]; creditsLog: CreditsLogLine[] };
+  agents: { ok: boolean; error?: string; cached?: boolean; cached_at?: string; items: AgentHealth[]; inError: number; silent: string[]; asleep: string[]; idleInteractive: string[]; outOfCredits: string[]; creditsLog: CreditsLogLine[] };
   pc: { status: "unknown" | "ok" | "stale" | "down"; lastSeenAt: string | null; cpuPercent: number | null; reason?: string; source?: string };
   backup: { ageHours: number | null; newestUploadedAt: string | null; problem: string | null; ok: boolean; stale: boolean };
   inbox: { queued: number; overLimit: boolean; known: boolean; stalledWithoutAttempts: number | null };
@@ -367,6 +367,7 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
   // An empty list means nothing was seen, never "all clear".
   const agentsError = !agentRes.ok ? agentRes.error : agentRes.agents.length === 0 ? "empty_agent_list" : null;
   if (agentRes.ok && agentsError) problems.push(`agent status unavailable (${agentsError})`);
+  if (agentRes.ok && agentRes.cached) problems.push(`agent status stale (cached after Paperclip list failure${agentRes.cachedAt ? `, ${agentRes.cachedAt}` : ""})`);
   const inError = items.filter((a) => a.error).length;
   for (const a of items) if (a.error) problems.push(`agent ${a.name} in error${a.errorForMinutes ? ` for ${a.errorForMinutes}m` : ""}`);
   const silentNames = items.filter((a) => a.silent).map((a) => a.name);
@@ -426,7 +427,7 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
   return {
     ok: problems.length === 0,
     generatedAt: new Date(nowMs).toISOString(),
-    agents: { ok: agentsError === null, ...(agentsError === null ? {} : { error: agentsError }), items, inError, silent: silentNames, asleep: items.filter((a) => a.asleep).map((a) => a.name), idleInteractive: items.filter((a) => a.idleInteractive).map((a) => a.name), outOfCredits: items.filter((a) => a.outOfCredits).map((a) => a.name), creditsLog: credits.recentLog() },
+    agents: { ok: agentsError === null, ...(agentsError === null ? {} : { error: agentsError }), ...(agentRes.ok && agentRes.cached ? { cached: true, cached_at: agentRes.cachedAt } : {}), items, inError, silent: silentNames, asleep: items.filter((a) => a.asleep).map((a) => a.name), idleInteractive: items.filter((a) => a.idleInteractive).map((a) => a.name), outOfCredits: items.filter((a) => a.outOfCredits).map((a) => a.name), creditsLog: credits.recentLog() },
     pc,
     backup: {
       ageHours: backupAge,

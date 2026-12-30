@@ -56,13 +56,13 @@ async function resolveApiKey(env: Env): Promise<string> {
   return await resolveSecret(env.PAPERCLIP_API_KEY, env.SS_PAPERCLIP_API_KEY);
 }
 
-async function pcFetch(ctx: PaperclipCtx, path: string, init: RequestInit = {}): Promise<Response> {
+async function pcFetch(ctx: PaperclipCtx, path: string, init: RequestInit = {}, timeoutMs = PC_TIMEOUT_MS): Promise<Response> {
   return fetchTarget(
     "paperclip-hub",
     `${ctx.baseUrl}${path}`,
     {
       ...init,
-      signal: AbortSignal.timeout(PC_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
       headers: {
         authorization: `Bearer ${ctx.apiKey}`,
         "content-type": "application/json; charset=utf-8",
@@ -77,25 +77,97 @@ async function drop(resp: Response): Promise<void> {
   await resp.body?.cancel?.().catch(() => {});
 }
 
-export async function listPaperclipAgents(env: Env): Promise<
-  { ok: true; agents: Array<Record<string, unknown>> } | { ok: false; error: string }
-> {
+export const PAPERCLIP_AGENTS_CACHE_KEY = "cache:paperclip-agents:v1";
+export const PAPERCLIP_AGENTS_CIRCUIT_KEY = "health:paperclip-agents-circuit";
+export const PAPERCLIP_AGENTS_TIMEOUT_MS = 5_000;
+export const PAPERCLIP_AGENTS_CACHE_MAX_AGE_MS = 15 * 60_000;
+export const PAPERCLIP_AGENTS_CIRCUIT_FAILURES = 3;
+export const PAPERCLIP_AGENTS_CIRCUIT_OPEN_MS = 2 * 60_000;
+
+type AgentListOk = { ok: true; agents: Array<Record<string, unknown>>; cached?: boolean; cachedAt?: string };
+type AgentListErr = { ok: false; error: string };
+
+function slimAgent(a: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of ["id", "name", "status", "lastHeartbeatAt", "role"] as const) {
+    if (a[key] !== undefined) out[key] = a[key];
+  }
+  return out;
+}
+
+async function readAgentCache(env: Env, nowMs: number): Promise<{ agents: Array<Record<string, unknown>>; builtAt: number } | null> {
+  try {
+    const raw = await env.OAUTH_KV?.get(PAPERCLIP_AGENTS_CACHE_KEY, "json") as { built_at?: unknown; agents?: unknown } | null;
+    if (!raw || typeof raw.built_at !== "number" || !Array.isArray(raw.agents)) return null;
+    if (nowMs - raw.built_at > PAPERCLIP_AGENTS_CACHE_MAX_AGE_MS || raw.built_at - nowMs > 60_000) return null;
+    const agents = raw.agents.filter((a): a is Record<string, unknown> => !!a && typeof a === "object");
+    return agents.length ? { agents, builtAt: raw.built_at } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeAgentCache(env: Env, agents: Array<Record<string, unknown>>, nowMs: number): Promise<void> {
+  try {
+    await env.OAUTH_KV?.put(PAPERCLIP_AGENTS_CACHE_KEY, JSON.stringify({ built_at: nowMs, agents: agents.map(slimAgent) }));
+  } catch {
+    // Cache is best-effort: a KV write failure must not hide a live Paperclip read.
+  }
+}
+
+async function readCircuit(env: Env): Promise<{ failures: number; openUntil: number }> {
+  try {
+    const raw = await env.OAUTH_KV?.get(PAPERCLIP_AGENTS_CIRCUIT_KEY, "json") as { failures?: unknown; open_until?: unknown } | null;
+    return {
+      failures: typeof raw?.failures === "number" ? raw.failures : 0,
+      openUntil: typeof raw?.open_until === "number" ? raw.open_until : 0,
+    };
+  } catch {
+    return { failures: 0, openUntil: 0 };
+  }
+}
+
+async function writeCircuit(env: Env, failures: number, openUntil: number): Promise<void> {
+  try {
+    await env.OAUTH_KV?.put(PAPERCLIP_AGENTS_CIRCUIT_KEY, JSON.stringify({ failures, open_until: openUntil }));
+  } catch {
+    // Circuit state is best-effort.
+  }
+}
+
+async function cachedOrError(env: Env, error: string, nowMs: number): Promise<AgentListOk | AgentListErr> {
+  const cached = await readAgentCache(env, nowMs);
+  if (!cached) return { ok: false, error };
+  return { ok: true, agents: cached.agents, cached: true, cachedAt: new Date(cached.builtAt).toISOString() };
+}
+
+export async function listPaperclipAgents(env: Env, nowMs = Date.now()): Promise<AgentListOk | AgentListErr> {
   if (isHealthOnly(env) && !env.PAPERCLIP_SERVICE) return { ok: false, error: "cloud_route_unavailable" };
   const apiKey = await resolveApiKey(env);
   const companyId = (env.PAPERCLIP_COMPANY_ID || "").trim();
   if (!apiKey || !companyId) return { ok: false, error: "paperclip_credentials_missing" };
+  const circuit = await readCircuit(env);
+  if (circuit.openUntil > nowMs) return cachedOrError(env, "circuit_open", nowMs);
   const ctx: PaperclipCtx = { baseUrl: env.PAPERCLIP_PUBLIC_URL.replace(/\/+$/, ""), companyId, apiKey, env };
   try {
-    const resp = await pcFetch(ctx, `/api/companies/${encodeURIComponent(companyId)}/agents`);
+    const resp = await pcFetch(ctx, `/api/companies/${encodeURIComponent(companyId)}/agents`, {}, PAPERCLIP_AGENTS_TIMEOUT_MS);
     if (!resp.ok) {
       await drop(resp);
-      return { ok: false, error: `upstream_http_${resp.status}` };
+      const failures = circuit.failures + 1;
+      await writeCircuit(env, failures, failures >= PAPERCLIP_AGENTS_CIRCUIT_FAILURES ? nowMs + PAPERCLIP_AGENTS_CIRCUIT_OPEN_MS : 0);
+      return cachedOrError(env, `upstream_http_${resp.status}`, nowMs);
     }
     const data = (await resp.json()) as unknown;
     const list = Array.isArray(data) ? data : Array.isArray((data as { agents?: unknown })?.agents) ? (data as { agents: unknown[] }).agents : [];
-    return { ok: true, agents: list.filter((a): a is Record<string, unknown> => !!a && typeof a === "object") };
+    const agents = list.filter((a): a is Record<string, unknown> => !!a && typeof a === "object");
+    await writeAgentCache(env, agents, nowMs);
+    await writeCircuit(env, 0, 0);
+    return { ok: true, agents };
   } catch (err) {
-    return { ok: false, error: upstreamErrorCode(err) };
+    const error = upstreamErrorCode(err);
+    const failures = circuit.failures + 1;
+    await writeCircuit(env, failures, failures >= PAPERCLIP_AGENTS_CIRCUIT_FAILURES ? nowMs + PAPERCLIP_AGENTS_CIRCUIT_OPEN_MS : 0);
+    return cachedOrError(env, error, nowMs);
   }
 }
 
