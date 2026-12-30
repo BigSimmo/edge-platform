@@ -5,7 +5,7 @@ on:
     types: [opened, reopened, synchronize, edited, labeled, unlabeled, ready_for_review, converted_to_draft]
 permissions: {}
 concurrency:
-  group: pr-gate-ping-${{ github.event.pull_request.number || github.ref }}
+  group: pr-gate-ping-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: true
 jobs:
   ping:
