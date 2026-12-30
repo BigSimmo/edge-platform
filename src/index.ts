@@ -4,6 +4,7 @@ import { askResponse, cachedAskSummary } from "./hubAsk";
 import { handleAdminAuditGet } from "./adminAudit";
 import { approvalKeyStatus, handleApprovals, purgeExpiredApprovals } from "./approvals";
 import { HUB_HOST, buildHubSummary, handleCheckinGet, handleCheckinPost, handleDocPost, handleHubRoute, handleRuleManualPost, handleRuleResultsPost, handleRulesRefreshPost, hubHostRouteAllowed, hubV3Cycle, listCheckins, recordEdgeSelfCheckins } from "./hub";
+import { buildCapabilityMap } from "./hubCapabilities";
 import { runHubDailyChecks } from "./hubDaily";
 import { HUB_PUBLIC_ASSET_PATHS, servePwaAsset } from "./hubPwa";
 import type { BackupUploadRequest, EmailIngestInput, Env, IntakeMessage, JobPayload } from "./types";
@@ -45,14 +46,17 @@ import {
 } from "./monitor";
 import {
   authenticateCheckinMcpToken,
+  authenticateReadToken,
   executeReadonlyPcCommand,
   isGrokBoxRouteEnabled,
   isReadonlyPcCmdEnabled,
   isInboxTargetAllowedForClient,
   isToolAllowedForClient,
+  READ_TOKEN_REST_ROUTES,
   resolveClientProfile,
   authenticateSearchToken,
   validateReadonlyPcCommand,
+  type VerifiedReadBinding,
 } from "./clientPolicy";
 import { handleWebhook } from "./webhooks";
 import { getAiGatewayInfo, handleMcp } from "./mcp";
@@ -86,6 +90,107 @@ function parseJsonObject(request: Request, maxBytes = 131072): Promise<Record<st
 
 /** The hub replaced the old Edge Hub dashboard page; /dashboard and / on the edge host redirect here. */
 const HUB_URL = "https://hub.joshsimpson.me";
+
+const MASTER_CAPABILITY_ENDPOINTS = [
+  "GET /health",
+  "GET /api/estop/state",
+  "GET /api/capabilities",
+  "GET /api/status",
+  "GET /api/brief",
+  "GET /api/incidents",
+  "GET /api/estop",
+  "GET /api/health",
+  "GET /api/inbox",
+  "GET /api/backups",
+  "GET /api/backups/:id",
+  "PUT /api/backups",
+  "GET /api/watchers",
+  "POST /api/watchers/check",
+  "GET /api/webhooks/recent",
+  "GET /api/webhooks/github-workflow-effects",
+  "GET /api/emails/recent",
+  "POST /api/email/ingest",
+  "GET /api/ai-gateway",
+  "GET /api/alert-settings",
+  "GET /api/alerts/cleared",
+  "GET /api/checkin",
+  "POST /api/checkin",
+  "POST /api/estop/stop",
+  "POST /api/inbox/enqueue",
+  "POST /api/inbox/flush",
+  "POST /api/inbox/drain",
+  "POST /api/inbox/retire",
+  "POST /api/inbox/bridge",
+  "POST /api/inbox/:id/ack",
+  "POST /api/workflows/run",
+  "GET /api/workflows/:id",
+  "POST /api/monitor/check",
+  "GET /api/monitor/deadman",
+  "POST /api/browser/:action",
+  "POST /api/pc-cmd/enqueue",
+  "POST /api/pc-cmd/readonly",
+  "POST /api/pc-cmd/flush",
+  "POST /api/grok-box/route",
+  "GET /api/approvals",
+  "POST /api/approvals",
+  "POST /api/approvals/claim",
+  "POST /api/approvals/:id/refusal",
+  "POST /api/backup-gate",
+  "POST /api/registry-status",
+  "POST /api/rules-check",
+  "POST /api/rules-manual",
+  "POST /api/docs",
+  "POST /api/rules-refresh",
+  "POST /api/voice-note",
+  "POST /api/share/create",
+  "DELETE /api/share/:token",
+  "POST /mcp",
+] as const;
+
+async function statusResponse(env: Env): Promise<Response> {
+  return jsonResponse({
+    ok: true,
+    ...(await getHubState(env).getSummary()),
+    paperclipKeySource: await resolvePaperclipKeySource(env),
+    approval_keys: approvalKeyStatus(env),
+  });
+}
+
+async function estopResponse(env: Env): Promise<Response> {
+  const ev = await readEstopState(env);
+  return jsonResponse({
+    ok: ev.ok,
+    stopped: ev.stopped,
+    corrupt: ev.corrupt,
+    expired: ev.expired,
+    reason: ev.reason,
+    effective_expiry: ev.effective_expiry,
+    state: ev.state,
+    server_time: new Date().toISOString(),
+    agent_stops: await readAgentStops(env),
+  });
+}
+
+async function capabilitiesResponse(request: Request, env: Env, readAuth: VerifiedReadBinding | null): Promise<Response> {
+  const nowMs = Date.now();
+  const checkins = await listCheckins(env, nowMs).catch(() => null);
+  const capabilities = buildCapabilityMap(checkins ?? [], new Date(nowMs).toISOString());
+  const auth_scope = readAuth ? "hub_read" : "master";
+  const profile = readAuth ? readAuth.profile : resolveClientProfile(request);
+  const endpoints = readAuth ? [...READ_TOKEN_REST_ROUTES, "POST /mcp"] : [...MASTER_CAPABILITY_ENDPOINTS];
+  return jsonResponse(
+    {
+      ok: true,
+      service: "josh-edge-hub",
+      auth_scope,
+      profile,
+      endpoints,
+      capabilities,
+    },
+    200,
+    { "cache-control": "no-store" },
+  );
+}
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -204,9 +309,48 @@ export default {
         return await handleTextKey(env, path, texter.agent, ctx);
       }
       const keyed = authError.status === 401 ? await authorizeCheckinKey(request, env, path) : null;
-      if (!keyed) return authError;
-      console.log(JSON.stringify({ event: "checkin_key_used", agent: keyed.agent }));
-      return await handleCheckinPost(keyed.request, env, true);
+      if (keyed) {
+        console.log(JSON.stringify({ event: "checkin_key_used", agent: keyed.agent }));
+        return await handleCheckinPost(keyed.request, env, true);
+      }
+      // F2/F3: only verified HUB_READ_KEYS bearers receive scoped 403 token_scope_denied; all other invalid or
+      // out-of-scope keys keep the exact 401 authError above (oracle resistance).
+      const readAuth = authError.status === 401 ? await authenticateReadToken(request, env) : null;
+      if (!readAuth) return authError;
+      if (method === "POST" && path === "/mcp") {
+        console.log(JSON.stringify({ event: "read_key_used", agent: readAuth.agent, profile: readAuth.profile, method, path }));
+        return await handleMcp(request, env);
+      }
+      if (method === "GET" && path === "/api/status") {
+        console.log(JSON.stringify({ event: "read_key_used", agent: readAuth.agent, profile: readAuth.profile, method, path }));
+        return await statusResponse(env);
+      }
+      if (method === "GET" && path === "/api/brief") {
+        console.log(JSON.stringify({ event: "read_key_used", agent: readAuth.agent, profile: readAuth.profile, method, path }));
+        return jsonResponse(await getAgentBrief(env));
+      }
+      if (method === "GET" && path === "/api/incidents") {
+        console.log(JSON.stringify({ event: "read_key_used", agent: readAuth.agent, profile: readAuth.profile, method, path }));
+        return await incidentsResponse(env);
+      }
+      if (method === "GET" && path === "/api/estop") {
+        console.log(JSON.stringify({ event: "read_key_used", agent: readAuth.agent, profile: readAuth.profile, method, path }));
+        return await estopResponse(env);
+      }
+      if (method === "GET" && path === "/api/capabilities") {
+        console.log(JSON.stringify({ event: "read_key_used", agent: readAuth.agent, profile: readAuth.profile, method, path }));
+        return await capabilitiesResponse(request, env, readAuth);
+      }
+      console.log(JSON.stringify({ event: "read_key_denied", agent: readAuth.agent, profile: readAuth.profile, method, path }));
+      return jsonResponse(
+        {
+          error: "token_scope_denied",
+          scope: "hub_read",
+          profile: readAuth.profile,
+          allowed: [...READ_TOKEN_REST_ROUTES, "POST /mcp"],
+        },
+        403,
+      );
     }
 
     if (path === "/mcp") {
@@ -250,8 +394,12 @@ export default {
     if (method === "POST" && path === "/api/docs") return await handleDocPost(request, env);
     if (method === "POST" && path === "/api/rules-refresh") return await handleRulesRefreshPost(env);
 
+    if (method === "GET" && path === "/api/capabilities") {
+      return await capabilitiesResponse(request, env, null);
+    }
+
     if (method === "GET" && path === "/api/status") {
-      return jsonResponse({ ok: true, ...(await getHubState(env).getSummary()), paperclipKeySource: await resolvePaperclipKeySource(env), approval_keys: approvalKeyStatus(env) });
+      return await statusResponse(env);
     }
 
     if (method === "GET" && path === "/api/brief") {
@@ -261,18 +409,7 @@ export default {
     if (method === "GET" && path === "/api/incidents") return await incidentsResponse(env);
 
     if (method === "GET" && path === "/api/estop") {
-      const ev = await readEstopState(env);
-      return jsonResponse({
-        ok: ev.ok,
-        stopped: ev.stopped,
-        corrupt: ev.corrupt,
-        expired: ev.expired,
-        reason: ev.reason,
-        effective_expiry: ev.effective_expiry,
-        state: ev.state,
-        server_time: new Date().toISOString(),
-        agent_stops: await readAgentStops(env),
-      });
+      return await estopResponse(env);
     }
 
     if (method === "POST" && path === "/api/estop/stop") {
