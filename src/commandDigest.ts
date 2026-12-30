@@ -76,14 +76,22 @@ function morningDue(nowMs: number): boolean {
   return mins >= DIGEST_HOUR_AWST * 60 + DIGEST_MINUTE_AWST;
 }
 
+async function digestHeldByStop(env: Env, nowMs: number): Promise<boolean> {
+  const gate = await readStopGate(env, nowMs);
+  return gate.stopped || gate.corrupt;
+}
+
 export async function sendCommandDigest(env: Env, nowMs = Date.now()): Promise<{ sent: boolean; digest: CommandDigest }> {
   // A digest is not emergency paging. Active or unreadable ESTOP must not send Telegram.
-  const gate = await readStopGate(env, nowMs);
-  if (gate.stopped || gate.corrupt) {
+  if (await digestHeldByStop(env, nowMs)) {
     return { sent: false, digest: await buildCommandDigest(env, nowMs, false) };
   }
   // Telegram is Josh's own channel, so it keeps screened titles. The HTTP result is the shared ID-only digest.
   const ownerDigest = await buildCommandDigest(env, nowMs, true);
+  // Recheck at the delivery boundary: a stop pressed while the digest was built must still block Telegram.
+  if (await digestHeldByStop(env, nowMs)) {
+    return { sent: false, digest: await buildCommandDigest(env, nowMs, false) };
+  }
   const sent = await sendTelegramMessage(env, ownerDigest.text);
   const digest = await buildCommandDigest(env, nowMs, false);
   return { sent: sent.ok, digest };

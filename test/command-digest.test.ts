@@ -4,6 +4,7 @@ import worker from "../src/index.ts";
 import { buildCommandDigest, sendCommandDigest } from "../src/commandDigest.ts";
 import { compactIssue, PAPERCLIP_CACHE_KEY } from "../src/paperclipIssueCache.ts";
 import { ESTOP_KV_KEY, setGlobalEstop } from "../src/estop.ts";
+import { DEADMAN_KV_KEY } from "../src/monitor.ts";
 import type { Env } from "../src/types.ts";
 
 const TITLE = "Owner-only fixture";
@@ -36,6 +37,13 @@ function envWithOwnerTask(extra: Record<string, string> = {}): Env {
   });
   const snapshot = { built_at: now, count: 1, withheld: 0, issues: issue ? [issue] : [], open_work_withheld: [] };
   const { kv } = memoryKv({ [PAPERCLIP_CACHE_KEY]: JSON.stringify(snapshot), ...extra });
+  const state = {
+    getSummary: async () => ({ monitors: [], inboxQueued: 0 }),
+    getInboxStuck: async () => ({ count: 0, oldestAgeMs: null, breakdown: { paperclip: 0, pc_mail_cmd: 0, alert_events_pending: 0, alert_sources: [] } }),
+    listBackupSnapshots: async () => [],
+    recentStop: async () => null,
+    noteStop: async () => null,
+  };
   return {
     EDGE_HUB_TOKEN: "test-edge-hub-token",
     TELEGRAM_BOT_TOKEN: "digest-test-token",
@@ -43,13 +51,7 @@ function envWithOwnerTask(extra: Record<string, string> = {}): Env {
     OAUTH_KV: kv,
     HUB_STATE: {
       idFromName: () => "primary",
-      get: () => ({
-        getSummary: async () => ({ monitors: [], inboxQueued: 0 }),
-        getInboxStuck: async () => ({ count: 0, oldestAgeMs: null, breakdown: { paperclip: 0, pc_mail_cmd: 0, alert_events_pending: 0, alert_sources: [] } }),
-        listBackupSnapshots: async () => [],
-        recentStop: async () => null,
-        noteStop: async () => null,
-      }),
+      get: () => state,
     },
     PAPERCLIP_PUBLIC_URL: "https://paperclip.example.test",
   } as unknown as Env;
@@ -152,6 +154,107 @@ describe("command digest", () => {
         assert.match(body, /JOSA-8/);
         assert.equal(calls.length, 0, label);
       });
+    }
+  });
+
+  it("does not Telegram when ESTOP becomes active or unreadable while the digest is being built", async () => {
+    for (const mode of ["active", "corrupt"] as const) {
+      const env = envWithOwnerTask();
+      const hub = env.HUB_STATE.get(env.HUB_STATE.idFromName("primary")) as {
+        getSummary: () => Promise<{ monitors: unknown[]; inboxQueued: number }>;
+      };
+      const original = hub.getSummary;
+      hub.getSummary = async () => {
+        if (mode === "active") await setGlobalEstop(env, { reason: "pressed-during-digest", setBy: "josh", source: "telegram" });
+        else await env.OAUTH_KV!.put(ESTOP_KV_KEY, "{corrupt");
+        return original();
+      };
+      await withTelegramSpy(async (calls) => {
+        const sent = await sendCommandDigest(env);
+        assert.equal(sent.sent, false, mode);
+        assert.equal(calls.length, 0, mode);
+        assert.doesNotMatch(JSON.stringify(sent), /Owner-only fixture/);
+      });
+    }
+  });
+
+  it("lets the monitor heartbeat finish while a slow morning digest is still sending", async () => {
+    const store = new Map<string, string>();
+    let releaseDigest!: () => void;
+    const digestGate = new Promise<void>((resolve) => {
+      releaseDigest = resolve;
+    });
+    let digestStarted = false;
+    const env = {
+      EDGE_HUB_TOKEN: "test-edge-hub-token",
+      TELEGRAM_BOT_TOKEN: "digest-test-token",
+      TELEGRAM_CHAT_ID: "12345",
+      OAUTH_KV: {
+        get: async (key: string) => store.get(key) ?? null,
+        put: async (key: string, value: string) => {
+          store.set(key, value);
+        },
+        delete: async (key: string) => {
+          store.delete(key);
+        },
+      },
+      HUB_STATE: {
+        idFromName: () => "primary",
+        get: () => ({
+          getSummary: async () => ({ monitors: [], inboxQueued: 0 }),
+          getInboxStuck: async () => ({ count: 0, oldestAgeMs: null, breakdown: { paperclip: 0, pc_mail_cmd: 0, alert_events_pending: 0, alert_sources: [] } }),
+          listBackupSnapshots: async () => [],
+          recentStop: async () => null,
+          noteStop: async () => null,
+          updateMonitorResult: async (res: { target: string }) => ({ row: { target: res.target }, transition: "none" }),
+          getMonitorSnapshot: async () => [],
+          drainHealthOnlyGithubInbox: async () => 0,
+          drainExpiredInboxItems: async () => ({ checked: 0, drained: 0, protected: 0, dryRun: false, cutoffIso: "" }),
+          listItems: async () => [],
+          listQueuedForDelivery: async () => [],
+        }),
+      },
+      PAPERCLIP_PUBLIC_URL: "https://paperclip.example.test",
+      OPENCLAW_PUBLIC_URL: "https://joshsimpson.me",
+    } as unknown as Env;
+
+    const original = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = typeof init?.body === "string" ? init.body : "";
+      if (url.includes("api.telegram.org") && body.includes("Edge Hub digest")) {
+        digestStarted = true;
+        await digestGate;
+        return Response.json({ ok: true, result: { message_id: 1 } });
+      }
+      if (url.includes("api.telegram.org")) return Response.json({ ok: true, result: { message_id: 2 } });
+      return new Response(JSON.stringify({ ok: true, status: "ok", result: { tools: [{ name: "stub" }] } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    const waited: Promise<unknown>[] = [];
+    const scheduledTime = Date.parse("2026-12-19T23:30:00Z");
+    const origNow = Date.now;
+    Date.now = () => scheduledTime;
+    try {
+      await worker.scheduled(
+        { cron: "*/5 * * * *", scheduledTime } as ScheduledController,
+        env,
+        { waitUntil(p: Promise<unknown>) { waited.push(p); }, passThroughOnException() {} } as unknown as ExecutionContext,
+      );
+      for (let i = 0; i < 200 && !store.has(DEADMAN_KV_KEY); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      assert.equal(digestStarted, true);
+      assert.equal(store.has(DEADMAN_KV_KEY), true);
+      releaseDigest();
+      await Promise.all(waited);
+    } finally {
+      Date.now = origNow;
+      globalThis.fetch = original;
+      releaseDigest();
     }
   });
 });

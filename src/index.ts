@@ -1147,6 +1147,10 @@ export default {
         recordEdgeSelfCheckins(env, controller.scheduledTime).catch((err) => {
           console.log(`[edge-self-checkin] failed: ${err instanceof Error ? err.message : String(err)}`);
         }),
+        // Beside the monitor cycle, so a slow morning digest never delays monitor or dead-man paging.
+        flushCommandDigest(env, controller.scheduledTime, Date.now()).catch((err) => {
+          console.log(`[command-digest] failed: ${err instanceof Error ? err.message : String(err)}`);
+        }),
         checkEstopReminderAndExpiry(env).catch(async (err) => {
           await reportWorkerCrash(env, "josh-edge-hub", err, {
             path: "scheduled:estop",
@@ -1163,9 +1167,6 @@ export default {
               `[estop] Scheduled monitor cycle running with flush disabled (${estop.corrupt ? "corrupt_fail_closed" : estop.reason || "active"})`,
             );
           }
-          await flushCommandDigest(env, controller.scheduledTime, Date.now()).catch((err) => {
-            console.log(`[command-digest] failed: ${err instanceof Error ? err.message : String(err)}`);
-          });
           const digest = await flushAlertDigest(env, controller.scheduledTime, Date.now()).catch(async (err) => {
             failedJobs.push("alert-digest");
             await reportWorkerCrash(env, "josh-edge-hub", err, {
