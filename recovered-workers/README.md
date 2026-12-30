@@ -4,7 +4,7 @@ Copied on 12 Dec 2026 from the live Cloudflare account (read-only "get worker co
 
 | Worker | What it does | What is here |
 |---|---|---|
-| paperclip-hub | Proxy in front of the Paperclip board (paperclip-mcp host); queues new-task POSTs to the edge hub when the board is unreachable | bundle + original `src/index.js` from the source map |
+| paperclip-hub | **Superseded by `paperclip-hub/`** (not yet deployed from this repo). Proxy in front of the Paperclip board (paperclip-mcp host); queues new-task POSTs to the edge hub when the board is unreachable | bundle + original `src/index.js` from the source map |
 | josh-mcp-gateway | Cloud MCP gateway (mail, RAG, Zotero, PC door) for cloud agents | bundle + original `src/*.ts` from the source map |
 | openclaw-crosswalk-relay | **RETIRED (15–18 Dec 2026)** OpenClaw to Crosswalk wake relay; do not migrate — decommission in Cloudflare | formatted JS source (1,068 lines; no source map deployed) |
 | josh-tail-monitor | Tail consumer for Worker crash reports | original `src/index.ts` from the source map |

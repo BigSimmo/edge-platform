@@ -39,7 +39,7 @@ export function buildStalledInboxAlert(count: number, nowMs: number, healthOnly:
     eventId: `${sourceKey}:${op}:${nowMs}`, sourceKey, op, kind: "health", priority: "high",
     title: "Edge Hub inbox stalled",
     detail: count > 0
-      ? `${count} items have been queued for more than ${INBOX_STALLED_MINUTES} minutes with zero delivery attempts. Check the inbox drain and delivery routes.`
+      ? `${count} items have been queued for more than ${INBOX_STALLED_MINUTES} minutes with zero delivery attempts. Check the inbox drain and delivery routes. Plain inbox notices have no consumer; paperclip/pc-mail-cmd stay at 0 attempts when Paperclip or the PC tunnel is down.`
       : "No queued items older than 30 minutes remain without a delivery attempt.",
   };
 }

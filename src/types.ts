@@ -269,6 +269,7 @@ export interface EdgeHubStateRpc {
   ackItem(id: string): Promise<boolean>;
   retireStuckInboxItems(options?: { ttlHours?: number; nowMs?: number; dryRun?: boolean }): Promise<{ retired: number; eventsClosed: number; dryRun: boolean; cutoffIso: string; ids: string[] }>;
   countStalledInbox(cutoffIso: string): Promise<number>;
+  countStalledDeliverableInbox(cutoffIso: string): Promise<number>;
   drainHealthOnlyGithubInbox(): Promise<number | null>;
   skipNonHealthPendingAlertEvents(nowIso?: string): Promise<number>;
   takeVoiceSlot(nowMs: number): Promise<boolean>;
@@ -336,6 +337,7 @@ export interface EdgeHubStateRpc {
     inboxQueued: number;
     inboxDelivered: number;
     inboxAcked: number;
+    inboxExpired?: number;
     monitors: MonitorRow[];
     recentWebhooks: WebhookEventRecord[];
     recentEmails: EmailEventRow[];
