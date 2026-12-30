@@ -932,10 +932,14 @@ export function checkObjectStoreSendPatientData(value: unknown): PatientFilterRe
       } catch {
         rest = String(node);
       }
-      if (rest) {
-        const projected = project(rest.slice(0, 1_000_000), keyLabel);
+      // Every character is read, in overlapping 1 MB parts, so nothing past the first part goes unchecked.
+      const PART = 1_000_000;
+      const OVERLAP = 2_000;
+      for (let at = 0; at < rest.length; at += PART - OVERLAP) {
+        const projected = project(rest.slice(at, at + PART), keyLabel);
         leaves.push(projected);
         addReasons(checkStoreSendPatientData(projected));
+        if (at + PART >= rest.length) break;
       }
       return;
     }
