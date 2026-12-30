@@ -617,7 +617,7 @@ export function compareRules(rows: CheckinView[], nowIso: string) {
     if (!canonical) return { agent: r.agent, state: "no_source" as const, drift: [], missing: [], rules_version: r.rules_version };
     const drift = Object.keys(mine).filter((k) => Object.hasOwn(canonical, k) && !sameFingerprint(canonical[k], mine[k]));
     const missing = Object.keys(canonical).filter((k) => !Object.hasOwn(mine, k));
-    return { agent: r.agent, state: drift.length ? ("drift" as const) : ("aligned" as const), drift, missing, rules_version: r.rules_version };
+    return { agent: r.agent, state: drift.length ? ("drift" as const) : missing.length ? ("missing" as const) : ("aligned" as const), drift, missing, rules_version: r.rules_version };
   });
   const byFamily = new Map<string, { path: string; hash: string }[]>();
   for (const [path, hash] of Object.entries(canonical ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
@@ -760,11 +760,11 @@ export async function recordEdgeSelfCheckins(env: Env, nowMs = Date.now()): Prom
 export async function hubV3Cycle(env: Env, opts: { hourly: boolean; onHourlyFailure?: () => void }, nowMs = Date.now()) {
   const source = await refreshRulesSource(env, { nowMs });
   await publishPulledSourceCheckin(env, source, nowMs).catch(() => false);
-  const checkins = (await listCheckins(env, nowMs)) ?? [];
-  const drift = await reconcileRuleDrift(env, checkins, nowMs);
+  const checkins = await listCheckins(env, nowMs);
+  const drift = checkins === null ? { differing: 0 } : await reconcileRuleDrift(env, checkins, nowMs);
   // Tracking only: a fault here must not stop the rules or docs checks.
   await listChangeFeedWindow(env, nowMs, DEPLOY_TARGETS)
-    .then((changes) => readTracker(env, checkins, changes, nowMs))
+    .then((changes) => readTracker(env, checkins ?? [], changes, nowMs))
     .then(async (rows) => {
       if (!rows) return;
       await updateBehindSince(env, rows, nowMs);

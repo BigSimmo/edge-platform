@@ -14,17 +14,27 @@ const checkin = (seen: number) => observeCheckin({
 }, now);
 
 describe("Hub daily checks", () => {
-  it("uses Perth dates and gives the same renewal distinct 30- and 14-day task keys", () => {
+  it("uses Perth dates and gives the same infra expiry distinct 30- and 14-day task keys", () => {
     assert.equal(perthDay(Date.parse("2026-12-19T16:00:00Z")), "2026-12-20");
-    const expiry = [{ id: "renewals:test-card", expiresOn: "2027-01-18" }];
+    const expiry = [{ id: "credentials:test-token", expiresOn: "2027-01-18" }];
     assert.equal(expiryTasks(expiry, "2026-12-18").length, 0);
-    assert.equal(expiryTasks(expiry, "2026-12-19")[0].key, "expiry:renewals:test-card:2027-01-18:30");
-    assert.equal(expiryTasks(expiry, "2027-01-04")[0].key, "expiry:renewals:test-card:2027-01-18:14");
-    assert.equal(expiryTasks(expiry, "2027-01-04")[0].title, "Expires 2027-01-18: renewals:test-card (14-day reminder)");
-    assert.equal(expiryTasks(expiry, "2027-01-19")[0].title, "Expired 2027-01-18: renewals:test-card (14-day reminder)");
-    const several = [...expiry, { id: "renewals:test-plan", expiresOn: "2027-01-18" }, { id: "credentials:test-card", expiresOn: "2027-01-18" }];
+    assert.equal(expiryTasks(expiry, "2026-12-19")[0].key, "expiry:credentials:test-token:2027-01-18:30");
+    assert.equal(expiryTasks(expiry, "2027-01-04")[0].key, "expiry:credentials:test-token:2027-01-18:14");
+    assert.equal(expiryTasks(expiry, "2027-01-04")[0].title, "Expires 2027-01-18: credentials:test-token (14-day reminder)");
+    assert.equal(expiryTasks(expiry, "2027-01-19")[0].title, "Expired 2027-01-18: credentials:test-token (14-day reminder)");
+    const several = [...expiry, { id: "connections:test-conn", expiresOn: "2027-01-18" }, { id: "credentials:test-other", expiresOn: "2027-01-18" }];
     const titles = ["2026-12-19", "2027-01-04"].flatMap((day) => expiryTasks(several, day)).map((task) => task.title);
     assert.equal(new Set(titles).size, 6);
+  });
+
+  it("never emits Paperclip tasks for personal/billing renewals:* items (29 Dec 2026)", () => {
+    const personal = [
+      { id: "renewals:telegram-premium-apple-plan", expiresOn: "2026-12-28" },
+      { id: "renewals:chatgpt-pro-apple-plan", expiresOn: "2026-12-29" },
+      { id: "renewals:old-sub", expiresOn: "2026-11-01" },
+    ];
+    assert.deepEqual(expiryTasks(personal, "2026-12-29"), []);
+    assert.deepEqual(outOfDateTask(personal, "2026-12-29"), []);
   });
 
   it("compares the expected version only with fresh check-ins", () => {
@@ -70,7 +80,7 @@ describe("Hub daily checks", () => {
       HUB_REGISTRY_CHECKS: JSON.stringify({
         agents: [{ id: "example", expectedVersion: "2.0" }],
         connections: ["paperclip", "clinical-rag", "unconfigured-example"],
-        expiries: [{ id: "renewals:test-card", expiresOn: "2027-01-18" }],
+        expiries: [{ id: "credentials:test-token", expiresOn: "2027-01-18" }],
       }),
       OAUTH_KV: {
         get(key: string, type?: string) {
@@ -116,7 +126,7 @@ describe("Hub daily checks", () => {
     const creates = requests.filter((entry) => entry.method === "POST");
     assert.deepEqual(creates.map((entry) => entry.key), [
       // Broken connections come first, so a backlog of date reminders can't push them to another day.
-      "josa-951:reconnect:paperclip", "josa-951:expiry:renewals:test-card:2027-01-18:30", "josa-951:version:example",
+      "josa-951:reconnect:paperclip", "josa-951:expiry:credentials:test-token:2027-01-18:30", "josa-951:version:example",
       "josa-951:reconnect:paperclip",
     ]);
     assert.equal(requests.filter((entry) => entry.method === "GET").length, 2);
@@ -156,7 +166,7 @@ describe("Hub daily checks switched on (A11-24, A27-5)", () => {
   };
 
   it("creates at most 5 tasks a day, soonest first, and never repeats one", async () => {
-    const expiries = Array.from({ length: 12 }, (_, i) => ({ id: `renewals:made-up-${i}`, expiresOn: `2026-12-${String(31 - i).padStart(2, "0")}` }));
+    const expiries = Array.from({ length: 12 }, (_, i) => ({ id: `credentials:made-up-${i}`, expiresOn: `2026-12-${String(31 - i).padStart(2, "0")}` }));
     const f = setup({ agents: [], connections: [], expiries });
     await runHubDailyChecks(f.env, async () => [], now);
     assert.equal(f.posts.length, 5);
@@ -184,19 +194,26 @@ describe("Hub daily checks switched on (A11-24, A27-5)", () => {
   });
 
   it("keeps 20 reminders as 20 tasks on a board that merges equal titles", async () => {
-    const expiries = Array.from({ length: 20 }, (_, i) => ({ id: `renewals:made-up-${i}`, expiresOn: perthDay(now + 5 * 86_400_000) }));
+    const expiries = Array.from({ length: 20 }, (_, i) => ({ id: `credentials:made-up-${i}`, expiresOn: perthDay(now + 5 * 86_400_000) }));
     const f = setup({ agents: [], connections: [], expiries });
     for (let d = 0; d < 5; d++) await runHubDailyChecks(f.env, async () => [], now + d * 86_400_000);
     assert.equal(f.posts.length, 20);
     assert.equal(new Set(f.posts.map((p) => p.title)).size, 20);
   });
 
-  it("says once a month when passed dates were never updated", async () => {
-    const f = setup({ agents: [], connections: [], expiries: [{ id: "renewals:made-up", expiresOn: perthDay(now - 8 * 86_400_000) }] });
+  it("says once a month when passed infra dates were never updated", async () => {
+    const f = setup({ agents: [], connections: [], expiries: [{ id: "credentials:made-up", expiresOn: perthDay(now - 8 * 86_400_000) }] });
     await runHubDailyChecks(f.env, async () => [], now);
     await runHubDailyChecks(f.env, async () => [], now + 86_400_000);
     assert.equal(f.posts.filter((p) => p.title.startsWith("Update passed renewal dates")).length, 1);
-    assert.equal(outOfDateTask([{ id: "renewals:made-up", expiresOn: "2027-01-01" }], "2027-01-08").length, 0);
+    assert.equal(outOfDateTask([{ id: "credentials:made-up", expiresOn: "2027-01-01" }], "2027-01-08").length, 0);
+  });
+
+  it("skips renewals:* during runHubDailyChecks and never POSTs them to Paperclip", async () => {
+    const f = setup({ agents: [], connections: [], expiries: [{ id: "renewals:personal-plan", expiresOn: perthDay(now + 3 * 86_400_000) }] });
+    await runHubDailyChecks(f.env, async () => [], now);
+    assert.equal(f.posts.length, 0);
+    assert.equal(f.report().expiryThresholds, 0);
   });
 
   it("runs strictly read-only daily probes for zotero, edge-hub, josh-gateway, openclaw-cloud, hermes-cloud, telegram, and notion", async (t) => {

@@ -1,6 +1,7 @@
 import { ensureOpsSchema } from "./opsDb";
 import { norm, ownerOnly } from "./notaryRules";
-import { jsonResponse, parseBoundedJsonObject, PayloadTooLargeError, readBoundedBytes } from "./security";
+import { jsonResponse, parseBoundedJsonObject, PayloadTooLargeError, readBoundedBytes, timingSafeEqualStr } from "./security";
+import { sha256Hex } from "./checkinKeys";
 import { getHubState } from "./state";
 import type { Env } from "./types";
 
@@ -230,6 +231,7 @@ async function lookup(db: D1Database, url: URL, keys: Record<string, unknown>): 
   const { results } = await db.prepare(`
     SELECT record_json FROM approvals
     WHERE expires_at_us > ?
+      AND NOT EXISTS (SELECT 1 FROM approval_claims WHERE approval_id = approvals.id)
       AND EXISTS (SELECT 1 FROM json_each(record_json, '$.scope.targets') WHERE value = ?)
       AND EXISTS (SELECT 1 FROM json_each(record_json, '$.scope.steps') WHERE value = ?)
     ORDER BY expires_at_us, id
@@ -240,6 +242,48 @@ async function lookup(db: D1Database, url: URL, keys: Record<string, unknown>): 
     if (await verify(record, keys)) records.push(record);
   }
   return jsonResponse({ records }, 200, { "cache-control": "no-store" });
+}
+
+// A claim only prevents replay. Executors must verify the signed record and their
+// own policy first. Telegram notary records bind exactly one target and step.
+async function claim(db: D1Database, request: Request, keys: Record<string, unknown>, env: Env): Promise<Response> {
+  const body = await parseRecord(request);
+  if (!body || !text(body.id) || !ID.test(body.id) || !text(body.target) || !text(body.step) || !text(body.sig)) {
+    return jsonResponse({ error: "invalid_claim" }, 400);
+  }
+  const { id, target, step, sig } = body;
+  // The common lookup credential must never suffice to consume a decision.
+  const recipients = object(JSON.parse(env.APPROVAL_CLAIM_KEYS || "{}"));
+  const expected = recipients && Object.hasOwn(recipients, target) ? recipients[target] : null;
+  const supplied = request.headers.get("X-Approval-Claim-Key");
+  if (!text(expected) || !/^[0-9a-f]{64}$/.test(expected) || !supplied || supplied.length < 32 ||
+      !timingSafeEqualStr(await sha256Hex(supplied), expected)) {
+    return jsonResponse({ error: "claim_not_authorized" }, 403);
+  }
+  const denied = () => jsonResponse({ error: "approval_unavailable" }, 409);
+  const raw = await db.prepare("SELECT record_json FROM approvals WHERE id = ?").bind(id).first<string>("record_json");
+  if (!raw) return denied();
+  const record = JSON.parse(raw);
+  const verified = await verify(record, keys);
+  if (!verified || verified.id !== id || record.sig !== sig || record.channel !== "telegram" ||
+      record.kind !== "typed" || record.chat !== "telegram:private" ||
+      record.scope.targets.length !== 1 || record.scope.targets[0] !== target ||
+      record.scope.steps.length !== 1 || record.scope.steps[0] !== step) return denied();
+
+  // Recheck the original bytes, withdrawal and lifetime in the winning write.
+  // A timeout or a second caller must never get a second success.
+  const result = await db.prepare(`
+    INSERT INTO approval_claims (approval_id, expires_at_us)
+    SELECT id, expires_at_us FROM approvals
+    WHERE id = ? AND record_json = ? AND expires_at_us = ? AND expires_at_us > ?
+      AND expires_at_us > unixepoch('now', 'subsec') * 1000000
+      AND EXISTS (SELECT 1 FROM notary_asks WHERE record_id = approvals.id
+                  AND status = 'used' AND target = ? AND step = ?)
+      AND NOT EXISTS (SELECT 1 FROM notary_withdrawn WHERE rec_id = approvals.id)
+    ON CONFLICT(approval_id) DO NOTHING
+  `).bind(id, raw, verified.expires, Date.now() * 1000, target, step).run();
+  return result.meta.changes === 1 && verified.expires > Date.now() * 1000
+    ? jsonResponse({ claimed: true, id }, 201, { "cache-control": "no-store" }) : denied();
 }
 
 async function refuse(db: D1Database, env: Env, request: Request, id: string, keys: Record<string, unknown>): Promise<Response> {
@@ -287,6 +331,7 @@ export async function handleApprovals(request: Request, env: Env, url: URL, refu
     if (!db) return jsonResponse({ error: "approval_store_unavailable" }, 503);
     const keys = publicKeys(env);
     if (refusalId) return await refuse(db, env, request, refusalId, keys);
+    if (request.method === "POST" && url.pathname === "/api/approvals/claim") return await claim(db, request, keys, env);
     if (request.method === "GET") return await lookup(db, url, keys);
     return await submit(db, env, request, keys);
   } catch (err) {
@@ -308,6 +353,7 @@ export async function purgeExpiredApprovals(env: Env, nowMs = Date.now()): Promi
       "DELETE FROM approval_refusals WHERE approval_id IN (SELECT id FROM approvals WHERE expires_at_us < ?)",
     ).bind(cutoff).run();
     await db.prepare("DELETE FROM approvals WHERE expires_at_us < ?").bind(cutoff).run();
+    await db.prepare("DELETE FROM approval_claims WHERE expires_at_us < ?").bind(cutoff).run();
   } catch {
     // Best-effort cleanup; the next daily run retries.
   }

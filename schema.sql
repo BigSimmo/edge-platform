@@ -67,6 +67,11 @@ CREATE TABLE IF NOT EXISTS approvals (
 
 CREATE INDEX IF NOT EXISTS approvals_expiry ON approvals (expires_at_us);
 
+CREATE TABLE IF NOT EXISTS approval_claims (
+  approval_id TEXT PRIMARY KEY NOT NULL,
+  expires_at_us INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS approval_refusals (
   approval_id TEXT NOT NULL REFERENCES approvals (id),
   agent TEXT NOT NULL,

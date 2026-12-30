@@ -10,10 +10,13 @@ import {
   getApprovalTelegramChatId,
   getApprovalTelegramToken,
   probeEndpoint,
+  readCappedText,
   runMonitorCycle,
   sendApprovalTelegramMessage,
   sendTelegramAlert,
 } from "../src/monitor.ts";
+import { classifyMonitor } from "../src/monitorStatus.ts";
+import { runRepairThenAlert } from "../src/incidents.ts";
 import {
   assertSafePublicUrl,
   checkObjectStoreSendPatientData,
@@ -86,6 +89,32 @@ function createMemoryD1(): D1Database {
       return { count: 1, duration: 1 };
     },
   } as unknown as D1Database;
+}
+
+/** The real hub state object over an in-memory database. */
+function createHubState(env: Env, db = new DatabaseSync(":memory:")): EdgeHubState {
+  const kvStore = new Map<string, unknown>();
+  const ctx = {
+    blockConcurrencyWhile<T>(fn: () => T): T { return fn(); },
+    storage: {
+      get: async (k: string) => kvStore.get(k),
+      put: async (k: string, v: unknown) => { kvStore.set(k, v); },
+      delete: async (k: string) => { kvStore.delete(k); },
+      transactionSync<T>(fn: () => T): T { return fn(); },
+      sql: {
+        exec(query: string, ...args: unknown[]) {
+          if (/CREATE TABLE/i.test(query)) {
+            db.exec(query);
+            return { toArray: () => [], one: () => undefined };
+          }
+          const s = db.prepare(query);
+          const rows = /^\s*(SELECT|PRAGMA|WITH)\b/i.test(query) ? s.all(...(args as [])) : (s.run(...(args as [])), []);
+          return { toArray: () => rows, one: () => rows[0] };
+        },
+      },
+    },
+  } as unknown as DurableObjectState;
+  return new EdgeHubState(ctx, env);
 }
 
 function createMemoryR2(): R2Bucket {
@@ -1932,6 +1961,190 @@ describe("Telegram Bot Commands & Voice Notes (DM-locked)", () => {
     }
   });
 
+  it("shows ACTIVE with reason on /status and /stop during KV lag or DO fault while keeping /go on readEstopState", async () => {
+    const live = createMemoryKV();
+    let staleValue: string | null | undefined = undefined;
+    let faultRecentStop = false;
+    const kv = {
+      ...live,
+      async get(k: string) {
+        if (k === ESTOP_KV_KEY && staleValue !== undefined) return staleValue;
+        return live.get(k);
+      },
+    } as unknown as KVNamespace;
+    const { env } = createFakeEnv({
+      TELEGRAM_APPROVAL_CHAT_ID: "7094862245",
+      OAUTH_KV: kv,
+      SS_TELEGRAM_APPROVAL_BOT_TOKEN: { async get() { return "222:APPROVAL_BOT"; } },
+    });
+    const realHubState = env.HUB_STATE;
+    env.HUB_STATE = {
+      idFromName: (name: string) => realHubState.idFromName(name),
+      get: (id: DurableObjectId) => {
+        const stub = realHubState.get(id) as unknown as Record<string, unknown> & { recentStop(): Promise<string | null> };
+        return new Proxy(stub, {
+          get(target, prop, receiver) {
+            if (prop === "recentStop" && faultRecentStop) {
+              return async () => {
+                throw new Error("do down");
+              };
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        }) as unknown as DurableObjectStub;
+      },
+    } as unknown as DurableObjectNamespace;
+
+    const sent: Array<Record<string, unknown>> = [];
+    const origFetch = globalThis.fetch;
+    const reason = "A stop was just pressed, or the newest stop could not be checked";
+    const who = { chat: { id: 7094862245 }, from: { id: 7094862245 } };
+    const send = async (text: string) => {
+      const res = await handleTelegramWebhook(tgReq({ message: { message_id: 1, ...who, text } }), env);
+      assert.equal(res.status, 200);
+      return { body: (await res.json()) as { ok?: boolean; handled?: string; stopped?: boolean }, msg: sent.at(-1)! };
+    };
+    const assertNoGoButton = (msg: Record<string, unknown>) => {
+      assert.match(String(msg.text), /isn't on, so nothing was changed/);
+      assert.doesNotMatch(JSON.stringify(msg), /bot:estop:go:confirm/);
+    };
+
+    try {
+      globalThis.fetch = async (_input, init) => {
+        sent.push(JSON.parse(String(init?.body || "{}")) as Record<string, unknown>);
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200 });
+      };
+
+      // Capture an expired timed stop before any until_cleared stop is recorded in DO.
+      const expiredSetup = await setGlobalEstop(env, {
+        setBy: "test",
+        source: "edge-api",
+        durationMs: 60_000,
+        nowMs: Date.now() - 120_000,
+      });
+      assert.ok(expiredSetup.ok);
+      const expiredJson = (await live.get(ESTOP_KV_KEY))!;
+      const expiredStopId = expiredSetup.state.stop_id;
+      const expiredIso = expiredSetup.state.expires_at!;
+
+      // Active non-expired stop still renders mode/expiry on /status and stop_id on /stop.
+      const activeStop = await setGlobalEstop(env, { setBy: "test", source: "telegram" });
+      assert.ok(activeStop.ok);
+      assert.match(String((await send("/status")).msg.text), /Global ESTOP: ACTIVE \(until_cleared, holds until you lift it\)/);
+      assert.match(String((await send("/stop")).msg.text), new RegExp(`Global ESTOP is currently ACTIVE \\(${activeStop.state.stop_id}\\)\\.`));
+
+      // Lift it and capture the released record; then press a newer stop so DO is ahead of stale KV reads.
+      const rel = await releaseGlobalEstop(env, {
+        releasedBy: "josh",
+        source: "telegram",
+        expectTag: await estopResumeTag(await readEstopState(env)),
+      });
+      assert.ok(rel.ok);
+      const releasedJson = (await live.get(ESTOP_KV_KEY))!;
+      const releasedStopId = rel.state.stop_id;
+      const newerStop = await setGlobalEstop(env, { setBy: "test", source: "telegram" });
+      assert.ok(newerStop.ok);
+
+      // 1. KV lag: clear KV (null).
+      staleValue = null;
+      assert.equal((await readEstopState(env)).stopped, false);
+      const clearStatus = String((await send("/status")).msg.text);
+      assert.ok(clearStatus.includes(`Global ESTOP: ACTIVE (${reason})`), clearStatus);
+      assert.doesNotMatch(clearStatus, /Global ESTOP: CLEAR|until_cleared|holds until you lift it/);
+      const clearStop = String((await send("/stop")).msg.text);
+      assert.ok(clearStop.includes(`Global ESTOP is currently ACTIVE (${reason}).`), clearStop);
+      assert.doesNotMatch(clearStop, /CLEAR/);
+      const clearGo = await send("/go");
+      assert.equal(clearGo.body.stopped, false);
+      assertNoGoButton(clearGo.msg);
+
+      // 2. KV lag: previously released stop (!state.active).
+      staleValue = releasedJson;
+      const relEval = await readEstopState(env);
+      assert.equal(relEval.stopped, false);
+      assert.equal(relEval.state?.active, false);
+      const relStatus = String((await send("/status")).msg.text);
+      assert.ok(relStatus.includes(`Global ESTOP: ACTIVE (${reason})`), relStatus);
+      assert.doesNotMatch(relStatus, /Global ESTOP: CLEAR|until_cleared|holds until you lift it|expires /);
+      const relStop = String((await send("/stop")).msg.text);
+      assert.ok(relStop.includes(`Global ESTOP is currently ACTIVE (${reason}).`), relStop);
+      assert.ok(!relStop.includes(releasedStopId), relStop);
+      const relGo = await send("/go");
+      assert.equal(relGo.body.stopped, false);
+      assertNoGoButton(relGo.msg);
+
+      // 3. KV lag: expired timed stop (expired === true, stale mode/effective_expiry/stop_id).
+      staleValue = expiredJson;
+      const expEval = await readEstopState(env);
+      assert.equal(expEval.stopped, false);
+      assert.equal(expEval.expired, true);
+      assert.equal(expEval.state?.mode, "timed");
+      const expStatus = String((await send("/status")).msg.text);
+      assert.ok(expStatus.includes(`Global ESTOP: ACTIVE (${reason})`), expStatus);
+      assert.doesNotMatch(expStatus, /Global ESTOP: CLEAR|timed/);
+      assert.ok(!expStatus.includes(expiredIso), expStatus);
+      const expStop = String((await send("/stop")).msg.text);
+      assert.ok(expStop.includes(`Global ESTOP is currently ACTIVE (${reason}).`), expStop);
+      assert.ok(!expStop.includes(expiredStopId), expStop);
+
+      // Clear DO recent stop, then verify DO fault (recentStop throws) fails closed on /status and /stop
+      // while /go still enforces NO_STOP_SET when KV is clear or released.
+      staleValue = undefined;
+      assert.ok(
+        (await releaseGlobalEstop(env, {
+          releasedBy: "josh",
+          source: "telegram",
+          expectTag: await estopResumeTag(await readEstopState(env)),
+        })).ok,
+      );
+      assert.match(String((await send("/status")).msg.text), /Global ESTOP: CLEAR/);
+
+      faultRecentStop = true;
+      for (const [label, snap, staleId] of [
+        ["clear", null, ""],
+        ["released", releasedJson, releasedStopId],
+        ["expired", expiredJson, expiredStopId],
+      ] as const) {
+        staleValue = snap;
+        const st = String((await send("/status")).msg.text);
+        assert.ok(st.includes(`Global ESTOP: ACTIVE (${reason})`), `${label}: ${st}`);
+        assert.doesNotMatch(st, /Global ESTOP: CLEAR|until_cleared|timed|holds until you lift it/);
+        if (label === "expired") assert.ok(!st.includes(expiredIso), st);
+
+        const sp = String((await send("/stop")).msg.text);
+        assert.ok(sp.includes(`Global ESTOP is currently ACTIVE (${reason}).`), `${label}: ${sp}`);
+        if (staleId) assert.ok(!sp.includes(staleId), `${label}: ${sp}`);
+
+        if (label !== "expired") {
+          const go = await send("/go");
+          assert.equal(go.body.stopped, false, label);
+          assertNoGoButton(go.msg);
+        }
+      }
+      faultRecentStop = false;
+
+      // HUB_STATE completely unavailable: /stop fails closed with reason; /go still rejects with NO_STOP_SET.
+      const savedHubState = env.HUB_STATE;
+      env.HUB_STATE = undefined as unknown as Env["HUB_STATE"];
+      for (const [label, snap, staleId] of [
+        ["clear", null, ""],
+        ["released", releasedJson, releasedStopId],
+      ] as const) {
+        staleValue = snap;
+        const sp = String((await send("/stop")).msg.text);
+        assert.ok(sp.includes(`Global ESTOP is currently ACTIVE (${reason}).`), `${label}: ${sp}`);
+        if (staleId) assert.ok(!sp.includes(staleId), `${label}: ${sp}`);
+
+        const go = await send("/go");
+        assert.equal(go.body.stopped, false, label);
+        assertNoGoButton(go.msg);
+      }
+      env.HUB_STATE = savedHubState;
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
   it("the hub's own record of the newest stop forgets only the stop that was lifted, and lapses after five minutes", async () => {
     const store = new Map<string, unknown>();
     const storage = { async get(k: string) { return store.get(k); }, async put(k: string, v: unknown) { store.set(k, v); }, async delete(k: string) { return store.delete(k); } };
@@ -3049,22 +3262,64 @@ describe("Lane C hardening: D1 pruning, inbox TTL, /webhooks/cloudflare, opencla
     }
   });
 
-  it("verifies openclaw-cloud body marker and enforces R2-only encrypted backups without BACKUPS_KV", async () => {
+  it("treats openclaw-cloud login HTML as unverified unknown (never false-green up), accepts JSON ok, keeps 503 down, and enforces R2-only backups", async () => {
     const { env } = createFakeEnv({ BACKUPS_KV: undefined, BACKUPS_R2: undefined });
     const targets = buildMonitorTargets(env);
     const oc = targets.find((t) => t.name === "openclaw-cloud");
+    assert.equal(oc?.expectJsonOk, true);
+    assert.equal(oc?.unverifiedOnHtml, true);
     assert.equal(oc?.expectBodyIncludes, "OpenClaw");
 
     const origFetch = globalThis.fetch;
     try {
-      globalThis.fetch = async () => new Response("<html><title>Parked Domain</title></html>", { status: 200 });
-      const failProbe = await probeEndpoint(oc!, env);
-      assert.equal(failProbe.ok, false);
-      assert.match(failProbe.error || "", /Missing expected marker/);
+      globalThis.fetch = async () =>
+        new Response("<!DOCTYPE html><title>OpenClaw</title>", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      const htmlCtProbe = await probeEndpoint(oc!, env);
+      assert.equal(htmlCtProbe.ok, false);
+      assert.equal(htmlCtProbe.status, "unknown");
+      assert.equal(htmlCtProbe.unverified, true);
+      assert.equal(htmlCtProbe.code, 200);
 
-      globalThis.fetch = async () => new Response("<html><title>OpenClaw</title></html>", { status: 200 });
+      globalThis.fetch = async () =>
+        new Response("  <!doctype html><html><title>OpenClaw</title></html>", {
+          status: 200,
+          headers: { "content-type": "text/plain" },
+        });
+      const htmlSniffProbe = await probeEndpoint(oc!, env);
+      assert.equal(htmlSniffProbe.ok, false);
+      assert.equal(htmlSniffProbe.status, "unknown");
+      assert.equal(htmlSniffProbe.unverified, true);
+      assert.equal(htmlSniffProbe.code, 200);
+
+      globalThis.fetch = async () =>
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
       const okProbe = await probeEndpoint(oc!, env);
       assert.equal(okProbe.ok, true);
+      assert.equal(okProbe.status, "up");
+      assert.equal(Boolean(okProbe.unverified), false);
+
+      globalThis.fetch = async () =>
+        new Response(JSON.stringify({ ok: false }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      const badJsonProbe = await probeEndpoint(oc!, env);
+      assert.equal(badJsonProbe.ok, false);
+      assert.equal(badJsonProbe.status, "down");
+      assert.equal(Boolean(badJsonProbe.unverified), false);
+
+      globalThis.fetch = async () => new Response("bad gateway", { status: 503 });
+      const downProbe = await probeEndpoint(oc!, env);
+      assert.equal(downProbe.ok, false);
+      assert.equal(downProbe.status, "down");
+      assert.equal(Boolean(downProbe.unverified), false);
+      assert.equal(downProbe.code, 503);
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -3079,5 +3334,161 @@ describe("Lane C hardening: D1 pruning, inbox TTL, /webhooks/cloudflare, opencla
         }),
       /BACKUPS_R2 binding is not configured/,
     );
+  });
+
+  it("readCappedText rejects oversized content-length without reading stream and caps !resp.body text/bytes", async () => {
+    let bodyRead = false;
+    const streamResp = new Response(
+      new ReadableStream({
+        pull() {
+          bodyRead = true;
+          throw new Error("stream must not be read when content-length exceeds max");
+        },
+      }),
+      { status: 200, headers: { "content-length": "2048" } },
+    );
+    assert.equal(await readCappedText(streamResp, 1024), null);
+    assert.equal(bodyRead, false);
+
+    assert.equal(await readCappedText(new Response(null, { status: 200 }), 16), "");
+    const synthSmall = { headers: new Headers(), body: null, async text() { return "hello"; } } as unknown as Response;
+    assert.equal(await readCappedText(synthSmall, 16), "hello");
+    const synthLong = { headers: new Headers(), body: null, async text() { return "x".repeat(20); } } as unknown as Response;
+    assert.equal(await readCappedText(synthLong, 16), null);
+    const synthUtf8 = { headers: new Headers(), body: null, async text() { return "é".repeat(10); } } as unknown as Response; // 10 chars, 20 UTF-8 bytes
+    assert.equal(await readCappedText(synthUtf8, 16), null);
+  });
+
+  it("unverified probe results stay unknown without down_alert, incident paging, or health-audit outage", async () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      const opsDb = createMemoryD1();
+      const { env: baseEnv } = createFakeEnv({ OPS_DB: opsDb, TELEGRAM_BOT_TOKEN: "t", TELEGRAM_CHAT_ID: "123" });
+      const state = createHubState(baseEnv, db);
+      const env = {
+        ...baseEnv,
+        HUB_STATE: { idFromName: () => "primary", get: () => state },
+      } as unknown as Env;
+
+      const unverified = {
+        target: "openclaw-cloud",
+        url: "https://joshsimpson.me/",
+        ok: false,
+        status: "unknown" as const,
+        unverified: true,
+        code: 200,
+        latencyMs: 12,
+        error: "Unverified HTML login response (JSON health endpoint not configured)",
+      };
+      for (let i = 0; i < 3; i++) {
+        const res = await state.updateMonitorResult(unverified);
+        assert.equal(res.transition, "none");
+        assert.equal(res.row.last_ok, 0);
+        assert.equal(res.row.consecutive_failures, 0);
+        assert.equal(res.row.alerted_down, 0);
+        assert.equal(classifyMonitor(res.row, Date.now()), "unknown");
+      }
+
+      const incidentRes = await runRepairThenAlert(env, [unverified], Date.now());
+      assert.equal(incidentRes?.repairs ?? 0, 0);
+      assert.equal(incidentRes?.alerts ?? 0, 0);
+
+      // The retry list says whether it kept the message: 20 at most, and a repeat counts as kept.
+      for (let i = 0; i < 20; i++) assert.equal(await state.queueTelegramRetry(`m${i}`), true);
+      assert.equal(await state.queueTelegramRetry("m0"), true);
+      assert.equal(await state.queueTelegramRetry("one too many"), false);
+      await state.takeTelegramRetries();
+
+      // Health audit workflow formats unverified as UNKNOWN and queues routine digest instead of outage page.
+      const telegramSent: string[] = [];
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const u = String(input instanceof Request ? input.url : input);
+        if (u.startsWith("https://api.telegram.org/")) {
+          telegramSent.push(JSON.parse(String(init?.body)).text);
+          return Response.json({ ok: true, result: { message_id: 1 } });
+        }
+        if (u.startsWith(env.OPENCLAW_PUBLIC_URL)) {
+          return new Response("<!DOCTYPE html><title>OpenClaw</title>", {
+            status: 200,
+            headers: { "content-type": "text/html" },
+          });
+        }
+        if (u.includes("/api/health")) {
+          return Response.json({ status: "ok", ok: true });
+        }
+        return Response.json({ ok: true, status: "ok", com_ok: true, result: { tools: [{ name: "stub" }] } });
+      }) as typeof fetch;
+      try {
+        await ensureOpsSchema(env);
+        const wf = new (EdgeJobWorkflow as unknown as new (c: unknown, e: Env) => {
+          run(ev: unknown, step: unknown): Promise<{ results: Array<{ target: string; unverified?: boolean }>; alertsSent: string[] }>;
+        })({}, env);
+        const step = { do: async (_n: string, fn: () => Promise<unknown>) => fn() };
+        const out = await wf.run({ payload: { kind: "health-audit", notify: true }, instanceId: "unv-1" }, step);
+        assert.equal(out.results.find((r) => r.target === "openclaw-cloud")?.unverified, true);
+        assert.equal(telegramSent.length, 0);
+        const digestRows = await opsDb.prepare("SELECT category, text FROM alert_digest_queue").all<{ category: string; text: string }>();
+        assert.equal(digestRows.results.length, 1);
+        assert.equal(digestRows.results[0].category, "health_audit");
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+  it("ends an openclaw-cloud outage when its login page answers again, so the next outage still alerts", async () => {
+    const { env: baseEnv } = createFakeEnv({ OPS_DB: createMemoryD1(), TELEGRAM_BOT_TOKEN: "t", TELEGRAM_CHAT_ID: "123" });
+    const state = createHubState(baseEnv);
+    const env = { ...baseEnv, HUB_STATE: { idFromName: () => "primary", get: () => state } } as unknown as Env;
+    const target = buildMonitorTargets(env).find((t) => t.name === "openclaw-cloud")!;
+    const origFetch = globalThis.fetch;
+    const telegram: string[] = [];
+    let page = () => new Response("bad gateway", { status: 503 });
+    const login = () => new Response("<!DOCTYPE html><title>OpenClaw</title>", { status: 200, headers: { "content-type": "text/html" } });
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input instanceof Request ? input.url : input).startsWith("https://api.telegram.org/")) {
+        telegram.push(JSON.parse(String(init?.body)).text);
+        return Response.json({ ok: true, result: { message_id: 1 } });
+      }
+      return page();
+    }) as typeof fetch;
+    let now = Date.now();
+    const cycle = async () => runRepairThenAlert(env, [await probeEndpoint(target, env)], now += 5 * 60_000);
+    try {
+      assert.equal((await cycle())?.alerts, 1);
+      page = login;
+      assert.equal((await cycle())?.recovered, 1);
+      assert.match(telegram.at(-1)!, /^OK: monitor:openclaw-cloud is answering again, but its health can't be confirmed\.$/);
+      page = () => new Response("bad gateway", { status: 503 });
+      assert.equal((await cycle())?.alerts, 1);
+      page = login;
+      assert.equal((await cycle())?.recovered, 1);
+
+      // A blip that is over by the repair's re-check is not an outage.
+      const blip = await probeEndpoint({ ...target, url: "https://joshsimpson.me/" }, env);
+      const failed = { ...blip, ok: false, status: "down" as const, unverified: undefined, code: 503 };
+      assert.equal((await runRepairThenAlert(env, [failed], now += 5 * 60_000))?.alerts, 0);
+
+      // The monitor's own down flag is released the same way.
+      assert.equal((await state.updateMonitorResult(failed)).transition, "none");
+      assert.equal((await state.updateMonitorResult(failed)).transition, "down_alert");
+      const back = await state.updateMonitorResult(blip);
+      assert.equal(back.transition, "recovered_alert");
+      assert.equal(classifyMonitor(back.row, Date.now()), "unknown");
+      await state.updateMonitorResult(failed);
+      assert.equal((await state.updateMonitorResult(failed)).transition, "down_alert");
+
+      // A page that isn't OpenClaw's (say a parked domain) is still a failure.
+      page = () => new Response("<html><title>Parked Domain</title></html>", { status: 200, headers: { "content-type": "text/html" } });
+      const parked = await probeEndpoint(target, env);
+      assert.equal(parked.status, "down");
+      assert.equal(parked.unverified, undefined);
+      assert.match(parked.error || "", /Missing expected marker/);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

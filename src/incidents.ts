@@ -1,5 +1,5 @@
 import type { Env, ProbeResult } from "./types";
-import { sendTelegramAlert } from "./monitor";
+import { recoveredWords, sendTelegramAlert } from "./monitor";
 import { cleanText, isAlertsToPaperclipEnabled, isHealthOnly, type AlertEventInput } from "./alertEvents";
 import { listCheckins } from "./hub";
 import { hostGroup } from "./hubInsights";
@@ -485,7 +485,8 @@ export function createDefaultDeps(env: Env, probes: ProbeResult[], resolvePlaybo
     },
     async recovered(inc) {
       const pc = pcWording(inc.key);
-      const okText = `OK: ${pc ? pc.back : `${cleanText(inc.key, 80)} recovered`}.`;
+      const probe = byTarget.get(inc.key.replace(/^monitor:/, ""));
+      const okText = `OK: ${pc ? pc.back : `${cleanText(inc.key, 80)} ${recoveredWords(probe)}`}.`;
       if (!viaPaperclip) {
         if (await groups.recovered(inc.key)) return;
         if (!(await sendTelegramAlert(env, okText, { category: "outage", fullText: inc.key }))) throw new Error("telegram send failed");
@@ -535,7 +536,8 @@ export async function runRepairThenAlert(
     const observations = [
       ...probes
         .filter((p) => !tooSoon.has(p.target) && !isRetiredMonitorTarget(p.target))
-        .map((p) => ({ key: monitorIncidentKey(p.target), ok: p.ok })),
+        // Reachable but unverified never opens an outage, and ends one that is open, so the next outage still alerts.
+        .map((p) => ({ key: monitorIncidentKey(p.target), ok: p.ok || p.unverified === true })),
       ...(await collectCheckinObservations(env, nowMs, probes)),
     ];
     return await runIncidentCycle(env, observations, createDefaultDeps(env, probes), {

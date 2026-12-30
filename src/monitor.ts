@@ -103,6 +103,8 @@ export function buildMonitorTargets(env: Env, auth?: MonitorAuthHeaders): ProbeT
       name: "openclaw-cloud",
       url: env.OPENCLAW_PUBLIC_URL,
       expectedStatuses: [200],
+      expectJsonOk: true,
+      unverifiedOnHtml: true,
       expectBodyIncludes: "OpenClaw",
     },
     {
@@ -248,7 +250,16 @@ const REAL_ACTION_DEFAULT_TIMEOUT_MS = 8000;
 
 /** Read at most `max` bytes of a response body as text; returns null when it is larger. */
 export async function readCappedText(resp: Response, max: number): Promise<string | null> {
-  if (!resp.body) return await resp.text();
+  const cl = resp.headers?.get?.("content-length")?.trim();
+  if (cl && /^\d+$/.test(cl) && Number(cl) > max) {
+    await resp.body?.cancel?.().catch(() => {});
+    return null;
+  }
+  if (!resp.body) {
+    const text = await resp.text();
+    if (text.length > max || new TextEncoder().encode(text).byteLength > max) return null;
+    return text;
+  }
   const reader = resp.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -394,14 +405,24 @@ export async function probeEndpoint(target: ProbeTarget, env?: Env): Promise<Pro
     // L3-12: strictly HTTP 200 only as UP (405 and non-200 are never UP).
     let ok = resp.status === 200 && target.expectedStatuses.includes(200);
     let error: string | null = ok ? null : `Unexpected HTTP ${resp.status}`;
+    let unverified = false;
 
     const needsJson = Boolean(target.expectJsonStatusOk || target.expectJsonOk || target.expectDeepHealth);
     if (ok && needsJson) {
+      const htmlType = target.unverifiedOnHtml === true &&
+        /text\/html|application\/xhtml\+xml/i.test(resp.headers.get("content-type") || "");
       try {
-        const rawText = await readCappedText(resp, 64 * 1024);
+        const rawText = await readCappedText(resp, htmlType ? REAL_ACTION_MAX_BODY_BYTES : 64 * 1024);
         if (rawText === null) {
           ok = false;
           error = "Health JSON response too large";
+        } else if (htmlType || (target.unverifiedOnHtml && /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(rawText))) {
+          ok = false;
+          // Only the service's own page is "unknown"; any other page (say a parked domain) is a failure.
+          unverified = !target.expectBodyIncludes || rawText.includes(target.expectBodyIncludes);
+          error = unverified
+            ? "Unverified HTML login response (JSON health endpoint not configured)"
+            : `Missing expected marker '${target.expectBodyIncludes}'`;
         } else {
           const body = JSON.parse(rawText) as { status?: string; ok?: boolean; com_ok?: boolean };
           if (target.expectJsonStatusOk && body?.status !== "ok") {
@@ -439,10 +460,10 @@ export async function probeEndpoint(target: ProbeTarget, env?: Env): Promise<Pro
 
     const status: ProbeStatus = ok
       ? "up"
-      : target.tunneled && TUNNEL_UPSTREAM_UNKNOWN_CODES.has(resp.status)
+      : unverified || (target.tunneled && TUNNEL_UPSTREAM_UNKNOWN_CODES.has(resp.status))
         ? "unknown"
         : "down";
-    return { target: target.name, url: target.url, ok, status, code: resp.status, latencyMs, error };
+    return { target: target.name, url: target.url, ok, status, ...(unverified ? { unverified: true } : {}), code: resp.status, latencyMs, error };
   } catch (err) {
     const latencyMs = Date.now() - started;
     const msg = err instanceof Error ? err.message : String(err);
@@ -630,6 +651,7 @@ async function createPaperclipIssue(
           description: paperclipDescription(item),
           priority: item.priority === "critical" || item.priority === "high" ? "high" : "medium",
           status: "todo",
+          idempotencyKey: `edge-inbox:${item.id}`,
         }),
       },
       env,
@@ -792,6 +814,11 @@ async function mostlyFailing(env: Env, targets: ReadonlySet<string>): Promise<st
   }
 }
 
+/** A login page shows the service is reachable again, not that it is healthy. */
+export function recoveredWords(r: ProbeResult | undefined): string {
+  return r?.unverified ? "is answering again, but its health can't be confirmed" : "recovered";
+}
+
 export async function runMonitorCycle(
   env: Env,
   options: { flushInboxIfHealthy?: boolean; notifyOnTransition?: boolean; repairThenAlert?: boolean; onLostAlert?: () => void } = {},
@@ -826,7 +853,7 @@ export async function runMonitorCycle(
         const msg = `RED: ${r.target} unreachable from Cloudflare Edge. Where: ${r.url} (code=${r.code}, err=${r.error || "timeout"}, failures=${row.consecutive_failures}).`;
         if (await sendTelegramAlert(env, msg, { category: "outage", retryRefused: true })) alertsSent.push(msg);
       } else if (transition === "recovered_alert") {
-        const msg = `OK: ${r.target} recovered. Where: ${r.url} (HTTP ${r.code}, ${r.latencyMs}ms).`;
+        const msg = `OK: ${r.target} ${recoveredWords(r)}. Where: ${r.url} (HTTP ${r.code}, ${r.latencyMs}ms).`;
         if (await sendTelegramAlert(env, msg, { category: "outage", retryRefused: true })) alertsSent.push(msg);
       }
     }
