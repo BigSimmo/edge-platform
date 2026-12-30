@@ -61,9 +61,9 @@ export function switchboardPanel(
     (watch.backupOverdue ? { title: "Switchboard backup overdue", detail: "No receipt backup for more than 48 hours" } : null);
 }
 
-export const BACKUP_MAX_AGE_H = 26;
+export const BACKUP_MAX_AGE_H = 36;
 export const WEEKLY_BACKUP_MAX_AGE_H = 192;
-/** Weekly backup kinds get an 8-day window (7 days + 24 h grace); everything else uses 26 h. */
+/** Weekly backup kinds get an 8-day window (7 days + 24 h grace); everything else uses 36 h. */
 export const backupMaxAgeHours = (kind: string): number => (/(^|-)weekly(-|$)/.test(kind) ? WEEKLY_BACKUP_MAX_AGE_H : BACKUP_MAX_AGE_H);
 const SEV_RANK: Record<NeedSev, number> = { bad: 0, need: 1, warn: 2 };
 const MAX_ITEMS = 24;
@@ -101,7 +101,7 @@ export interface NeedsInput {
   issues: readonly CachedIssue[];
   rules?: RulesReport | null;
   backupAgeHours: number | null;
-  /** Optional override for the backup staleness threshold (defaults to BACKUP_MAX_AGE_H = 26 h). */
+  /** Optional override for the backup staleness threshold (defaults to BACKUP_MAX_AGE_H = 36 h). */
   backupMaxAgeHours?: number;
   /** null = unknown (treated as a problem, fail closed). */
   estopStopped: boolean | null;

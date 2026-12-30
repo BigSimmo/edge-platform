@@ -157,7 +157,7 @@ describe("hub connections and UI audit fixes", () => {
     assert.doesNotMatch(reviewText, /Not connected yet/);
   });
 
-  it("uses 192 h for weekly backups and keeps 26 h for daily backups", async () => {
+  it("uses 192 h for weekly backups and keeps 36 h for daily backups", async () => {
     assert.equal(backupMaxAgeHours("paperclip-weekly"), WEEKLY_BACKUP_MAX_AGE_H);
     assert.equal(backupMaxAgeHours("weekly-archive"), WEEKLY_BACKUP_MAX_AGE_H);
     assert.equal(backupMaxAgeHours("paperclip-db"), BACKUP_MAX_AGE_H);
@@ -196,7 +196,7 @@ describe("hub connections and UI audit fixes", () => {
     assert.equal(summary.library.written_answers_off, true);
     assert.equal(summary.needs_you.items.some((i) => i.kind === "backup"), false);
 
-    // >12 backup kinds: 12 weekly kinds alphabetically before a daily kind must still use 26 h.
+    // >12 backup kinds: 12 weekly kinds alphabetically before a daily kind must still use 36 h.
     const kvEnv = {
       OAUTH_KV: {
         get: async (key: string) => key === PAPERCLIP_BACKUP_STATE_KEY ? JSON.stringify({

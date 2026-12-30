@@ -26,8 +26,8 @@ export const PAPERCLIP_BACKUP_STATE_KEY = "paperclip_backup_freshness_v1";
 const RECENT_WINDOW = 7;
 const STEADY_WEEK_RATIO = 0.9;
 const HUB_SNAPSHOT_ALERT_KEY = "hub_snapshot_alert_active";
-/** Daily Edge Hub snapshots: alert when the newest copy is older than 26 hours. */
-export const HUB_SNAPSHOT_MAX_AGE_HOURS = 26;
+// The PC still uploads weekly. Keep the weekly window until Estate_Edge_Hub_Backup is actually daily.
+export const HUB_SNAPSHOT_MAX_AGE_HOURS = 7 * 24 + 2;
 
 export async function checkHubSnapshotFreshness(env: Env, nowMs = Date.now()): Promise<void> {
   const kv = env.OAUTH_KV;
@@ -49,7 +49,7 @@ export async function checkHubSnapshotFreshness(env: Env, nowMs = Date.now()): P
   if (stale === alertActive) return;
 
   const message = stale
-    ? "RED: Edge Hub has no fresh encrypted snapshot (older than 26h). Check the daily Estate_Edge_Hub_Backup task and the Hub snapshot listing."
+    ? "RED: Edge Hub has no fresh encrypted snapshot. Check the weekly Estate_Edge_Hub_Backup task and the Hub snapshot listing."
     : "OK: A fresh encrypted Edge Hub snapshot is available.";
   if (await sendTelegramAlert(env, message, { category: "failed_backup", nowMs })) {
     await kv.put(HUB_SNAPSHOT_ALERT_KEY, stale ? "1" : "0");

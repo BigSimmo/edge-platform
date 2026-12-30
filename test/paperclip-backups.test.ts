@@ -79,11 +79,11 @@ function env(r2: R2Bucket | undefined, kv: KVNamespace): Env {
   } as unknown as Env;
 }
 
-describe("Edge Hub daily snapshot alarm", () => {
+describe("Edge Hub weekly snapshot alarm", () => {
   it("alerts once for a missed upload and reports recovery after a fresh upload", async () => {
     const { kv } = memoryKV();
     const deps = env(undefined, kv);
-    let createdAt = new Date(NOW - 25 * HOUR).toISOString();
+    let createdAt = new Date(NOW - 169 * HOUR).toISOString();
     deps.HUB_STATE = {
       idFromName: () => "primary",
       get: () => ({
@@ -99,7 +99,7 @@ describe("Edge Hub daily snapshot alarm", () => {
       assert.equal(sent.length, 0);
     });
 
-    createdAt = new Date(NOW - 27 * HOUR).toISOString();
+    createdAt = new Date(NOW - 171 * HOUR).toISOString();
     await withTelegram(async (sent) => {
       await checkHubSnapshotFreshness(deps, NOW);
       assert.equal(sent.length, 1);
