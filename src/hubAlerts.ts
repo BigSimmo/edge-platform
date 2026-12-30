@@ -111,7 +111,7 @@ export function renderAlertsPage(nonce: string): Response {
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#eceff3" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0e1217" media="(prefers-color-scheme: dark)">
-<meta name="robots" content="noindex, nofollow"><title>Alert settings</title><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.svg" type="image/svg+xml">
+<meta name="robots" content="noindex, nofollow"><title>Alert settings</title><link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"><link rel="icon" href="/icon.svg" type="image/svg+xml">
 <style nonce="${nonce}">${CSS}</style></head><body><main><a href="/">Back to the hub</a><h1>Alert settings</h1>
 <p class="mu">Silence an alert, or choose how and when it reaches you. Every silence ends by itself, and so does moving an urgent alert to this page or the brief (after a day, or up to 7 days). You get a message when a silence you set ends with something held back, or when a server silence ends.</p>
 <div id="msg" role="status">Loading…</div><div id="view"></div><noscript>This page needs JavaScript.</noscript></main>

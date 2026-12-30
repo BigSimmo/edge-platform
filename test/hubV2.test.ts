@@ -14,6 +14,17 @@ function env(values: Record<string, string>, broken = false): Env {
 }
 
 describe("new dashboard page", () => {
+  it("loads the protected manifest on verified Home and v2 pages only after checking the original pin", async () => {
+    const link = '<link rel="manifest" href="/manifest.webmanifest">';
+    const page = link + PAGE;
+    const pin = createHash("sha256").update(page).digest("hex");
+    const store = env({ [HUB_V2_PAGE_KEY]: page, [HUB_V2_SWITCH_KEY]: "on" });
+    const rendered = '<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">' + PAGE.replaceAll(HUB_V2_NONCE_MARK, "n");
+    for (const path of ["/hub", "/v2"]) {
+      assert.equal(await loadHubV2(store, path, "n", pin), rendered);
+      assert.equal(await loadHubV2(store, path, "n", SHA), null);
+    }
+  });
   it("serves the approved page at /v2 with this request's nonce in every place", async () => {
     const html = await loadHubV2(env({ [HUB_V2_PAGE_KEY]: PAGE }), "/v2", "abc", SHA);
     assert.equal(html, PAGE.replaceAll(HUB_V2_NONCE_MARK, "abc"));

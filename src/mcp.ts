@@ -27,14 +27,17 @@ import { createShareLink, revokeShareLink } from "./shares";
 import { readAgentStops, readStopGate } from "./estop";
 import {
   authenticateCheckinMcpToken,
+  authenticateReadToken,
   authenticateSearchToken,
   CHECKIN_TOKEN_TOOLS,
   executeReadonlyPcCommand,
   getVerifiedCheckinBinding,
+  getVerifiedReadBinding,
   isInboxTargetAllowedForClient,
   isReadonlyPcCmdEnabled,
   isSearchTokenRequest,
   isToolAllowedForClient,
+  READ_TOKEN_TOOLS,
   resolveClientProfile,
   SEARCH_TOKEN_TOOLS,
   validateReadonlyPcCommand,
@@ -780,11 +783,16 @@ export async function handleMcp(request: Request, env: Env): Promise<Response> {
   if (authError) {
     const searchAuth = authError.status === 401 && (await authenticateSearchToken(request, env));
     const checkinAuth = !searchAuth && authError.status === 401 && (await authenticateCheckinMcpToken(request, env));
-    if (!searchAuth && !checkinAuth) return authError;
+    const readAuth = !searchAuth && !checkinAuth && authError.status === 401 && (await authenticateReadToken(request, env));
+    if (!searchAuth && !checkinAuth && !readAuth) return authError;
   }
   const searchOnly = Boolean(authError) && isSearchTokenRequest(request);
   const checkinBinding = Boolean(authError) ? getVerifiedCheckinBinding(request) : null;
   const checkinOnly = Boolean(authError) && checkinBinding !== null;
+  const readBinding = Boolean(authError) ? getVerifiedReadBinding(request) : null;
+  const readOnly = Boolean(authError) && readBinding !== null;
+  const effectiveCheckinBinding = checkinBinding ?? readBinding;
+  const isScopedToken = searchOnly || checkinOnly || readOnly;
 
   if (request.method !== "POST") {
     return jsonResponse({ error: "method_not_allowed" }, 405, { allow: "POST" });
@@ -835,13 +843,14 @@ export async function handleMcp(request: Request, env: Env): Promise<Response> {
     ""
   ).trim().toLowerCase();
   const clientProfile = resolveClientProfile(request);
+  const allowedTools = MCP_TOOLS.filter((t) =>
+    isToolAllowedForClient(clientProfile, t.name, env) &&
+    (!searchOnly || SEARCH_TOKEN_TOOLS.has(t.name)) &&
+    (!checkinOnly || CHECKIN_TOKEN_TOOLS.has(t.name)) &&
+    (!readOnly || READ_TOKEN_TOOLS.has(t.name)) &&
+    (t.name !== "edge_checkin" || effectiveCheckinBinding !== null));
 
   if (body.method === "tools/list") {
-    const allowedTools = MCP_TOOLS.filter((t) =>
-      isToolAllowedForClient(clientProfile, t.name, env) &&
-      (!searchOnly || SEARCH_TOKEN_TOOLS.has(t.name)) &&
-      (!checkinOnly || CHECKIN_TOKEN_TOOLS.has(t.name)) &&
-      (t.name !== "edge_checkin" || checkinBinding !== null));
     return jsonResponse({
       jsonrpc: "2.0",
       id,
@@ -876,7 +885,8 @@ export async function handleMcp(request: Request, env: Env): Promise<Response> {
     if (
       !isToolAllowedForClient(clientProfile, toolName, env) ||
       (searchOnly && !SEARCH_TOKEN_TOOLS.has(toolName)) ||
-      (checkinOnly && !CHECKIN_TOKEN_TOOLS.has(toolName))
+      (checkinOnly && !CHECKIN_TOKEN_TOOLS.has(toolName)) ||
+      (readOnly && !READ_TOKEN_TOOLS.has(toolName))
     ) {
       const reason =
         toolName === "edge_pc_readonly_cmd" && !isReadonlyPcCmdEnabled(env)
@@ -885,7 +895,19 @@ export async function handleMcp(request: Request, env: Env): Promise<Response> {
       return jsonResponse({
         jsonrpc: "2.0",
         id,
-        error: { code: -32003, message: reason },
+        error: {
+          code: -32003,
+          message: reason,
+          ...(isScopedToken
+            ? {
+                data: {
+                  error: "token_scope_denied",
+                  profile: clientProfile,
+                  allowed: allowedTools.map((t) => t.name),
+                },
+              }
+            : {}),
+        },
       });
     }
 
@@ -899,31 +921,31 @@ export async function handleMcp(request: Request, env: Env): Promise<Response> {
 
     let effectiveArgs = args;
     if (toolName === "edge_checkin") {
-      if (!checkinBinding) {
+      if (!effectiveCheckinBinding) {
         return jsonResponse({
           jsonrpc: "2.0",
           id,
           error: {
             code: -32003,
-            message: "checkin_verified_token_required: edge_checkin requires a per-agent HUB_CHECKIN_KEYS bearer bound to a heartbeat profile",
+            message: "checkin_verified_token_required: edge_checkin requires a per-agent HUB_CHECKIN_KEYS or HUB_READ_KEYS bearer bound to a heartbeat profile",
           },
         });
       }
       if (args.agent !== undefined && args.agent !== null) {
         const requestedAgent = typeof args.agent === "string" ? args.agent.trim().toLowerCase() : "";
-        if (!requestedAgent || requestedAgent !== checkinBinding.agent) {
+        if (!requestedAgent || requestedAgent !== effectiveCheckinBinding.agent) {
           return jsonResponse({
             jsonrpc: "2.0",
             id,
             error: {
               code: -32003,
-              message: `checkin_agent_mismatch: bearer is bound to '${checkinBinding.agent}' and cannot check in as another agent`,
+              message: `checkin_agent_mismatch: bearer is bound to '${effectiveCheckinBinding.agent}' and cannot check in as another agent`,
             },
           });
         }
-        effectiveArgs = { ...args, agent: checkinBinding.agent };
+        effectiveArgs = { ...args, agent: effectiveCheckinBinding.agent };
       } else {
-        effectiveArgs = { ...args, agent: checkinBinding.agent };
+        effectiveArgs = { ...args, agent: effectiveCheckinBinding.agent };
       }
     }
 

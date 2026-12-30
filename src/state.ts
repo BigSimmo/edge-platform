@@ -549,6 +549,14 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
     return this.countStalledInboxSync(cutoffIso);
   }
 
+  /** Deliverable rows only: paperclip / pc-mail-cmd with zero attempts. Plain `inbox` notices have no consumer. */
+  async countStalledDeliverableInbox(cutoffIso: string): Promise<number> {
+    return Number(this.ctx.storage.sql.exec<{ c: number }>(
+      "SELECT COUNT(*) AS c FROM inbox_items WHERE status = 'queued' AND attempts = 0 AND target IN ('paperclip','pc-mail-cmd') AND created_at < ?",
+      cutoffIso,
+    ).one().c);
+  }
+
   /** Retain inbox and alert records. Watch the queue atomically so a concurrent drain cannot hide a stall. */
   async drainHealthOnlyGithubInbox(): Promise<number | null> {
     let auditedIds: string[] = [];
@@ -1370,6 +1378,7 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
     inboxQueued: number;
     inboxDelivered: number;
     inboxAcked: number;
+    inboxExpired: number;
     monitors: MonitorRow[];
     recentWebhooks: WebhookEventRecord[];
     recentEmails: EmailEventRow[];
@@ -1388,6 +1397,7 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
       inboxQueued: countStatus("queued"),
       inboxDelivered: countStatus("delivered"),
       inboxAcked: countStatus("acked"),
+      inboxExpired: countStatus("expired_ttl"),
       monitors: await this.getMonitorSnapshot(),
       recentWebhooks: await this.getRecentWebhooks(10),
       recentEmails: await this.listEmailEvents(10),
