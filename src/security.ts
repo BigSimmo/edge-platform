@@ -559,11 +559,27 @@ const NOT_PERSON_NAME_WORDS = new Set([
   "government", "council", "system", "agent", "example", "sample", "test", "unknown", "redacted", "withheld",
 ]);
 
-const STICKER_NAME_RE = /(?<![A-Za-z])(?<surname>[A-Z][A-Z'’-]{1,24}),[ \t]*[A-Z][a-z'’-]{1,24}(?:[ \t]+[A-Z][a-z'’-]{1,24})?(?![A-Za-z])/g;
+const STICKER_NAME_RE = /(?<![A-Za-z])(?<surname>[A-Z][A-Z'’-]{1,24}),[ \t]*(?<given>[A-Z][a-z'’-]{1,24}(?:[ \t]+[A-Z][a-z'’-]{1,24})?)(?![A-Za-z])/g;
 const STICKER_NOT_SURNAME = new Set([
   "warning", "note", "notes", "caution", "alert", "important", "attention", "please", "nb", "draft", "confidential",
-  "urgent", "stop", "reminder", "update", "action", "tip", "re", "fyi", "wachs", "emhs", "smhs", "nmhs", "cahs",
+  "urgent", "stop", "reminder", "update", "action", "tip", "re", "fyi",
+  // services and ID schemes written in capitals
+  "wachs", "emhs", "smhs", "nmhs", "cahs", "rph", "scgh", "fsh", "kemh", "pch", "fh", "ndis", "dva", "mha", "ihi",
+  "medicare", "ahpra", "tga", "pbs", "mbs", "wa", "who", "nsw", "vic", "qld", "sa", "nt", "act", "tas", "nhs", "gp",
+  "ed", "icu", "ccu", "mhu", "camhs", "ocp", "mhrt", "mhlc",
 ]);
+// Stand-ins used in templates and examples ("Patient: Example Person").
+const PLACEHOLDER_NAME_WORDS = new Set(["example", "sample", "test", "dummy", "placeholder", "person", "patient", "unknown", "redacted", "withheld", "xxx", "anon", "anonymous"]);
+
+function isPersonName(name: string, opts: { allServiceWordsOnly?: boolean } = {}): boolean {
+  const words = name.toLowerCase().split(/[ \t]+/).filter(Boolean);
+  if (!words.length) return false;
+  if (words.some((w) => PLACEHOLDER_NAME_WORDS.has(w))) return false;
+  // A surname can be a service word ("Jessica Ward"), so only a name made of service words is skipped.
+  if (words.every((w) => NOT_PERSON_NAME_WORDS.has(w))) return false;
+  if (opts.allServiceWordsOnly && words.some((w) => NOT_PERSON_NAME_WORDS.has(w)) && words.length > 1) return false;
+  return true;
+}
 
 function hasPersonNameNear(text: string, idRe: RegExp, maxDistance = S1A_PROXIMITY_CHARS): boolean {
   const ids: Array<[number, number]> = [];
@@ -576,20 +592,24 @@ function hasPersonNameNear(text: string, idRe: RegExp, maxDistance = S1A_PROXIMI
     const name = m.groups?.name ?? "";
     const at = (m.index ?? 0) + m[0].indexOf(label);
     if (/^name$/i.test(label) && NOT_PERSON_LABEL_BEFORE_RE.test(text.slice(Math.max(0, at - 24), at))) continue;
-    const words = name.toLowerCase().split(/[ \t]+/);
-    // A surname can be a service word ("Jessica Ward"), so only a name made of service words is skipped.
-    if (words.every((w) => NOT_PERSON_NAME_WORDS.has(w))) continue;
+    if (!isPersonName(name)) continue;
     names.push([at, (m.index ?? 0) + m[0].length]);
   }
-  // A lower-case name after a patient label ("patient: jane citizen").
+  // A lower-case name after a patient label ("patient: jane citizen"), with the same label and word checks.
   for (const m of text.matchAll(LOWERCASE_LABELLED_NAME_RE)) {
-    if (m.index !== undefined) names.push([m.index, m.index + m[0].length]);
+    if (m.index === undefined) continue;
+    const label = /^[^:#]*/.exec(m[0])?.[0].trim() ?? "";
+    if (/^name$/i.test(label) && NOT_PERSON_LABEL_BEFORE_RE.test(text.slice(Math.max(0, m.index - 24), m.index))) continue;
+    const name = m[0].replace(/^[^:#]*[:#]+\s*/, "");
+    if (!isPersonName(name)) continue;
+    names.push([m.index, m.index + m[0].length]);
   }
   // A hospital sticker: "CITIZEN, Jane".
   for (const m of text.matchAll(STICKER_NAME_RE)) {
     if (m.index === undefined) continue;
     const surname = (m.groups?.surname ?? "").toLowerCase();
     if (NOT_PERSON_NAME_WORDS.has(surname) || STICKER_NOT_SURNAME.has(surname)) continue;
+    if (!isPersonName(m.groups?.given ?? "", { allServiceWordsOnly: true })) continue;
     names.push([m.index, m.index + m[0].length]);
   }
   return names.length > 0 && anySpansWithinDistance(ids, names, maxDistance);

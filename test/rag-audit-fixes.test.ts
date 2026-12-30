@@ -353,6 +353,11 @@ describe("a name beside any single patient ID blocks; the ID alone is a notice (
       "Re: Service Agreement Template NDIS participant no: 123456789",
       "WARNING, Do not share NDIS participant no: 123456789",
       "WACHS, Mental Health NDIS participant no: 123456789",
+      "Contact name: office chief psychiatrist NDIS participant no: 123456789",
+      "file name: discharge template NDIS participant no: 123456789",
+      "Patient: Example Person NDIS participant no: 123456789",
+      "NDIS, Medicare and DVA numbers: NDIS participant no: 123456789",
+      "RPH, Mental Health Unit NDIS participant no: 123456789",
     ]) {
       const res = checkStoreSendPatientData(text);
       assert.equal(res.blocked, false, `${text}: [${res.reasons.join(",")}]`);
