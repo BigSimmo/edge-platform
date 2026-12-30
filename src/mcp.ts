@@ -100,7 +100,7 @@ const MCP_TOOLS = [
   {
     name: "edge_command_digest",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-    description: "Phone-first morning summary for Josh: needs-you counts, JOSA ids, screened titles, and Paperclip links. Read-only.",
+    description: "Phone-first morning summary: needs-you counts, JOSA ids, and Paperclip links. Shared callers get ids only, never task titles. Read-only.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {

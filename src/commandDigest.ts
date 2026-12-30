@@ -26,23 +26,26 @@ export interface CommandDigest {
 
 export async function buildCommandDigest(env: Env, nowMs = Date.now(), ownerTitles = false): Promise<CommandDigest> {
   const [summary, health] = await Promise.all([
-    buildHubSummary(env, nowMs, ownerTitles),
+    // Load owner tasks only to drop parked rows and, for Josh, to include screened titles.
+    buildHubSummary(env, nowMs, true),
     collectHealth(env, { nowMs, persist: false }),
   ]);
   const waiting = summary.needs_you.waiting;
-  const tasks = ownerTitles ? (summary.owner_tasks?.items?.filter((t) => !t.parked) ?? []) : [];
+  // Parked owner tasks stay off both lists. Shared callers never receive titles.
+  const tasks = (summary.owner_tasks?.items ?? []).filter((t) => !t.parked);
   const lines: string[] = [];
   lines.push(`Edge Hub digest ${new Date(nowMs + AWST_OFFSET_MS).toISOString().slice(0, 16).replace("T", " ")} AWST`);
   lines.push(health.ok && summary.ok ? "Status: ok" : "Status: needs attention");
   if (summary.tiles.estop.stopped) lines.push("ESTOP is on.");
   lines.push(`Needs you: ${summary.needs_you.total}`);
   if (!waiting.known) lines.push("Waiting tasks: unknown — check Paperclip.");
-  else if (waiting.count === 0) lines.push("Waiting tasks: none");
+  else if (tasks.length === 0) lines.push("Waiting tasks: none");
   else {
-    lines.push(`Waiting tasks: ${waiting.count}`);
-    const rows = ownerTitles
-      ? tasks.map((t) => ({ id: clean(t.id, 24), title: t.title ? clean(t.title, 70) : "title withheld" }))
-      : (waiting.ids ?? []).map((id) => ({ id: clean(id, 24), title: "" }));
+    lines.push(`Waiting tasks: ${tasks.length}`);
+    const rows = tasks.map((t) => ({
+      id: clean(t.id, 24),
+      title: ownerTitles ? (t.title ? clean(t.title, 70) : "title withheld") : "",
+    }));
     for (const task of rows.slice(0, MAX_LINES)) {
       lines.push(task.title ? `- ${task.id} ${task.title}` : `- ${task.id}`);
       lines.push(`  ${ISSUE_BASE}${task.id}`);
@@ -58,7 +61,7 @@ export async function buildCommandDigest(env: Env, nowMs = Date.now(), ownerTitl
     ok: Boolean(summary.ok && health.ok),
     text: lines.join("\n").slice(0, 3500),
     needs_you: summary.needs_you.total,
-    waiting_ids: waiting.ids ?? [],
+    waiting_ids: tasks.map((t) => clean(t.id, 24)),
   };
 }
 
@@ -73,8 +76,10 @@ function morningDue(nowMs: number): boolean {
 }
 
 export async function sendCommandDigest(env: Env, nowMs = Date.now()): Promise<{ sent: boolean; digest: CommandDigest }> {
-  const digest = await buildCommandDigest(env, nowMs, true);
-  const sent = await sendTelegramMessage(env, digest.text);
+  // Telegram is Josh's own channel, so it keeps screened titles. The HTTP result is the shared ID-only digest.
+  const ownerDigest = await buildCommandDigest(env, nowMs, true);
+  const sent = await sendTelegramMessage(env, ownerDigest.text);
+  const digest = await buildCommandDigest(env, nowMs, false);
   return { sent: sent.ok, digest };
 }
 
