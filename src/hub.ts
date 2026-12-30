@@ -28,7 +28,7 @@ import { listOpenIncidents } from "./incidents";
 import { MONITOR_MAX_AGE_MS, observedMonitorStatus } from "./monitorStatus";
 import { agentWorkView, readAgentAnswers, withAnswer } from "./agentAnswers";
 import { AgentCredits } from "./agentCredits";
-import { oldestWaitingWork } from "./health";
+import { oldestWaitingWork, readQueueBacklog } from "./health";
 import { buildMonitorTargets } from "./monitor";
 import { readStopGate } from "./estop";
 import { listNewestBackupsPerKind } from "./backups";
@@ -454,14 +454,11 @@ export async function buildHubSummary(env: Env, nowMs = Date.now(), owner = fals
   };
 
   const stuckV = stuckRes.value;
-  const deadLetterBacklog = await Promise.resolve()
-    .then(async () => {
-      const count = (await env.RECOVERY_QUEUE?.metrics?.())?.backlogCount;
-      return typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : null;
-    })
-    .catch(() => null);
+  const deadLetterBacklog = await readQueueBacklog(env.RECOVERY_QUEUE);
+  const queueUnreadable = Boolean(env.RECOVERY_QUEUE) && deadLetterBacklog === null;
   const inbox: Tile & { queued: number | null; expired_ttl: number | null; dead_letter: number | null; stuck: { count: number | null; oldest_age_min: number | null }; stuck_breakdown: InboxStuckBreakdown | null } = {
-    ok: summary.value !== null && (summary.value.inboxQueued ?? 0) <= 50 && stuckV?.count === 0 && (deadLetterBacklog ?? 0) === 0,
+    ok: summary.value !== null && (summary.value.inboxQueued ?? 0) <= 50 && stuckV?.count === 0 && (!env.RECOVERY_QUEUE || deadLetterBacklog === 0),
+    ...(queueUnreadable ? { error: "queue_metrics_unavailable" } : {}),
     as_of: nowIso,
     queued: summary.value?.inboxQueued ?? null,
     expired_ttl: summary.value && "inboxExpired" in summary.value ? (summary.value.inboxExpired ?? null) : null,

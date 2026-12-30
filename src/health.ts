@@ -15,6 +15,7 @@ import { buildStalledInboxAlert, INBOX_STALLED_MINUTES, isHealthOnly, isAlertsTo
 
 export const HEALTH_AGENT_ERROR_MINUTES = 30;
 export const HEALTH_BACKUP_MAX_AGE_HOURS = 36;
+const QUEUE_METRICS_UNAVAILABLE = "dead-letter queue metrics unavailable";
 export const HEALTH_BACKLOG_MAX = 50;
 /** Default expected heartbeat interval; an agent quiet for longer is "silent" (JOSA-873). */
 export const HEALTH_HEARTBEAT_HOURS = 6;
@@ -197,6 +198,15 @@ async function trackHealthySince(env: Env, name: string, healthy: boolean, nowMs
   return 0;
 }
 
+export async function readQueueBacklog(queue: Pick<Queue, "metrics"> | undefined): Promise<number | null> {
+  try {
+    const count = (await queue?.metrics())?.backlogCount;
+    return typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : null;
+  } catch {
+    return null;
+  }
+}
+
 // R2 supplies the timestamp. Neither VM clock drift nor an old cached "ok" can extend it.
 export async function privatePaperclipHealth(bucket: Pick<R2Bucket,"head">, nowMs: number) {
   try {
@@ -224,10 +234,7 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
       : null,
     Promise.resolve().then(() => getHubState(env).countStalledInbox(stalledCutoff)).catch(() => null),
     Promise.resolve().then(() => getHubState(env).countStalledDeliverableInbox(stalledCutoff)).catch(() => null),
-    Promise.resolve().then(async () => {
-      const count = (await env.RECOVERY_QUEUE?.metrics?.())?.backlogCount;
-      return typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : null;
-    }).catch(() => null),
+    readQueueBacklog(env.RECOVERY_QUEUE),
     readAgentCheckins(env, nowMs),
   ]);
   // Dependency failures surface as fixed codes only, never as exception text.
@@ -404,6 +411,7 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
   const backupStale = backupAgeMs !== null && backupAgeMs > HEALTH_BACKUP_MAX_AGE_HOURS * 3_600_000;
   if (backup === null) problems.push("backup check failed");
   else if (backupAge === null) problems.push(`backup age unknown (${backup.problem})`);
+  else if (backup.problem === "too_small") problems.push("newest backup is too small");
   else if (backupStale) problems.push(`newest backup ${backupAge}h old`);
 
   const queued = summary.inboxQueued;
@@ -414,6 +422,7 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
   const expiredRecent = summaryRes.ok ? (summary.inboxExpiredRecent ?? 0) : 0;
   if (expiredRecent > 0) problems.push(`inbox expired_ttl: ${expiredRecent} notice(s) expired in the latest drain (${expiredTtl} retained)`);
   if (deadLetterBacklog) problems.push(`dead-letter queue backlog: ${deadLetterBacklog}`);
+  if (env.RECOVERY_QUEUE && deadLetterBacklog === null) problems.push(QUEUE_METRICS_UNAVAILABLE);
 
   // Preserve the scheduler's existing transition thresholds. All read-only
   // views use the same historical, stale and current classifications.
@@ -441,7 +450,7 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
       ageHours: backupAge,
       newestUploadedAt: backup?.newestUploadedAt ?? null,
       problem: backup?.problem ?? (backup === null ? "check_failed" : null),
-      ok: backup !== null && backupAgeMs !== null && !backupStale,
+      ok: backup !== null && backupAgeMs !== null && !backupStale && backup.problem !== "too_small",
       stale: backupStale,
     },
     inbox: { queued, overLimit, known: summaryRes.ok, stalledWithoutAttempts, stalledDeliverable, expiredTtl: summaryRes.ok ? (summary.inboxExpired ?? null) : null, expiredRecent: summaryRes.ok ? (summary.inboxExpiredRecent ?? 0) : null, deadLetterBacklog },
@@ -551,15 +560,13 @@ export async function evaluateHealthAlerts(env: Env, report: HealthReport, nowMs
     recovered: `Inbox backlog is down to ${report.inbox.queued}.`,
   });
   if (isHealthOnly(env)) {
-    let count: number | undefined;
-    try { count = (await env.RECOVERY_QUEUE?.metrics())?.backlogCount; } catch { /* report unavailable below */ }
-    const known = typeof count === "number" && Number.isSafeInteger(count) && count >= 0;
+    const count = await readQueueBacklog(env.RECOVERY_QUEUE);
     checks.push({
-      key: "queue-metrics", bad: !known, title: "Cloudflare recovery queue metrics unavailable",
+      key: "queue-metrics", bad: count === null, title: "Cloudflare recovery queue metrics unavailable",
       detail: "Verify the recovery queue binding and metrics access.", recovered: "Queue counts available again.",
     });
-    if (known) checks.push({
-      key: "queue", bad: (count ?? 0) > 0, title: "Cloudflare intake recovery required",
+    if (count !== null) checks.push({
+      key: "queue", bad: count > 0, title: "Cloudflare intake recovery required",
       detail: `${count} failed jobs. Investigate before 24-hour expiry. Do not replay automatically.`,
       recovered: "Recovery queue empty. Check for expiry before assuming delivery.",
     });
@@ -620,8 +627,11 @@ export function renderHealthHtml(r: HealthReport): Response {
 <h1>${r.ok ? "All clear" : "Needs attention"} <small>${esc(r.generatedAt)}</small></h1>
 <table>${agents || row("Agents", r.agents.error || "none", !r.agents.ok)}
 ${row("PC", `${r.pc.status}${r.pc.lastSeenAt ? ` · last seen ${r.pc.lastSeenAt}` : ""}${r.pc.cpuPercent !== null ? ` · CPU ${r.pc.cpuPercent}%` : ""}`)}
-${row("Newest backup", r.backup.ageHours === null ? `unknown (${r.backup.problem})` : `${r.backup.ageHours}h old`, !r.backup.ok)}
+${row("Newest backup", r.backup.ageHours === null ? `unknown (${r.backup.problem})` : `${r.backup.ageHours}h old${r.backup.problem === "too_small" ? ", too small" : ""}`, !r.backup.ok)}
 ${row("Inbox backlog", String(r.inbox.queued), r.inbox.overLimit)}
+${r.inbox.deadLetterBacklog == null
+    ? (r.problems.includes(QUEUE_METRICS_UNAVAILABLE) ? row("Failed jobs", "unavailable", true) : "")
+    : row("Failed jobs", String(r.inbox.deadLetterBacklog), r.inbox.deadLetterBacklog > 0)}
 ${r.monitors.map((m) => row(`Monitor ${m.target}`, m.status, m.status !== "retired" && m.status !== "up")).join("")}</table>`;
   return new Response(html, {
     status: 200,

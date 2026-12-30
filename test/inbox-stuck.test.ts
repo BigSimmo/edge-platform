@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { flushPaperclipInbox, flushPcMailCommandQueue } from "../src/monitor.ts";
 import { setGlobalEstop } from "../src/estop.ts";
 import { buildHubSummary } from "../src/hub.ts";
+import { collectHealth, renderHealthHtml } from "../src/health.ts";
 import { EdgeHubState } from "../src/state.ts";
 import type { Env } from "../src/types.ts";
 
@@ -229,6 +230,47 @@ describe("inbox stuck (JOSA-1109 / I23)", () => {
       assert.ok(!JSON.stringify(summary.tiles.inbox).includes("t s1"));
       const stalledDeliverable = await f.state.countStalledDeliverableInbox(new Date(now - 30 * 60_000).toISOString());
       assert.equal(stalledDeliverable, 2, "plain inbox notices are not deliverable stalls");
+    } finally { f.db.close(); }
+  });
+
+  it("distinguishes a missing recovery queue from unreadable metrics, empty and backlogged queues", async () => {
+    const f = createRealStateFixture();
+    try {
+      const now = Date.now();
+      const read = async () => {
+        const inbox = (await buildHubSummary(f.env, now)).tiles.inbox;
+        const health = await collectHealth(f.env, { nowMs: now });
+        return { inbox, health, html: await renderHealthHtml(health).text() };
+      };
+      const absent = await read();
+      assert.equal(absent.inbox.ok, true);
+      assert.equal(absent.inbox.error, undefined);
+      assert.equal(absent.health.inbox.deadLetterBacklog, null);
+      assert.ok(!absent.health.problems.some((x) => x.includes("dead-letter")));
+      for (const count of [undefined, -1, 0.5, Number.NaN]) {
+        f.env.RECOVERY_QUEUE = { metrics: async () => {
+          if (count === undefined) throw new Error("internal queue detail");
+          return { backlogCount: count };
+        } } as Env["RECOVERY_QUEUE"];
+        const { inbox, health, html } = await read();
+        assert.equal(inbox.ok, false);
+        assert.equal(inbox.error, "queue_metrics_unavailable");
+        assert.equal(inbox.dead_letter, null);
+        assert.equal(health.inbox.deadLetterBacklog, null);
+        assert.equal(health.ok, false);
+        assert.ok(health.problems.includes("dead-letter queue metrics unavailable"));
+        assert.match(html, /Failed jobs<\/th><td>unavailable/);
+        assert.doesNotMatch(JSON.stringify({ inbox, health, html }), /internal queue detail/);
+      }
+      for (const count of [3, 0]) {
+        f.env.RECOVERY_QUEUE = { metrics: async () => ({ backlogCount: count }) } as Env["RECOVERY_QUEUE"];
+        const { inbox, health } = await read();
+        assert.equal(inbox.error, undefined);
+        assert.equal(inbox.ok, count === 0);
+        assert.equal(inbox.dead_letter, count);
+        assert.equal(health.inbox.deadLetterBacklog, count);
+        assert.equal(health.problems.some((x) => x.includes("dead-letter")), count > 0);
+      }
     } finally { f.db.close(); }
   });
 

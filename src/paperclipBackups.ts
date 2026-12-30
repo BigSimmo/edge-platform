@@ -15,6 +15,8 @@ import { queueTelegramRetry } from "./telegramRetry";
  */
 
 export const PAPERCLIP_BACKUP_PREFIX = "daily/";
+// The uploader writes a .sha256 file just after each encrypted archive.
+const PAPERCLIP_ARCHIVE_RE = /^daily\/[a-z0-9][a-z0-9._-]*\.tar\.gz\.age$/;
 export const PAPERCLIP_BACKUP_MAX_AGE_HOURS = 26;
 // The monitor runs daily at 01:00 UTC. Allow two hours for a delayed check.
 const PAPERCLIP_BACKUP_CHECK_MAX_AGE_MS = 26 * 3_600_000;
@@ -120,24 +122,6 @@ interface ListedObject {
   size: number;
 }
 
-async function listAllDaily(bucket: R2Bucket): Promise<ListedObject[]> {
-  const out: ListedObject[] = [];
-  let cursor: string | undefined;
-  // Hard stop so a misbehaving listing can never loop forever (1000 keys/page).
-  for (let page = 0; page < 50; page++) {
-    const res = await bucket.list({ prefix: PAPERCLIP_BACKUP_PREFIX, cursor, limit: 1000 });
-    for (const obj of res.objects) {
-      const uploadedMs = obj.uploaded instanceof Date ? obj.uploaded.getTime() : Date.parse(String(obj.uploaded));
-      if (!Number.isFinite(uploadedMs)) continue;
-      out.push({ key: obj.key, uploadedMs, size: Number(obj.size) || 0 });
-    }
-    if (!res.truncated) break;
-    cursor = (res as { cursor?: string }).cursor;
-    if (!cursor) break;
-  }
-  return out;
-}
-
 async function readState(env: Env): Promise<StoredState | null> {
   if (!env.OAUTH_KV) return null;
   const raw = await env.OAUTH_KV.get(PAPERCLIP_BACKUP_STATE_KEY);
@@ -217,7 +201,7 @@ export async function checkPaperclipBackupFreshness(
   if (!bucket || typeof bucket.list !== "function") {
     result.problem = "binding_missing";
   } else {
-    const objects = await listAllDaily(bucket);
+    const objects = (await listAllPrefix(bucket, PAPERCLIP_BACKUP_PREFIX)).filter((o) => PAPERCLIP_ARCHIVE_RE.test(o.key));
     result.objectCount = objects.length;
     if (objects.length === 0) {
       result.problem = "no_backups";
