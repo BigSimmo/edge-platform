@@ -225,7 +225,10 @@ describe("inbox stuck (JOSA-1109 / I23)", () => {
       assert.equal(summary.tiles.inbox.stuck.count, 2);
       assert.equal(summary.tiles.inbox.stuck.oldest_age_min, 180);
       assert.equal(summary.tiles.inbox.ok, false);
+      assert.equal(typeof summary.tiles.inbox.expired_ttl, "number");
       assert.ok(!JSON.stringify(summary.tiles.inbox).includes("t s1"));
+      const stalledDeliverable = await f.state.countStalledDeliverableInbox(new Date(now - 30 * 60_000).toISOString());
+      assert.equal(stalledDeliverable, 2, "plain inbox notices are not deliverable stalls");
     } finally { f.db.close(); }
   });
 

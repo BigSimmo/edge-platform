@@ -91,7 +91,7 @@ export interface HealthReport {
   agents: { ok: boolean; error?: string; items: AgentHealth[]; inError: number; silent: string[]; asleep: string[]; idleInteractive: string[]; outOfCredits: string[]; creditsLog: CreditsLogLine[] };
   pc: { status: "unknown" | "ok" | "stale" | "down"; lastSeenAt: string | null; cpuPercent: number | null; reason?: string; source?: string };
   backup: { ageHours: number | null; newestUploadedAt: string | null; problem: string | null; ok: boolean; stale: boolean };
-  inbox: { queued: number; overLimit: boolean; known: boolean; stalledWithoutAttempts: number | null };
+  inbox: { queued: number; overLimit: boolean; known: boolean; stalledWithoutAttempts: number | null; stalledDeliverable: number | null; expiredTtl: number | null; deadLetterBacklog: number | null };
   monitors: Array<{ target: string; status: string }>;
   /** PC services that are unreachable together: one fault, one alert. */
   pcLinkDown: string[];
@@ -214,20 +214,24 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
   const persist = options.persist === true;
   const problems: string[] = [];
 
-  const [agentRes, summaryRes, backup, runtime, stalledWithoutAttempts, checkins] = await Promise.all([
+  const stalledCutoff = new Date(nowMs - INBOX_STALLED_MINUTES * 60_000).toISOString();
+  const [agentRes, summaryRes, backup, runtime, stalledWithoutAttempts, stalledDeliverable, deadLetterBacklog, checkins] = await Promise.all([
     listPaperclipAgents(env),
     getHubState(env).getSummary().then((v) => ({ ok: true as const, v }), () => ({ ok: false as const })),
     checkPaperclipBackupFreshness(env, { nowMs, notify: false }).catch(() => null),
     env.PAPERCLIP_RUNTIME_PULSE === "enabled" && isHealthOnly(env)
       ? (env.PAPERCLIP_BACKUPS_R2 ? privatePaperclipHealth(env.PAPERCLIP_BACKUPS_R2, nowMs) : "down")
       : null,
-    Promise.resolve().then(() => getHubState(env).countStalledInbox(
-      new Date(nowMs - INBOX_STALLED_MINUTES * 60_000).toISOString(),
-    )).catch(() => null),
+    Promise.resolve().then(() => getHubState(env).countStalledInbox(stalledCutoff)).catch(() => null),
+    Promise.resolve().then(() => getHubState(env).countStalledDeliverableInbox(stalledCutoff)).catch(() => null),
+    Promise.resolve().then(async () => {
+      const count = (await env.RECOVERY_QUEUE?.metrics?.())?.backlogCount;
+      return typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : null;
+    }).catch(() => null),
     readAgentCheckins(env, nowMs),
   ]);
   // Dependency failures surface as fixed codes only, never as exception text.
-  const summary = summaryRes.ok ? summaryRes.v : { monitors: [] as Array<{ target: string; last_ok: number; consecutive_failures: number; last_checked_at: string; last_code: number | null }>, inboxQueued: 0 };
+  const summary = summaryRes.ok ? summaryRes.v : { monitors: [] as Array<{ target: string; last_ok: number; consecutive_failures: number; last_checked_at: string; last_code: number | null }>, inboxQueued: 0, inboxExpired: 0 as number | undefined };
   if (!summaryRes.ok) problems.push("hub state unavailable (health_state_unavailable)");
 
   const pcLinkRows = summary.monitors.filter((m) => PC_LINK_TARGETS.has(m.target));
@@ -405,6 +409,8 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
   const overLimit = queued > HEALTH_BACKLOG_MAX;
   if (overLimit) problems.push(`inbox backlog ${queued}`);
   if (stalledWithoutAttempts) problems.push(`inbox stalled without attempts: ${stalledWithoutAttempts}`);
+  if (stalledDeliverable) problems.push(`deliverable inbox stalled without attempts: ${stalledDeliverable} (Paperclip/PC mail; PC offline leaves pc-mail-cmd at 0 attempts)`);
+  if (deadLetterBacklog) problems.push(`dead-letter queue backlog: ${deadLetterBacklog}`);
 
   // Preserve the scheduler's existing transition thresholds. All read-only
   // views use the same historical, stale and current classifications.
@@ -435,7 +441,7 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
       ok: backup !== null && backupAgeMs !== null && !backupStale,
       stale: backupStale,
     },
-    inbox: { queued, overLimit, known: summaryRes.ok, stalledWithoutAttempts },
+    inbox: { queued, overLimit, known: summaryRes.ok, stalledWithoutAttempts, stalledDeliverable, expiredTtl: summaryRes.ok ? (summary.inboxExpired ?? null) : null, deadLetterBacklog },
     monitors,
     // The same bar as the alert for a single monitor.
     pcLinkDown: pcLinkDown(summary.monitors.map((m) => ({ target: m.target, ok: Boolean(m.last_ok) || m.consecutive_failures < failuresBeforeAlert(m.target), code: m.last_code }))),
