@@ -10,6 +10,7 @@ import { runFunctionalProbes } from "./functionalProbes";
 import { runRepairThenAlert } from "./incidents";
 import { isRetiredMonitorTarget } from "./monitorStatus";
 import { PC_LINK_TARGETS, failuresBeforeAlert } from "./pcLink";
+import { pausedPcTargets } from "./pcPause";
 import { saveAgentAnswers } from "./agentAnswers";
 import { dispatchTelegramAlert, type AlertBudgetOptions } from "./alertBudget";
 import { queueTelegramRetry } from "./telegramRetry";
@@ -925,6 +926,8 @@ export async function runMonitorCycle(
 
   // A link that keeps dropping and coming back never fails three times in a row, so half of the last hour counts too.
   if (engine) for (const target of await mostlyFailing(env, tooSoon)) tooSoon.delete(target);
+  // The PC being off pauses its services; it is not an outage.
+  if (engine) for (const target of await pausedPcTargets(env, results)) tooSoon.add(target);
   await logMonitorHistory(env, results);
   const failedJobs: string[] = [];
   if (engine) {

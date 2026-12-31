@@ -8,7 +8,7 @@ export const PC_LINK_TARGETS = new Set([
 /** The PC's tunnel drops for a few minutes now and then, so its targets need a third failed check in a row before an alert. */
 export const failuresBeforeAlert = (target: string) => (PC_LINK_TARGETS.has(target) ? 3 : 2);
 /** Gateway codes meaning nothing answered behind the tunnel (0 = no response at all). A 500 is the service itself. */
-const NOTHING_BEHIND = new Set([0, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530]);
+export const NOTHING_BEHIND = new Set([0, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530]);
 
 /** A service and its "-tools" and "-search" checks are one service. */
 export const serviceOf = (target: string) => target.replace(/-(?:tools|search)$/, "");
