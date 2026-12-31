@@ -681,7 +681,7 @@ async function searchDriveThroughGateway(env: Env, { query }: SearchAdapterArgs,
   }));
 }
 
-const DAY_MS = 86_400_000;
+const CALENDAR_DAY_MS = 86_400_000;
 const PERTH_OFFSET_MS = 8 * 3600 * 1000;
 /** The gateway reads at most 14 days at a time. */
 const CALENDAR_WINDOW_DAYS = 14;
@@ -690,9 +690,9 @@ const CALENDAR_WINDOW_DAYS = 14;
 async function searchPersonalCalendars(reads: GatewayReads, { query, since, until }: SearchAdapterArgs): Promise<{ rows: RawSearchItem[]; cover: string }> {
   const asked = since ? Date.parse(since) : NaN;
   const last = until ? Date.parse(until) : NaN;
-  const from = Number.isFinite(asked) ? asked : Number.isFinite(last) ? last - (2 * CALENDAR_WINDOW_DAYS - 1) * DAY_MS : Date.now() - CALENDAR_WINDOW_DAYS * DAY_MS;
+  const from = Number.isFinite(asked) ? asked : Number.isFinite(last) ? last - (2 * CALENDAR_WINDOW_DAYS - 1) * CALENDAR_DAY_MS : Date.now() - CALENDAR_WINDOW_DAYS * CALENDAR_DAY_MS;
   const dayOf = (ms: number) => new Date(ms + PERTH_OFFSET_MS).toISOString().slice(0, 10);
-  const starts = [dayOf(from), dayOf(from + CALENDAR_WINDOW_DAYS * DAY_MS)];
+  const starts = [dayOf(from), dayOf(from + CALENDAR_WINDOW_DAYS * CALENDAR_DAY_MS)];
   const replies = await withTimeout(
     Promise.all(starts.map((start) => reads.calendars({ start, days: CALENDAR_WINDOW_DAYS, mainOnly: true }))),
     GATEWAY_SEARCH_MS,
