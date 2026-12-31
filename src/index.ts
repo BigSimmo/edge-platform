@@ -75,6 +75,7 @@ import { checkHermesBackupFreshness, checkHubSnapshotFreshness, checkPaperclipBa
 import { refreshPaperclipIssueCacheIfDue } from "./paperclipIssueCache";
 import { refreshMoneyIfDue } from "./hubMoney";
 import { runDependencyWatchIfDue } from "./dependencyWatch";
+import { settingOn } from "./hubSettings";
 import { ShareBlockedError, createShareLink, revokeShareLink, servePublicShare } from "./shares";
 import { handleBackupGatePost } from "./backupGate";
 import { handleRegistryStatusPost } from "./registryStatus";
@@ -1079,7 +1080,7 @@ export default {
           runHubDailyChecks(env, () => listCheckins(env, controller.scheduledTime), controller.scheduledTime).catch(async (err) => {
             await reportWorkerCrash(env, "josh-edge-hub", err, { path: "scheduled:hub_daily", status: 500, outcome: "exception" });
           }),
-          checkWatchers(env, { notify: true }).catch(async (err) => {
+          settingOn(env, "job_guidelines").then((on) => (on ? checkWatchers(env, { notify: true }) : null)).catch(async (err) => {
             await reportWorkerCrash(env, "josh-edge-hub", err, {
               path: "scheduled:watchers",
               status: 500,

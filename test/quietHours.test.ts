@@ -148,8 +148,9 @@ describe("flushAlertDigest quiet-hours guard", () => {
     let dbTouched = false;
     const fakeEnv = {
       OPS_DB: {
-        prepare() {
-          dbTouched = true;
+        prepare(sql: string) {
+          // The quiet-hours choice itself is read first; the digest's own tables must stay untouched.
+          if (!sql.includes("hub_settings")) dbTouched = true;
           throw new Error("should not query D1 during quiet hours");
         },
         exec() {
@@ -169,8 +170,9 @@ describe("flushAlertDigest quiet-hours guard", () => {
     let dbTouched = false;
     const fakeEnv = {
       OPS_DB: {
-        prepare() {
-          dbTouched = true;
+        prepare(sql: string) {
+          // The quiet-hours choice itself is read first; the digest's own tables must stay untouched.
+          if (!sql.includes("hub_settings")) dbTouched = true;
           throw new Error("should not query D1 during quiet hours");
         },
         exec() {

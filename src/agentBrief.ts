@@ -4,6 +4,7 @@
  */
 import { buildHubSummary } from "./hub";
 import { collectHealth, type HealthReport } from "./health";
+import { hubSettings } from "./hubSettings";
 import { redactSecrets } from "./security";
 import type { Env } from "./types";
 
@@ -111,7 +112,8 @@ export function buildAgentBrief(summary: Summary, health: Pick<HealthReport, "ok
 
 export type AgentBrief = ReturnType<typeof buildAgentBrief>;
 
-export async function getAgentBrief(env: Env, nowMs = Date.now()): Promise<AgentBrief> {
-  const [summary, health] = await Promise.all([buildHubSummary(env, nowMs), collectHealth(env, { nowMs, persist: false })]);
-  return buildAgentBrief(summary, health);
+export async function getAgentBrief(env: Env, nowMs = Date.now()): Promise<AgentBrief & { owner_settings: { morning_brief: string; brief_mail: string } }> {
+  const [summary, health, set] = await Promise.all([buildHubSummary(env, nowMs), collectHealth(env, { nowMs, persist: false }), hubSettings(env)]);
+  // Josh's own choices from the hub, for the morning brief job to follow.
+  return { ...buildAgentBrief(summary, health), owner_settings: { morning_brief: set.morning_brief, brief_mail: set.brief_mail } };
 }

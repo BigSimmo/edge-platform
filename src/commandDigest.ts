@@ -9,6 +9,7 @@ import { redactSecrets, resolveSecret } from "./security";
 import { sendTelegramMessage } from "./telegram";
 import { readStopGate } from "./estop";
 import { shouldHold } from "./quietHours";
+import { quietConfig, settingOn } from "./hubSettings";
 import type { Env } from "./types";
 
 export const COMMAND_DIGEST_SENT_PREFIX = "command-digest:sent:";
@@ -105,12 +106,17 @@ export async function sendCommandDigest(env: Env, nowMs = Date.now()): Promise<{
 
 /** Once per AWST morning after 07:30, reuse the existing 5-minute cron. */
 export async function flushCommandDigest(env: Env, scheduledMs: number, nowMs = Date.now()): Promise<{ due: boolean; sent: boolean }> {
-  if (!morningDue(scheduledMs) || shouldHold("digest", scheduledMs) || shouldHold("digest", nowMs)) {
-    return { due: false, sent: false };
-  }
+  if (!morningDue(scheduledMs)) return { due: false, sent: false };
+  const quiet = await quietConfig(env);
+  if (shouldHold("digest", scheduledMs, quiet) || shouldHold("digest", nowMs, quiet)) return { due: false, sent: false };
   const key = `${COMMAND_DIGEST_SENT_PREFIX}${awstDate(scheduledMs)}`;
   if (!env.OAUTH_KV) return { due: true, sent: false };
   if (await env.OAUTH_KV.get(key)) return { due: true, sent: false };
+  if (!(await settingOn(env, "morning_message"))) {
+    // Today counts as done, so switching it back on in the afternoon doesn't send the morning message then.
+    await env.OAUTH_KV.put(key, "switched off");
+    return { due: false, sent: false };
+  }
   const result = await sendCommandDigest(env, nowMs);
   if (result.sent) await env.OAUTH_KV.put(key, new Date(nowMs).toISOString());
   return { due: true, sent: result.sent };

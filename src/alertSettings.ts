@@ -1,5 +1,6 @@
 import type { Env } from "./types";
 import { shouldHold } from "./quietHours";
+import { quietConfig } from "./hubSettings";
 
 /**
  * Josh's own alert settings (asked for 22 Dec 2026): silence an alert until a date, and choose how it reaches him.
@@ -140,7 +141,7 @@ export async function decideHubAlert(env: Env, category: string, text: string, n
       return { decision: "silenced", name: def.name };
     }
     if (pref.route === "page" || pref.route === "brief") return { decision: pref.route, name: def.name };
-    return { decision: pref.hours === "day" && shouldHold("routine_notice", nowMs) ? "brief" : "send", name: def.name };
+    return { decision: pref.hours === "day" && shouldHold("routine_notice", nowMs, await quietConfig(env)) ? "brief" : "send", name: def.name };
   } catch {
     return asBefore;
   }
@@ -275,7 +276,7 @@ export async function changeAlertSetting(env: Env, body: Record<string, unknown>
  * because a fault that began during the silence may still be open and won't announce itself again.
  */
 export async function reportEndedSilences(env: Env, send: (text: string) => Promise<boolean>, nowMs = Date.now()): Promise<number> {
-  if (shouldHold("routine_notice", nowMs)) return 0;
+  if (shouldHold("routine_notice", nowMs, await quietConfig(env))) return 0;
   try {
     const db = await prefsDb(env);
     if (!db) return 0;
