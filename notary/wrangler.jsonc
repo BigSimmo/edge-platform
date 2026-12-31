@@ -18,6 +18,6 @@
     // The owner's numeric Telegram user id (same value as the hub's TELEGRAM_APPROVAL_CHAT_ID).
     "NOTARY_OWNER_TELEGRAM_IDS": "7094862245",
     // "on": a typed yes without Reply may answer the only question waiting. "off": every yes needs a Reply.
-    "NOTARY_YES_WITHOUT_REPLY": "off"
+    "NOTARY_YES_WITHOUT_REPLY": "on"
   }
 }
