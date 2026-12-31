@@ -48,6 +48,10 @@ describe("schedule directory", () => {
     assert.equal(cronWords("0 20 * * 1-5", 480), null);
     assert.equal(scheduleWords("0 1 * * * UTC"), "Every day, 9 am");
     assert.equal(scheduleWords("Map estimate · every 30m."), "Every 30 minutes");
+    assert.equal(scheduleWords("Daily 07:30"), "Every day, 7:30 am");
+    assert.equal(scheduleWords("Map estimate · Sundays 17:30 Australia/Perth."), "Sundays, 5:30 pm");
+    assert.equal(scheduleWords("Every 1 minutes"), "Every minute");
+    assert.equal(scheduleWords("Daily 25:00"), "Daily 25:00");
     assert.equal(scheduleWords("BEGIN:VEVENT X-UNSCHEDULED:1 END:VEVENT Australia/Perth"), "Once");
     assert.equal(scheduleWords("Cadence unavailable"), null);
     assert.equal(usualGapMs("Mondays, 9 am"), 7 * 86_400_000);

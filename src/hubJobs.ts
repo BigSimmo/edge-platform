@@ -144,7 +144,17 @@ export function scheduleWords(schedule: string): string | null {
   if (rule) return /COUNT=1\b/.test(s) ? "Once" : every(Number(rule[2] ?? 1), { MINUTELY: "minute", HOURLY: "hour", DAILY: "day", WEEKLY: "week", MONTHLY: "month" }[rule[1]]!);
   if (/X-UNSCHEDULED|^BEGIN:VEVENT|^once\b/i.test(s)) return "Once";
   const plain = s.match(/^Map estimate · (.+?)(?: Australia\/Perth)?\.?$/)?.[1] ?? (/^(every|daily|weekly) /i.test(s) ? s : "");
-  return plain && !/[;=]/.test(plain) ? clean(plain[0].toUpperCase() + plain.slice(1).replace(/^very (\d+)m$/, "very $1 minutes"), 60) : null;
+  return plain && !/[;=]/.test(plain) ? clean(sameWords(plain[0].toUpperCase() + plain.slice(1)), 60) : null;
+}
+
+/** Schedulers word the same time differently ("Daily 07:30", "Every 10m"). One wording lets the page read and sort them. */
+function sameWords(s: string): string {
+  const step = s.match(/^Every (\d+)\s?(?:m|min|mins|minutes?)$/);
+  if (step) return Number(step[1]) === 60 ? "Every hour" : every(Number(step[1]), "minute");
+  const at = s.match(/^(Daily|Weekdays|First of month|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)days?) (\d{1,2}):(\d{2})$/);
+  if (!at || Number(at[2]) > 23 || Number(at[3]) > 59) return s;
+  const day = at[1] === "Daily" ? "Every day" : at[1] === "First of month" ? "The 1st of each month" : at[1].replace(/day$/, "days");
+  return `${day}, ${clock(Number(at[2]) * 60 + Number(at[3]))}`;
 }
 
 /** Longest usual gap between runs, from the plain words. Null when it can't be told, and then nothing is called late. */
