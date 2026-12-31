@@ -7,7 +7,7 @@ import { checkPaperclipBackupFreshness } from "./paperclipBackups";
 import { AgentCredits, type CreditsLogLine, type OutOfCredits } from "./agentCredits";
 import { listPaperclipAgents, paperclipRunReader } from "./alertBridge";
 import { failuresBeforeAlert, PC_LINK_TARGETS, pcLinkDown } from "./pcLink";
-import { pcIsOff, pcJustReturned, pcOffForADay } from "./pcPause";
+import { PC_OFF_TELL_MS, pcAnswers, pcIsOff, pcJustReturned, pcOffSince } from "./pcPause";
 import { lastChangeLine } from "./lastChange";
 import { PAPERCLIP_CACHE_MAX_AGE_MS, readPaperclipIssueCache, type PaperclipIssueCache } from "./paperclipIssueCache";
 import { buildStalledInboxAlert, INBOX_STALLED_MINUTES, isHealthOnly, isAlertsToPaperclipEnabled, type AlertEventInput } from "./alertEvents";
@@ -16,6 +16,8 @@ import { buildStalledInboxAlert, INBOX_STALLED_MINUTES, isHealthOnly, isAlertsTo
 
 export const HEALTH_AGENT_ERROR_MINUTES = 30;
 export const HEALTH_BACKUP_MAX_AGE_HOURS = 36;
+/** Longer than any check-in still on its way when the PC goes off. */
+const PC_CHECKIN_AFTER_MS = 10 * 60_000;
 const QUEUE_METRICS_UNAVAILABLE = "dead-letter queue metrics unavailable";
 export const HEALTH_BACKLOG_MAX = 50;
 /** Default expected heartbeat interval; an agent quiet for longer is "silent" (JOSA-873). */
@@ -97,8 +99,14 @@ export interface HealthReport {
   monitors: Array<{ target: string; status: string }>;
   /** PC services that are unreachable together: one fault, one alert. */
   pcLinkDown: string[];
+  /** Current results show the PC services answering, with no older pair of failures left unchecked. */
+  pcLinkClear: boolean;
+  /** Something shows the PC is on now. Both this and pcOff are false when there is no current evidence. */
+  pcOn: boolean;
   /** Nothing on the PC answers: it is off, which is a pause. */
   pcOff: boolean;
+  /** Null when it isn't off, or its start isn't recorded. */
+  pcOffSince: string | null;
   /** The PC has been off for a whole day. Shorter is never an alert. */
   pcOffForADay: boolean;
   problems: string[];
@@ -446,8 +454,17 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
     if (runtime !== "up") problems.push("Paperclip private heartbeat missing or stale");
   }
 
-  const pcRows = summary.monitors.map((m) => ({ target: m.target, ok: Boolean(m.last_ok), code: m.last_code, failures: m.consecutive_failures }));
-  const offForADay = await pcOffForADay(env, pcRows, nowMs);
+  const sample = (m: (typeof summary.monitors)[number]) => ({ target: m.target, ok: Boolean(m.last_ok), code: m.last_code, failures: m.consecutive_failures });
+  // The same bar as the alert for a single monitor.
+  const linkDown = (rows: Array<ReturnType<typeof sample>>) => pcLinkDown(rows.map((m) => ({ ...m, ok: m.ok || m.failures < failuresBeforeAlert(m.target) })));
+  const pcRows = pcLinkRows.filter((m) => !["stale", "unknown"].includes(observedMonitorStatus(m, nowMs))).map(sample);
+  const answers = pcAnswers(pcRows);
+  const unreachable = pcIsOff(pcRows);
+  const offSince = unreachable ? await pcOffSince(env) : null;
+  // A PC agent checking in with the Hub well after everything went quiet: the PC is on and only its link is down.
+  const checkedIn = offSince !== null && [...checkins].some(([name, c]) =>
+    name.endsWith("local") && c.fresh && Date.parse(c.lastCheckinAt) - offSince >= PC_CHECKIN_AFTER_MS);
+  const pcOff = unreachable && !checkedIn;
   return {
     ok: problems.length === 0,
     generatedAt: new Date(nowMs).toISOString(),
@@ -462,10 +479,12 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
     },
     inbox: { queued, overLimit, known: summaryRes.ok, stalledWithoutAttempts, stalledDeliverable, expiredTtl: summaryRes.ok ? (summary.inboxExpired ?? null) : null, expiredRecent: summaryRes.ok ? (summary.inboxExpiredRecent ?? 0) : null, deadLetterBacklog },
     monitors,
-    // The same bar as the alert for a single monitor.
-    pcLinkDown: pcLinkDown(pcRows.map((m) => ({ ...m, ok: m.ok || m.failures < failuresBeforeAlert(m.target) }))),
-    pcOff: pcIsOff(pcRows),
-    pcOffForADay: offForADay,
+    pcLinkDown: linkDown(pcRows),
+    pcLinkClear: answers && linkDown(pcLinkRows.map(sample)).length === 0,
+    pcOn: answers || checkedIn,
+    pcOff,
+    pcOffSince: pcOff && offSince !== null ? new Date(offSince).toISOString() : null,
+    pcOffForADay: pcOff && offSince !== null && nowMs - offSince >= PC_OFF_TELL_MS,
     problems,
   };
 }
@@ -594,15 +613,21 @@ export async function evaluateHealthAlerts(env: Env, report: HealthReport, nowMs
           : `Edge Hub reports this monitor down.${change ? ` ${change}` : ""}`, recovered: "The monitor is up again.",
       });
     }
-    // A pause is neither a fault nor a recovery, so an incident that is already open stays open through it.
-    const paused = !report.pcOffForADay && (report.pcOff || (pcReturning && report.pcLinkDown.length > 0));
-    if (!paused) checks.push({
-      key: "monitor:pc-link", bad: report.pcOffForADay || report.pcLinkDown.length > 0,
-      title: report.pcOffForADay ? "PC has been off for a day" : "Several PC services are not answering",
-      detail: report.pcOffForADay
-        ? "Work that needs the PC is paused and carries on when it is back. No action if it was turned off on purpose."
-        : `Not answering together while the PC is on: ${report.pcLinkDown.join(", ")}.`,
+    // A pause is neither a fault nor a recovery, so an incident that is already open stays open through it. An "off"
+    // with no recorded start is not a pause: nobody would be told after a day.
+    const paused = (report.pcOff && report.pcOffSince !== null) || (pcReturning && report.pcLinkDown.length > 0);
+    // Old or missing results neither open nor close anything.
+    if (!paused && (report.pcLinkDown.length > 0 || report.pcLinkClear)) checks.push({
+      key: "monitor:pc-link", bad: report.pcLinkDown.length > 0,
+      title: "Several PC services are not answering",
+      detail: `Not answering together: ${report.pcLinkDown.join(", ")}.${report.pcOff ? " The PC may be off, but when it went off isn't recorded." : " The PC looks to be on."}`,
       recovered: "The PC services are answering again.",
+    });
+    // Its own incident, so an open fault can't swallow it, and any sign of the PC being on resets it for next time.
+    if (report.pcOffForADay || report.pcOn) checks.push({
+      key: "monitor:pc-off-day", bad: report.pcOffForADay, title: "PC has been off for a day",
+      detail: "Work that needs the PC is paused and carries on when it is back. No action if it was turned off on purpose.",
+      recovered: "The PC is on again.",
     });
     for (const c of checks) c.key = "cloud-health:" + c.key;
   }
