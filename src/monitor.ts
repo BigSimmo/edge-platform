@@ -195,6 +195,27 @@ export function buildMonitorTargets(env: Env, auth?: MonitorAuthHeaders): ProbeT
       headers: { ...accessHeaders, Authorization: `Bearer ${clinicalRagToken}` },
       realAction: { ...toolsListAction },
     });
+    // A real search on the PC's own copy. Listing tools stays quick while every search runs out of time, so it can't show
+    // that fault (31 Dec 2026). The limit is the gateway's own: slower than this and people get the online copy instead.
+    targets.push({
+      name: "clinical-rag-search",
+      url: `${clinicalRagBase}/mcp`,
+      expectedStatuses: [200],
+      tunneled: true,
+      headers: { ...accessHeaders, Authorization: `Bearer ${clinicalRagToken}` },
+      realAction: {
+        method: "POST",
+        body: {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "search_clinical_library", arguments: { query: "smoking cessation", limit: 1 } },
+        },
+        jsonPath: "result.content.0.text",
+        expect: "search-results",
+        timeoutMs: 20000,
+      },
+    });
   }
   if (zoteroMcpToken) {
     targets.push({
@@ -319,18 +340,31 @@ export function checkRealActionShape(json: unknown, check: Pick<RealActionCheck,
     if (!Array.isArray(cur)) return `Real action: ${check.jsonPath} is not an array`;
     if (cur.length === 0) return `Real action: ${check.jsonPath} is empty`;
   }
+  if (check.expect === "search-results") {
+    let answer: unknown;
+    try {
+      answer = JSON.parse(String(cur));
+    } catch {
+      return "Real action: search answer is not valid JSON";
+    }
+    const { ok, results } = (answer ?? {}) as { ok?: unknown; results?: unknown };
+    if (ok !== true || !Array.isArray(results)) return "Real action: search failed";
+    if (results.length === 0) return "Real action: search found nothing";
+  }
   return null;
 }
 
 /** Real read-only action: 2xx AND the expected JSON shape. A service that answers 200 but cannot do work fails. */
 async function probeRealAction(target: ProbeTarget, check: RealActionCheck, env?: Env): Promise<ProbeResult> {
   const started = Date.now();
-  const timeoutMs = Math.min(12000, Math.max(100, check.timeoutMs ?? REAL_ACTION_DEFAULT_TIMEOUT_MS));
+  const timeoutMs = Math.min(20000, Math.max(100, check.timeoutMs ?? REAL_ACTION_DEFAULT_TIMEOUT_MS));
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const result = (ok: boolean, code: number, error: string | null): ProbeResult => {
     const unknownCode = target.tunneled && TUNNEL_UPSTREAM_UNKNOWN_CODES.has(code);
-    const status: ProbeStatus = ok ? "up" : unknownCode ? "unknown" : "down";
+    // A search that runs out of time is the fault this check looks for, not an unclear reading.
+    const tooSlow = check.expect === "search-results" && controller.signal.aborted;
+    const status: ProbeStatus = ok ? "up" : unknownCode && !tooSlow ? "unknown" : "down";
     return { target: target.name, url: target.url, ok, status, code, latencyMs: Date.now() - started, error };
   };
   try {
