@@ -13,6 +13,7 @@
 import { verifyOwnerHubAuth } from "./dashboard";
 import { readEstopState } from "./estop";
 import { perthDay } from "./hubDaily";
+import { LIBRARY_STATE_PATH, libraryState } from "./hubLibraryState";
 import { parseActionBody, readCappedText, resolveAccessAndBridgeAuth } from "./monitor";
 import { WA_HEALTH_MAILBOX_RE, decodedSearchForms, isRecord, redactSearchSecrets } from "./searchEverywhere";
 import { assertSafePublicUrl, checkStoreSendPatientData, jsonResponse } from "./security";
@@ -49,7 +50,7 @@ const LINK_HOSTS = new Set(["outlook.live.com", "outlook.office.com", "mail.goog
 export interface LiveReadOptions { limitMs?: number; storeLimitMs?: number; now?: () => number }
 
 export function isLiveReadPath(path: string): boolean {
-  return path === LIBRARY_COUNTS_PATH || path === MY_WEEK_PATH || path === TODOS_PATH || path === MAIL_PATH;
+  return path === LIBRARY_COUNTS_PATH || path === LIBRARY_STATE_PATH || path === MY_WEEK_PATH || path === TODOS_PATH || path === MAIL_PATH;
 }
 
 /** Runs one read under a hard limit. Settles even when the source ignores the abort signal. */
@@ -708,6 +709,7 @@ export async function handleHubLiveRead(request: Request, env: Env, options: Liv
   const gatewayLimitMs = options.limitMs ?? GATEWAY_LIMIT_MS;
   const url = new URL(request.url);
   if (url.pathname === LIBRARY_COUNTS_PATH) return jsonResponse(await libraryCounts(env, now, limitMs, storeLimitMs), 200, headers);
+  if (url.pathname === LIBRARY_STATE_PATH) return jsonResponse(await libraryState(env, now(), storeLimitMs), 200, headers);
   if (url.pathname === TODOS_PATH) return jsonResponse(await todos(env, now, gatewayLimitMs, storeLimitMs), 200, headers);
   if (url.pathname === MAIL_PATH) return jsonResponse(await mail(env, now, gatewayLimitMs, storeLimitMs), 200, headers);
   if (url.pathname !== MY_WEEK_PATH) return jsonResponse({ error: "not_found" }, 404, headers);

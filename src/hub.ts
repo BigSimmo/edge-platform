@@ -27,6 +27,7 @@ import { handleAdminAuditCheckin } from "./adminAudit";
 import { checkStoreSendPatientData, jsonResponse, parseBoundedJsonObject, redactSecrets } from "./security";
 import { ensureOpsSchema } from "./opsDb";
 import { getHubState } from "./state";
+import { readRulesLag, updateRulesLag } from "./rulesLag";
 import { listOpenIncidents } from "./incidents";
 import { monitorMaxAgeMs, observedMonitorStatus } from "./monitorStatus";
 import { agentRoster } from "./agentRoster";
@@ -418,7 +419,7 @@ export function withOtherEvidence(daily: unknown, checkins: readonly CheckinView
 /** Read-only summary for the hub page. */
 export async function buildHubSummary(env: Env, nowMs = Date.now(), owner = false) {
   const nowIso = new Date(nowMs).toISOString();
-  const [stuckRes, checkins, summary, estop, backups, cache, changes, changeWindow, incidentList, backupsOpen, realDrill, registryStatus, daily, money, taskAuth, dependencyWatch, answers, paperclipCopy, credits, nightlyBackup, jobs] = await Promise.all([
+  const [stuckRes, checkins, summary, estop, backups, cache, changes, changeWindow, incidentList, backupsOpen, realDrill, registryStatus, daily, money, taskAuth, dependencyWatch, answers, paperclipCopy, credits, nightlyBackup, rulesLag, jobs] = await Promise.all([
     safe(() => getHubState(env).getInboxStuck(nowMs)),
     safe(() => listCheckins(env, nowMs)),
     safe(() => getHubState(env).getSummary()),
@@ -439,6 +440,7 @@ export async function buildHubSummary(env: Env, nowMs = Date.now(), owner = fals
     safe(() => readPaperclipBackupView(env, nowMs)),
     AgentCredits.load(env),
     readPaperclipBackupObservation(env, nowMs),
+    readRulesLag(env, nowMs),
     owner ? safe(() => jobsForHub(env, nowMs)) : Promise.resolve(null),
   ]);
 
@@ -449,6 +451,14 @@ export async function buildHubSummary(env: Env, nowMs = Date.now(), owner = fals
       ...validateCheckin({ agent: RULES_SOURCE_ID, kind: "source" }),
       first_seen_at: "",
       last_seen_at: "",
+    }, nowMs));
+  }
+  // Shown amber beside the check-ins only while a place is behind; nothing is stored or sent.
+  for (const lag of rulesLag) {
+    agentItems.push(observeCheckin({
+      ...validateCheckin({ agent: `rules-${lag.place}`, kind: "timer", status: "warn", note: lag.note, interval_min: 1440 }),
+      first_seen_at: lag.as_of,
+      last_seen_at: nowIso,
     }, nowMs));
   }
   const agents: Tile & { items: CheckinView[]; stale: number; failing: number } = {
@@ -829,6 +839,7 @@ export async function hubV3Cycle(env: Env, opts: { hourly: boolean; onHourlyFail
     .catch(() => undefined);
   let docs: Awaited<ReturnType<typeof checkDocsOverdue>> | null = null;
   if (opts.hourly) {
+    await updateRulesLag(env, checkins ?? [], nowMs).catch(() => 0);
     const cache = await readPaperclipIssueCache(env).catch(() => null);
     docs = await checkDocsOverdue(env, cache ? cache.issues : null, nowMs).catch((err) => {
       opts.onHourlyFailure?.();
