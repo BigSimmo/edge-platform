@@ -112,21 +112,114 @@ function createRealStateFixture() {
 }
 
 describe("Edge Hub 48h inbox TTL drain", () => {
-  it("turning the PC off doesn't close an open PC fault, and being back does", async () => {
+  /** Runs the real health report over stored monitor rows, checked `agoMin` minutes before the given time. */
+  function pcFixture() {
     const f = createRealStateFixture();
     Object.assign(f.env, { ALERTS_TO_PAPERCLIP: "health-only" });
-    const base = await collectHealth(f.env, { persist: false });
-    let nowMs = Date.now();
-    const events = () => (f.db.prepare("SELECT event_id FROM alert_events WHERE source_key = 'cloud-health:monitor:pc-link' ORDER BY rowid").all() as Array<{ event_id: string }>)
-      .map((r) => r.event_id.split(":").at(-2));
-    const down = ["mail-mcp", "clinical-rag"];
-    const step = (over: object) => evaluateHealthAlerts(f.env, { ...base, pcLinkDown: down, pcOff: false, pcOffForADay: false, ...over }, (nowMs += 300_000));
-    await step({});
-    assert.deepEqual(events(), ["open"]);
-    await step({ pcLinkDown: [...down, "zotero-mcp"], pcOff: true });
-    assert.deepEqual(events(), ["open"]);
-    await step({ pcLinkDown: [] });
-    assert.deepEqual(events(), ["open", "resolve"]);
+    const t0 = Date.now();
+    const events = (key: string) => (f.db.prepare("SELECT op FROM alert_events WHERE source_key = ? ORDER BY rowid").all(`cloud-health:monitor:${key}`) as Array<{ op: string }>).map((r) => r.op);
+    const step = async (codes: Record<string, number>, min: number, agoMin = 0) => {
+      const nowMs = t0 + min * 60_000;
+      const at = new Date(nowMs - agoMin * 60_000).toISOString();
+      for (const [target, code] of Object.entries(codes)) {
+        f.db.prepare("INSERT OR REPLACE INTO monitor_state (target, url, last_ok, last_code, consecutive_failures, last_checked_at) VALUES (?, '', ?, ?, ?, ?)")
+          .run(target, code === 200 ? 1 : 0, code, code === 200 ? 0 : 5, at);
+      }
+      const report = await collectHealth(f.env, { persist: false, nowMs });
+      await evaluateHealthAlerts(f.env, report, nowMs);
+      return report;
+    };
+    const wentOff = (min: number | null) => f.oauthKv.put("pc-pause:v2", JSON.stringify({ off: min !== null, since: min === null ? null : t0 + min * 60_000, returns: [] }));
+    return { ...f, t0, events, step, wentOff };
+  }
+  const OFF = { "mail-mcp": 530, "clinical-rag": 530, "zotero-mcp": 530 };
+  const FAULT = { ...OFF, "zotero-mcp": 200 };
+  const ON = { "mail-mcp": 200, "clinical-rag": 200, "zotero-mcp": 200 };
+  const DAY = 24 * 60;
+
+  it("an open PC fault doesn't swallow the day-off notice, and a partial return resets it for the next outage", async () => {
+    const f = pcFixture();
+    await f.step(FAULT, 0);
+    assert.deepEqual(f.events("pc-link"), ["open"]);
+    await f.wentOff(5);
+    await f.step(OFF, 10);
+    assert.deepEqual([f.events("pc-link"), f.events("pc-off-day")], [["open"], []]);
+    await f.step(OFF, 5 + DAY);
+    assert.deepEqual([f.events("pc-link"), f.events("pc-off-day")], [["open"], ["open"]]);
+    await f.wentOff(null);
+    await f.step(FAULT, 10 + DAY);
+    assert.deepEqual([f.events("pc-link"), f.events("pc-off-day")], [["open"], ["open", "resolve"]]);
+    await f.wentOff(15 + DAY);
+    await f.step(OFF, 15 + 2 * DAY);
+    assert.deepEqual(f.events("pc-off-day"), ["open", "resolve", "open"]);
+    await f.wentOff(null);
+    await f.step(ON, 20 + 2 * DAY);
+    assert.deepEqual([f.events("pc-link").at(-1), f.events("pc-off-day").at(-1)], ["resolve", "resolve"]);
+  });
+
+  it("old results and an unreadable summary neither open nor close a PC alert", async () => {
+    const f = pcFixture();
+    await f.step(FAULT, 0);
+    await f.wentOff(0);
+    const old = await f.step(OFF, DAY + 60, 60);
+    assert.deepEqual([old.pcOff, old.pcOn, old.pcOffForADay], [false, false, false]);
+    await f.step(ON, DAY + 90, 60);
+    const real = f.state.getSummary.bind(f.state);
+    Object.assign(f.state, { getSummary: async () => { throw new Error("down"); } });
+    await f.step({}, DAY + 95);
+    Object.assign(f.state, { getSummary: real });
+    assert.deepEqual([f.events("pc-link"), f.events("pc-off-day")], [["open"], []]);
+  });
+
+  it("an outage with no recorded start is told, not paused", async () => {
+    const f = pcFixture();
+    await f.step(OFF, 0);
+    assert.deepEqual(f.events("pc-link"), ["open"]);
+  });
+
+  it("a PC agent still checking in with the Hub means the link is down, not the PC", async () => {
+    const f = pcFixture();
+    await f.wentOff(0);
+    let seenMin = -5;
+    let status = "ok";
+    Object.assign(f.env, { OPS_DB: { prepare: (sql: string) => ({
+      bind() { return this; },
+      all: async () => ({ results: sql.includes("agent_checkins") ? [{ agent: "hermes-local", status, interval_min: 15, last_seen_at: new Date(f.t0 + seenMin * 60_000).toISOString() }] : [] }),
+      first: async () => null, run: async () => ({}),
+    }) } });
+    assert.equal((await f.step(OFF, 20)).pcOff, true);
+    assert.deepEqual(f.events("pc-link"), []);
+    seenMin = 25;
+    for (status of ["warn", "fail", "ok"]) {
+      const report = await f.step(OFF, 30);
+      assert.deepEqual([report.pcOff, report.pcOn], [false, true], status);
+    }
+    assert.deepEqual(f.events("pc-link"), ["open"]);
+    // Once that check-in is old the PC counts as off again, from the check-in and not from the first outage.
+    seenMin = 30 + DAY;
+    await f.step(OFF, 31 + DAY);
+    const aged = await f.step(OFF, 90 + DAY);
+    assert.deepEqual([aged.pcOff, aged.pcOn, aged.pcOffSince], [true, false, new Date(f.t0 + seenMin * 60_000).toISOString()]);
+    assert.deepEqual(f.events("pc-off-day"), []);
+    await f.step(OFF, 30 + 2 * DAY);
+    assert.deepEqual(f.events("pc-off-day"), ["open"]);
+  });
+
+  it("an impossible saved time doesn't break the health report", async () => {
+    const f = pcFixture();
+    await f.oauthKv.put("pc-pause:v2", '{"off":true,"since":1e300,"returns":[]}');
+    assert.equal((await f.step(OFF, 0)).pcOffSince, null);
+  });
+
+  it("an old mail failure doesn't hide stalled mail commands", async () => {
+    const f = pcFixture();
+    await f.state.enqueueItem({ id: "cmd-old", source: "mcp", title: "pc-cmd: run_catchup", body: JSON.stringify({ cmd: "run_catchup" }), target: "pc-mail-cmd" });
+    f.setCreatedAt("cmd-old", new Date(Date.now() - 2 * 3_600_000).toISOString());
+    const cutoff = new Date(Date.now() - 3_600_000).toISOString();
+    await f.step(OFF, 0);
+    assert.equal(await f.state.countStalledDeliverableInbox(cutoff), 0);
+    await f.step(OFF, 0, 60);
+    assert.equal(await f.state.countStalledDeliverableInbox(cutoff), 1);
   });
 
   it("a mail command that waited for the PC goes out when it returns, without a stalled alert", async () => {
