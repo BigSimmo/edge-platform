@@ -205,8 +205,9 @@ async function tellRefused(db: D1Database, botId: string, msg: TgMessage, noteId
     const claimed = await db.prepare("INSERT OR IGNORE INTO notary_told (bot_id, note_id, at_ms) VALUES (?, ?, ?)")
       .bind(botId, noteId, nowMs).run();
     if (!claimed.meta?.changes) return;
+    const word = code === "not-affirmative" && /\b(?:stop|hold|held)\b/i.exec(String(msg.text))?.[0].toLowerCase();
     try {
-      await tell(chatId, Number(msg.message_id), `${NOT_ACCEPTED} ${WHY[code] ?? `Something about the question didn't check out. ${ASK_AGAIN}`}`);
+      await tell(chatId, Number(msg.message_id), `${NOT_ACCEPTED} ${word ? `It has the word "${word}" in it. ` : ""}${WHY[code] ?? `Something about the question didn't check out. ${ASK_AGAIN}`}`);
     } catch {
       // Not told, so a later fetch of the same update may try again.
       await db.prepare("DELETE FROM notary_told WHERE bot_id = ? AND note_id = ?").bind(botId, noteId).run();
@@ -397,10 +398,10 @@ async function noteInbound(db: D1Database, env: NotaryEnv, botId: string, agent:
     if (repliedTo !== undefined && repliedTo !== null) {
       const ownYes = String(msg?.reply_to_message?.from?.id ?? "") === String(msg?.from?.id ?? "") && Number.isSafeInteger(Number(repliedTo))
         ? await recordIdFor(botId, chatId, Number(repliedTo)) : null;
-      const row = await db.prepare(`SELECT record_id, target, step, question FROM notary_asks WHERE bot_id = ? AND chat_id = ?
+      const row = await db.prepare(`SELECT record_id, target, step, question, hard_line AS hardLine FROM notary_asks WHERE bot_id = ? AND chat_id = ?
         AND status IN ('used', 'revoked') AND (message_id = ? OR (? IS NOT NULL AND record_id = ?))`)
         .bind(botId, chatId, String(repliedTo), ownYes, ownYes)
-        .first<{ record_id: string | null; target: string; step: string; question: string }>();
+        .first<{ record_id: string | null; target: string; step: string; question: string; hardLine: string | null }>();
       const n = typeof msg.text === "string" ? msg.text : "";
       if (row?.record_id && row.record_id !== editedId && withdraws(n, row)) {
         await revoke(db, botId, row.record_id, "revoked-by-edit", nowMs);
@@ -430,10 +431,10 @@ async function noteInbound(db: D1Database, env: NotaryEnv, botId: string, agent:
     // He may reply to the ask, or to his own yes ("no wait" under the yes he sent).
     const ownYes = String(replied?.from?.id ?? "") === String(msg?.from?.id ?? "") && Number.isSafeInteger(Number(replied.message_id))
       ? await recordIdFor(botId, chatId, Number(replied.message_id)) : null;
-    const answered = await db.prepare(`SELECT record_id, status, target, step, question FROM notary_asks WHERE bot_id = ? AND chat_id = ?
+    const answered = await db.prepare(`SELECT record_id, status, target, step, question, hard_line AS hardLine FROM notary_asks WHERE bot_id = ? AND chat_id = ?
       AND status IN ('used', 'revoked') AND (message_id = ? OR (? IS NOT NULL AND record_id = ?))`)
       .bind(botId, chatId, String(replied.message_id), ownYes, ownYes)
-      .first<{ record_id: string; status: string; target: string; step: string; question: string }>();
+      .first<{ record_id: string; status: string; target: string; step: string; question: string; hardLine: string | null }>();
     const used = answered?.record_id;
     if (used) {
       const n = (typeof msg.text === "string" ? msg.text : "");

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
 import { verify } from "../src/approvals.ts";
-import { affirmative, explicitTargetConflict, isPlainApproval, norm, ownerOnly, parseAsk, recordTtlMs, withoutCourtesy } from "../src/notaryRules.ts";
+import { affirmative, checkTelegramEvent, Declined, explicitTargetConflict, isPlainApproval, norm, ownerOnly, parseAsk, recordTtlMs, withdraws, withoutCourtesy } from "../src/notaryRules.ts";
 import worker, { notarise, type NotaryEnv } from "../src/notaryWorker.ts";
 
 // Synthetic ids and keys only.
@@ -904,5 +905,38 @@ it("a yes about the emergency stop or the patient filter keeps its short life; a
     const id = await n.ask("Deploy the patient filter?\nApproval ref: target=filter-kit step=deploy");
     await n.owner("yes, deploy filter-kit", n.replyTo(id));
     for (const rec of n.records()) assert.ok(Date.parse(rec.expires_at) - Date.parse(rec.said_at) <= HOUR);
+  } finally { n.restore(); }
+});
+
+it("a yes in everyday words counts, and anything unclear does not (same table as ai-rules)", () => {
+  type Row = { target: string; step: string; question: string; hard_line: string | null };
+  const table = JSON.parse(readFileSync(new URL("./fixtures/everyday_yes_cases.json", import.meta.url), "utf8")) as
+    { asks: Record<string, Row>; cases: { ask: string; reply: string; expect: string }[] };
+  const read = (text: string, row: Row, replyTo?: string, pendingCount = 1) => {
+    const ask = { ...row, hardLine: row.hard_line, requestId: "req1", chatId: String(OWNER), askedAtMs: T0, askedBy: "hermes-cloud", pendingCount };
+    const ev = { chatId: String(OWNER), chatType: "private", senderId: String(OWNER), messageId: "42", text, sentAtMs: T0 + 5000,
+      forwarded: false, viaBot: false, edited: false, replyTo };
+    try { return checkTelegramEvent(ev, ask, new Set([String(OWNER)]), T0 + 6000); }
+    catch (err) { if (err instanceof Declined) return "no"; throw err; }
+  };
+  const wrong = table.cases.filter((c) => read(c.reply, table.asks[c.ask], "req1") !== (c.expect === "yes" ? "low" : "no"));
+  assert.deepEqual(wrong, []);
+  const merge = table.asks.merge;
+  assert.equal(read("yes to all recommendations", merge), "no", "not a reply to the ask");
+  assert.equal(read("yes merge it when green", merge, "req1", 2), "low");
+  assert.equal(withdraws("yes, sounds good, carry on", merge), false, "a plain yes again takes nothing back");
+  for (const said of ["yes merge it when green", "go ahead and ship it, carry on", "ok hold it"]) assert.equal(withdraws(said, merge), true, said);
+  assert.equal(withdraws("yes merge PR 13 when green", merge), true);
+  assert.equal(withdraws("yes to all recommendations", { ...merge, hardLine: "secrets" }), true);
+});
+
+it("signs an everyday yes with his exact words, condition included", async (t) => {
+  t.mock.method(Date, "now", () => T0 + 10_000);
+  const n = setup();
+  try {
+    const id = await n.ask("Merge PR 12?\nApproval ref: target=BigSimmo/demo-app#12 step=merge");
+    await n.owner("yes merge it when green", n.replyTo(id));
+    await n.owner("yes, sounds good, carry on", n.replyTo(id));
+    assert.deepEqual(n.records().map((r) => [r.words, r.risk]), [["yes merge it when green", "low"]]);
   } finally { n.restore(); }
 });
