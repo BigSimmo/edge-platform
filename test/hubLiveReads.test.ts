@@ -600,13 +600,13 @@ describe("hub live reads: tasks", () => {
 describe("hub live reads: mail", () => {
   const ALL = ["personal", "stoicable", "examined_learning"];
   const blankWork = (state: string) => ({ state, read_at: null, flagged: [], unread: [] });
-  const blankMail = (state: string) => ({ state, read_at: null, accounts: { ...Object.fromEntries(ALL.map((a) => [a, { state }])), wa_health: { state: "off" } }, flagged: [], unread: [], waiting: [], drafts: [], work: blankWork(state) });
+  const blankMail = (state: string) => ({ state, read_at: null, accounts: { ...Object.fromEntries(ALL.map((a) => [a, { state }])), wa_health: { state } }, flagged: [], unread: [], waiting: [], drafts: [], work: blankWork(state) });
   it("returns headings only, in the agreed shape, and stores nothing", async () => {
     gate.mail = () => mailbox({ flagged: [message({ body: "Hidden body", preview: "Hidden preview" })] });
     const { env, store } = setup();
     const { body } = await read(env, MAIL_PATH);
     assert.deepEqual(body, {
-      state: "ok", read_at: new Date(NOW).toISOString(), accounts: { ...ACC, wa_health: { state: "off" } },
+      state: "ok", read_at: new Date(NOW).toISOString(), accounts: { ...ACC, wa_health: { state: "unavailable" } },
       flagged: [{ id: "AAMk-_1=", account: "personal", who: "Library Desk", subject: "Book ready", at: "2030-01-01T08:00:00+08:00", link: "https://outlook.live.com/owa/?ItemID=abc" }],
       unread: [], waiting: [], drafts: [], work: blankWork("unavailable"),
     });
@@ -647,8 +647,10 @@ describe("hub live reads: mail", () => {
     for (const proof of [{}, { workMailExcluded: false }, { workMailExcluded: "true" }]) {
       gate.mail = () => ({ ...data, ...proof });
       const heading = { subject: "Work Inbox heading", at: "2030-01-01T08:00:00+08:00" };
+      const row = { id: "AAMk-_1=", account: "wa_health", who: "", ...heading, link: null };
       assert.deepEqual((await read(setup().env, MAIL_PATH)).body, {
-        ...blankMail("unavailable"), work: { state: "ok", read_at: new Date(NOW).toISOString(), flagged: [heading], unread: [heading] },
+        ...blankMail("unavailable"), state: "ok", read_at: new Date(NOW).toISOString(),
+        accounts: { ...blankMail("unavailable").accounts, wa_health: { state: "ok" } }, flagged: [row], unread: [row], work: { state: "ok", read_at: new Date(NOW).toISOString(), flagged: [heading], unread: [heading] },
       });
     }
   });
@@ -661,9 +663,11 @@ describe("hub live reads: mail", () => {
     gate.mail = () => mailbox({ accounts: { ...ACC, wa_health: { state: "ok" } },
       flagged: rows, unread: rows, waiting: rows, drafts: rows });
     const { body, text } = await read(setup().env, MAIL_PATH);
-    assert.deepEqual(body.accounts.wa_health, { state: "off" });
-    for (const list of [body.flagged, body.unread, body.waiting, body.drafts]) {
-      assert.deepEqual(list.map((row: { account: string; subject: string }) => [row.account, row.subject]), [["personal", "Book ready"]]);
+    assert.deepEqual(body.accounts.wa_health, { state: "ok", partial: true });
+    // Work headings show in the two lists read from the work Inbox, without a sender or link, and nowhere else.
+    for (const [list, shown] of [[body.flagged, true], [body.unread, true], [body.waiting, false], [body.drafts, false]] as const) {
+      assert.deepEqual(list.map((row: { account: string; subject: string }) => [row.account, row.subject]), [["personal", "Book ready"], ...(shown ? [["wa_health", "Roster"]] : [])]);
+      if (shown) assert.deepEqual([list[1].who, list[1].link], ["", null]);
     }
     assert.equal(body.accounts.personal.partial, true);
     assert.equal(body.withheld, undefined);
@@ -684,7 +688,7 @@ describe("hub live reads: mail", () => {
   });
   it("reports the work PC state independently of personal availability", async () => {
     gate.mail = () => mailbox({ accounts: { personal: { state: "pc_off" }, wa_health: { state: "pc_off" } }, unread: [message({ account: "wa_health" })] });
-    assert.deepEqual((await read(setup().env, MAIL_PATH)).body, { ...blankMail("unavailable"), work: blankWork("pc_off") });
+    assert.deepEqual((await read(setup().env, MAIL_PATH)).body, { ...blankMail("unavailable"), accounts: { ...blankMail("unavailable").accounts, wa_health: { state: "pc_off" } }, work: blankWork("pc_off") });
     gate.mail = () => mailbox({ accounts: { ...ACC, wa_health: { state: "off" } }, unread: [message({ account: "wa_health" })] });
     const { body } = await read(setup().env, MAIL_PATH);
     assert.equal(body.state, "ok");

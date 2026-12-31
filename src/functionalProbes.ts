@@ -182,11 +182,46 @@ export async function probePrivateLibrarySearch(env: Env): Promise<ProbeResult> 
   }
 }
 
+/** The owner's own sign-ins, as the gateway names them. One target each, so an alert says which one dropped. */
+const SIGN_INS = [
+  ["mail", "personal", "my-mail-outlook"], ["mail", "stoicable", "my-mail-stoicable"], ["mail", "examined_learning", "my-mail-examined-learning"],
+  ["calendars", "personal", "my-calendar-outlook"], ["calendars", "stoicable", "my-calendar-stoicable"], ["calendars", "examined_learning", "my-calendar-examined-learning"],
+  ["todos", null, "my-todoist"],
+] as const;
+const SIGN_IN_URL = "binding:GATEWAY_READS.connections";
+export const SIGN_IN_TIMEOUT_MS = 12_000;
+
+/**
+ * Do the owner's mailboxes, calendars and Todoist still answer? The gateway makes one small read from each and returns
+ * states only, never a subject or a title. The WA Health mailbox is on the PC and is watched with the PC's own services.
+ */
+export async function probeSignIns(env: Env): Promise<ProbeResult[]> {
+  const started = Date.now();
+  let body: unknown = null, failed: string | null = null;
+  try {
+    body = await withTimeout(Promise.resolve(env.GATEWAY_READS!.connections!()), SIGN_IN_TIMEOUT_MS);
+    if (!isObj(body)) failed = "The gateway's answer could not be read";
+  } catch (err) {
+    failed = err instanceof Error && /timed out/i.test(err.message) ? "The gateway didn't answer in time" : "The gateway didn't answer";
+  }
+  // The check itself is one target. When it can't run, nothing is known about the sign-ins, so none is called broken.
+  const check = result("my-sign-ins", SIGN_IN_URL, failed === null, started, failed);
+  if (failed) return [check];
+  return [check, ...SIGN_INS.map(([kind, account, target]) => {
+    const group = isObj(body) ? body[kind] : null;
+    const source = account && isObj(group) ? group[account] : account ? null : group;
+    const state = isObj(source) ? source.state : null;
+    const error = state === "ok" ? null : state === "sign_in_needed" ? "Needs signing in again" : "Did not answer";
+    return result(target, SIGN_IN_URL, error === null, started, error);
+  })];
+}
+
 export async function runFunctionalProbes(env: Env): Promise<ProbeResult[]> {
   const jobs: Array<Promise<ProbeResult>> = [];
   // Only probe a capability that is actually configured, so a missing test fixture cannot look like an outage.
   if (await paperclipReadConfigured(env)) jobs.push(probePaperclipRead(env));
   if (env.PUBLIC_RAG_SEARCH) jobs.push(probePublicRagSearch(env));
   if (env.GATEWAY_READS) jobs.push(probePrivateLibrarySearch(env));
-  return Promise.all(jobs);
+  const [results, signIns] = await Promise.all([Promise.all(jobs), typeof env.GATEWAY_READS?.connections === "function" ? probeSignIns(env) : []]);
+  return [...results, ...signIns];
 }

@@ -86,4 +86,19 @@ describe("functional synthetic probes", () => {
       globalThis.fetch = orig;
     }
   });
+
+  it("names the sign-in that dropped, and calls none broken when the check can't run", async () => {
+    const ask = (connections: () => unknown) => runFunctionalProbes({ GATEWAY_READS: { searchLibrary: async () => ({ state: "ok", items: [] }), connections } } as unknown as Env)
+      .then((rows) => Object.fromEntries(rows.filter((r) => r.target.startsWith("my-")).map((r) => [r.target, r.error])));
+    const ok = { state: "ok" };
+    assert.deepEqual(await ask(async () => ({
+      mail: { personal: ok, stoicable: { state: "sign_in_needed" }, examined_learning: ok },
+      calendars: { personal: ok, stoicable: ok }, todos: { state: "unavailable" },
+    })), {
+      "my-sign-ins": null, "my-mail-outlook": null, "my-mail-stoicable": "Needs signing in again", "my-mail-examined-learning": null,
+      "my-calendar-outlook": null, "my-calendar-stoicable": null, "my-calendar-examined-learning": "Did not answer", "my-todoist": "Did not answer",
+    });
+    assert.deepEqual(await ask(async () => { throw new Error("private detail"); }), { "my-sign-ins": "The gateway didn't answer" });
+    assert.deepEqual(await ask(async () => null), { "my-sign-ins": "The gateway's answer could not be read" });
+  });
 });
