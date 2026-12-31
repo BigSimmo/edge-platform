@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
 import { verify } from "../src/approvals.ts";
@@ -882,4 +883,10 @@ it("measures MAX_PARSE_BYTES in UTF-8 bytes rather than UTF-16 code units", asyn
       [{ bot_id: BOT, code: "body-too-large" }],
     );
   } finally { n.restore(); }
+});
+
+it("ordinary uses of resume and re-enable are not owner-only; agents, stops and unknown names still are", () => {
+  const cases = JSON.parse(readFileSync(new URL("./fixtures/owner-only-resume.json", import.meta.url), "utf8"));
+  for (const c of cases.ordinary) assert.equal(ownerOnly(c.texts, c.idents), false, JSON.stringify(c));
+  for (const c of cases.owner_only) assert.equal(ownerOnly(c.texts, c.idents), true, JSON.stringify(c));
 });

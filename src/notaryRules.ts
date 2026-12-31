@@ -29,17 +29,54 @@ export function norm(text: unknown): string {
 
 // Python re.I is Unicode-aware and its "." matches U+2028/2029: use /iu and [^\n].
 const ESTOP_RE = /\b(release|clear|lift)\b[^\n]{0,20}\bestop\b|\bestop\b[^\n]{0,20}\b(release|clear|lift)\b/iu;
-const OWNER_ONLY_RE = new RegExp(
-  String.raw`\be ?stops?\b|\bemergency ?stops?\b|\bkill ?switch|\bstop all agents\b|\bagents? ?paus|\bun ?paus` +
-  String.raw`|\bresum(e|es|ed|ing)\b|\bre ?enabl|\bunfreez|\breactivat|\bturn \w+(?: \w+)? back on\b` +
-  String.raw`|\bpaused? agents?\b|\b(clear|lift|end|remove|release|cancel|drop)\b(?: \w+){0,4} paus`,
-);
-const OWNER_ONLY_FUSED = ["estop", "emergencystop", "killswitch", "stopallagents", "agentpause", "agentspause", "unpause",
-  "resume", "reenabl", "unfreez", "reactivat", "pausedagent"];
 
-export function ownerOnly(texts: unknown[], idents: unknown[] = []): boolean {
-  if ([...texts, ...idents].some((t) => OWNER_ONLY_RE.test(norm(t)))) return true;
-  return idents.some((i) => OWNER_ONLY_FUSED.some((f) => norm(i).replace(/ /g, "").includes(f)));
+// Mirror of approval_record.py (ai-rules): OWNER_ONLY_RE always refuses. RESUME_RE ("resume", "re-enable", "lift the pause")
+// refuses too, unless every use names an ordinary thing such as a download and nothing nearby could mean an agent or a
+// stop (josh, 31 Dec 2026, 9:41 pm). An unknown name ("resume alpha") may be an agent, so it stays refused.
+const OWNER_ONLY_RE =
+  /\be ?stops?\b|\bemergency ?stops?\b|\bkill ?switch|\bstop all agents\b|\bagents? ?paus|\bun ?paus|\bpaused? agents?\b/;
+const RESUME_RE = new RegExp(
+  String.raw`\bresum(e|es|ed|ing)\b|\bre ?enabl|\bunfreez|\breactivat|\bturn \w+(?: \w+)? back on\b|\b(clear|lift|end|remove` +
+  String.raw`|release|cancel|drop)\b(?: \w+){0,4} paus`);
+const OWNER_ONLY_FUSED = ["estop", "emergencystop", "killswitch", "stopallagents", "agentpause", "agentspause", "unpause", "pausedagent"];
+const RESUME_FUSED = ["resume", "reenabl", "unfreez", "reactivat"];
+const ORDINARY_WORD =
+  String.raw`(?:the|my|this|that|a|our|your|paused|failed|unfinished|dark|light|mode|night|library|file|photo|video|audio` +
+  String.raw`|music|data|drive|cloud|web|search|daily|nightly|weekly|large|last|colour|color|keyboard|page)`;
+const ORDINARY_NOUN =
+  String.raw`(?:downloads?|downloading|uploads?|uploading|syncs?|syncing|backups?|copy|copying|imports?|importing|exports?` +
+  String.raw`|exporting|index|indexing|build|playback|toggle|button|theme|animations?|reports?|transcription|autosave` +
+  String.raw`|spellcheck|autocomplete|(?:dark|light|night) mode)`;
+const ORDINARY_THING = `(?:(?:${ORDINARY_WORD}|${ORDINARY_NOUN}) ){0,5}${ORDINARY_NOUN}(?: (?:job|toggle|button|setting|option))?`;
+const ORDINARY_THING_RE = new RegExp(`^${ORDINARY_THING}$`);
+const ORDINARY_RESUME = String.raw`\b(?:(?:resum(?:e|es|ed|ing)|re ?enabl(?:e|es|ed|ing)|unfreez(?:e|es|ing)|reactivat(?:e|es|ed|ing)) ${ORDINARY_THING}` +
+  `|turn ${ORDINARY_THING} back on|(?:clear|lift|end|remove|release|cancel|drop) (?:the |that |this )?pause (?:on|for|of) ${ORDINARY_THING})` +
+  String.raw`(?= (?:now|please|again|tonight|today|tomorrow|from|for|on|in|at|to|option)\b|$)`;
+const NOT_ORDINARY_RE = new RegExp(
+  String.raw`\b(?:and|plus|also|too|then|with|along|or|well|but|agents?|bots?|fleet|workers?|runners?|every\w*|all|them|both` +
+  String.raw`|others?|teams?|systems?|estate|services?|guards?|filters?|hooks?|approvals?|permissions?|access|stop\w*` +
+  String.raw`|halt\w*|freeze|frozen|heartbeats?|schedul\w*|queues?|dispatch\w*|automations?|autonomy|local|paperclip` +
+  String.raw`|switchboard|hermes|openclaw|codex|claude|dot|grok\w*|antigravity|gemini|duet|chatgpt)\b`);
+const PLAIN_STEPS = ["merge", "install", "deploy", "rebuild", "publish"];
+const AGENT_FUSED_RE = /agent|fleet|worker|paperclip|switchboard|hermes|openclaw|codex|claude|grok|antigravity|gemini|duet/;
+
+function ordinaryResume(texts: string[], idents: string[]): boolean {
+  if ([...texts, ...idents].some((t) => NOT_ORDINARY_RE.test(t)) || idents.some((i) => AGENT_FUSED_RE.test(i.replace(/ /g, "")))) return false;
+  if (texts.some((t) => RESUME_RE.test(t.replace(new RegExp(ORDINARY_RESUME, "g"), " ")))) return false;
+  // A merge, install or build that only mentions such a thing ("merge the change that re-enables the toggle") is no resume.
+  if (idents.some((i) => PLAIN_STEPS.includes(i)) && !idents.some((i) => RESUME_RE.test(i) || RESUME_FUSED.some((f) => i.replace(/ /g, "").includes(f)))) return true;
+  // Otherwise, whatever the words say, every identifier must itself be ordinary: the target is what would really be resumed.
+  const named = idents.filter((i) => i && !/^(?:resume|re ?enable|unfreeze|reactivate)$/.test(i));
+  const whole = new RegExp(`^(?:${ORDINARY_RESUME})$`);
+  return (named.length > 0 || !idents.some(Boolean)) && named.every((i) => ORDINARY_THING_RE.test(i) || whole.test(i));
+}
+
+export function ownerOnly(texts: unknown[] = [], idents: unknown[] = []): boolean {
+  const ts = texts.map(norm), ids = idents.map(norm);
+  const fused = ids.map((i) => i.replace(/ /g, ""));
+  if ([...ts, ...ids].some((t) => OWNER_ONLY_RE.test(t)) || fused.some((i) => OWNER_ONLY_FUSED.some((f) => i.includes(f)))) return true;
+  if ([...ts, ...ids].some((t) => RESUME_RE.test(t)) || fused.some((i) => RESUME_FUSED.some((f) => i.includes(f)))) return !ordinaryResume(ts, ids);
+  return false;
 }
 
 const BARE_YES_RE = /^(?:yes|yep|yeah|y|ok|okay|sure)$/;

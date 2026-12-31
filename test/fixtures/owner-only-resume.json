@@ -1,0 +1,251 @@
+{
+ "_note": "Shared by the Python check and its JavaScript copies: 'resume' wording that is ordinary, and wording that must stay owner-only.",
+ "ordinary": [
+  {
+   "texts": [
+    "resume the download"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "Yes, re-enable the dark mode toggle"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "lift the pause on syncing"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "yes",
+    "Resume the library download?"
+   ],
+   "idents": [
+    "library-download",
+    "resume"
+   ]
+  },
+  {
+   "texts": [
+    "yes",
+    "Turn dark mode back on?"
+   ],
+   "idents": [
+    "dark-mode",
+    "toggle"
+   ]
+  },
+  {
+   "texts": [
+    "{\"question\": \"Resume the backup?\", \"option\": \"Yes\"}"
+   ],
+   "idents": [
+    "backup",
+    "resume"
+   ]
+  },
+  {
+   "texts": [
+    "yes",
+    "Merge the change that re-enables the dark mode toggle?"
+   ],
+   "idents": [
+    "BigSimmo/demo#12",
+    "merge"
+   ]
+  },
+  {
+   "texts": [
+    "restart it"
+   ],
+   "idents": [
+    "svc",
+    "restart"
+   ]
+  }
+ ],
+ "owner_only": [
+  {
+   "texts": [
+    "resume alpha"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume the download and alpha"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "Resume the download, alpha"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "Resume the download agent"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume the backup, then all agents"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "yes",
+    "Resume the download?"
+   ],
+   "idents": [
+    "alpha",
+    "resume"
+   ]
+  },
+  {
+   "texts": [
+    "yes",
+    "Resume the download?"
+   ],
+   "idents": [
+    "alpha",
+    "restart"
+   ]
+  },
+  {
+   "texts": [
+    "yes"
+   ],
+   "idents": [
+    "alpha",
+    "resume"
+   ]
+  },
+  {
+   "texts": [
+    "yes"
+   ],
+   "idents": [
+    "download-agent",
+    "resume"
+   ]
+  },
+  {
+   "texts": [
+    "yes"
+   ],
+   "idents": [
+    "downloadagent",
+    "resume"
+   ]
+  },
+  {
+   "texts": [
+    "lift the pause"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "turn alpha back on"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume it"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume the download"
+   ],
+   "idents": [
+    "estop",
+    "off"
+   ]
+  },
+  {
+   "texts": [
+    "Resume paused agent alpha?"
+   ],
+   "idents": [
+    "alpha",
+    "resume"
+   ]
+  },
+  {
+   "texts": [
+    "re-enable"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "lift the e-stop on syncing"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "unpause the video"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume beta download"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume the download. Re-enable alpha"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "yes",
+    "Merge the change that re-enables alpha?"
+   ],
+   "idents": [
+    "BigSimmo/demo#12",
+    "merge"
+   ]
+  },
+  {
+   "texts": [
+    "yes",
+    "Resume the download?"
+   ],
+   "idents": [
+    "resume-alpha",
+    "merge"
+   ]
+  },
+  {
+   "texts": [
+    "yes"
+   ],
+   "idents": [
+    "",
+    "resume"
+   ]
+  }
+ ]
+}
