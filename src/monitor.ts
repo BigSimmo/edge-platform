@@ -10,6 +10,7 @@ import { runFunctionalProbes } from "./functionalProbes";
 import { runRepairThenAlert } from "./incidents";
 import { isRetiredMonitorTarget } from "./monitorStatus";
 import { PC_LINK_TARGETS, failuresBeforeAlert } from "./pcLink";
+import { pausedPcTargets } from "./pcPause";
 import { saveAgentAnswers } from "./agentAnswers";
 import { dispatchTelegramAlert, type AlertBudgetOptions } from "./alertBudget";
 import { queueTelegramRetry } from "./telegramRetry";
@@ -925,6 +926,8 @@ export async function runMonitorCycle(
 
   // A link that keeps dropping and coming back never fails three times in a row, so half of the last hour counts too.
   if (engine) for (const target of await mostlyFailing(env, tooSoon)) tooSoon.delete(target);
+  // The PC being off pauses its services; it is not an outage.
+  if (engine) for (const target of await pausedPcTargets(env, results)) tooSoon.add(target);
   await logMonitorHistory(env, results);
   const failedJobs: string[] = [];
   if (engine) {
@@ -947,6 +950,14 @@ export async function runMonitorCycle(
         `[estop] Skipping monitor inbox/pc-cmd flush (${estop.corrupt ? "corrupt_fail_closed" : estop.reason || "active"})`,
       );
     } else {
+      // Before anything counts stuck items, so commands that waited for the PC go out instead of being counted as stuck.
+      if (mailMcpOk) {
+        pcCmdFlush = await flushPcMailCommandQueue(env).catch((err) => {
+          console.log(`[pc-mail-cmd] failed: ${err instanceof Error ? err.message : String(err)}`);
+          failedJobs.push("pc-mail-commands");
+          return null;
+        });
+      }
       if (isHealthOnly(env)) githubArchived = await state.drainHealthOnlyGithubInbox();
       // Record health transitions before the bridge processes pending events.
       healthAlerts = await collectHealth(env, { persist: true })
@@ -969,9 +980,6 @@ export async function runMonitorCycle(
       inboxDrain = await drainExpiredInboxItems(env, INBOX_TTL_HOURS);
       if (paperclipOk) {
         inboxFlush = await flushPaperclipInbox(env);
-      }
-      if (mailMcpOk) {
-        pcCmdFlush = await flushPcMailCommandQueue(env);
       }
     }
   }
