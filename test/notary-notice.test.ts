@@ -382,13 +382,13 @@ it("an edit is recorded before it goes out, so an answer can't overtake it, and 
   await done.say("yes");
   assert.equal(done.count(), 0);
   // The reviewer's case (31 Dec): shown before he answered, read after. Telegram's time decides, not ours.
-  const late = async (editDate: number | undefined) => {
+  const late = async (editDate: number | undefined, notATime?: unknown) => {
     const n = setup();
     const earlier = await n.ask("Morning.");
     n.now += 1000;
     await n.ask();
     n.now += 2000;
-    const shownAt = editDate === undefined ? undefined : n.now / 1000 + editDate;
+    const shownAt = editDate === undefined ? notATime : n.now / 1000 + editDate;
     let answer: (r: Response) => void = () => undefined;
     t.mock.method(Date, "now", () => n.now);
     t.mock.method(globalThis, "fetch", (() => new Promise<Response>((r) => { answer = r; })) as typeof fetch);
@@ -408,6 +408,7 @@ it("an edit is recorded before it goes out, so an answer can't overtake it, and 
   };
   assert.equal(await late(1), 0, "edited before he answered");
   assert.equal(await late(undefined), 0, "no time given, so the pending record stays");
+  for (const notATime of [-1, 0, true, "1", 1.5, null]) assert.equal(await late(undefined, notATime), 0, `${JSON.stringify(notATime)} is not a time`);
   assert.equal(await late(9), 1, "edited after he answered");
   // No record, no edit.
   const down = setup();

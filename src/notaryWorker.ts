@@ -302,7 +302,8 @@ async function noteOutbound(db: D1Database, env: NotaryEnv, botId: string, agent
   const ask = hidden ? null : parseAsk(text);
   const saidAtMs = (edited ? Number(msg.edit_date) : Number(msg.date)) * 1000;
   // Telegram's own time says whether he saw the edit before he answered. Without it, the edit's pending record must stay.
-  if (edited && !Number.isSafeInteger(Number(msg.edit_date) || NaN)) throw new Error("edit without a time");
+  const isTime = (t: unknown) => typeof t === "number" && Number.isSafeInteger(t) && t > 0;
+  if (edited && !(isTime(msg.edit_date) && isTime(msg.date))) throw new Error("edit without a time");
   // An old message turned into an ask may not have been noticed, so his answer to it needs a Reply too.
   const lateAsk = ask && edited && saidAtMs - Number(msg.date) * 1000 > LATE_EDIT_MS;
   if (Number.isFinite(saidAtMs) && (!ask || lateAsk)) await logEvent(db, botId, otherMessage(lateAsk ? "late" : messageId), saidAtMs);
