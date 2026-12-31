@@ -947,6 +947,19 @@ it("a yes about the emergency stop or the patient filter keeps its short life; a
   assert.equal(recordTtlMs("low", ask("docling-worker"), "\u{1F44D}"), HOUR);
   for (const x of ["\u{1F44D} thanks", "thanks \u{1F44D}\u{1F3FD}", "\u2705 please", "\u{1F44D} thank you!", "cheers \u{1F44C}"]) assert.equal(recordTtlMs("low", ask("docling-worker"), x), HOUR, x);
   for (const x of ["\u{1F44D} yes", "yes thanks \u{1F44D}", "go ahead", "ok"]) assert.equal(recordTtlMs("low", ask("docling-worker"), x), 24 * HOUR, x);
+  // Josh, 31 Dec 2026 21:41 AWST: 24 hours for the exact PC admin command he was shown, without disk and boot commands.
+  const admin = (command: string, extra = {}) => ({ target: `admin-request:0a1b2c3d:${"0123456789abcdef".repeat(4)}`, step: "admin-run", hardLine: null,
+    question: `Run this admin command on the PC?\nAsked by codex\n${command}\nTo approve: swipe left on this message to reply, then type yes.`, ...extra });
+  for (const c of ["Restart-Service docling", "Restart-Service -Name 'Docling Worker' -ErrorAction Stop", "sc.exe start docling", "net.exe start docling", "Get-Service docling"]) {
+    for (const yes of ["yes", "yes, run it", "yes, run the admin command"]) assert.equal(recordTtlMs("low", admin(c), yes), 24 * HOUR, `${c} / ${yes}`);
+    assert.equal(recordTtlMs("low", admin(c), "\u{1F44D}"), HOUR, c);
+  }
+  for (const c of ["chkdsk C: /f /r", "convert D: /fs:ntfs", "shutdown /r /fw", "Clear-Tpm", "cryptsetup luksErase x", "Stop-Service docling", "Restart-Service paperclip-guard", "Set-Service paperclip-guard -StartupType Disabled",
+    "Remove-Item guard.mjs", "Restart-Service $x", "Restart-Service docling; chkdsk C: /f", "Restart-Service docling\nchkdsk C: /f", "Restart-Service docling & x", "powershell -File tidy.ps1", ".\\tidy.ps1", "sc start docling", "Restart-Service docling,vss", "Restart-Service \"a$(x)\"", "Clear-Disk -Number 1", "format D:", "diskpart /s x.txt", "bcdedit /set testsigning on", "reagentc /disable", "manage-bde -off C:", "vssadmin delete shadows", "wbadmin delete backup",
+    "cipher /w:C", "dd if=a of=b", "echo x > /dev/sda", "powershell -enc AAAA", "powershell -EncodedCommand AAAA", "Remove-ComputerRestorePoint", "Stop-Service estop-watch", "Set-Content patient-filter.json x"]) {
+    assert.ok(recordTtlMs("low", admin(c), "yes") <= HOUR, c);
+  }
+  for (const extra of [{ hardLine: "unrecoverable-delete" }, { target: "worker" }, { step: "admin-run:x" }, { question: "Run admin request 0a1b2c3d?" }]) assert.ok(recordTtlMs("low", admin("Restart-Service docling", extra), "yes") <= HOUR);
   for (const step of ["send-email", "admin-run", `cmd:${"a".repeat(64)}`]) assert.equal(recordTtlMs("hard_line", { ...ask("worker"), step }, YES), HOUR / 2, step);
   t.mock.method(Date, "now", () => T0 + 10_000);
   const n = setup();

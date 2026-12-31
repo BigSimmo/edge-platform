@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
-import { namesOnlyPart, meantYes } from "../src/notaryRules.ts";
+import { meansStop, namesOnlyPart, meantYes, needsReply } from "../src/notaryRules.ts";
 import worker, { notarise, type NotaryEnv } from "../src/notaryWorker.ts";
 
 const OWNER = 5550001;
@@ -545,6 +545,35 @@ it("a yes that names some of a step's words must name them all", () => {
     ["yes merge", "merge,deploy", "PR 12", true], ["yes restart web", "restart", "web,worker", true],
     ["yes restart and clear cache", "restart-clear-cache", "worker", false], ["yes", "restart-clear-cache", "worker", false],
     ["yes merge it", "merge-pr", "PR 12", false], ["yes restart it", "restart-worker", "worker", false],
+    ["yes, restarting and clearing cache", "restart-clear-cache", "worker", false], ["yes, restarting it", "restart-clear-cache", "worker", true],
+    ["yes, turning it off", "turn-off", "worker", false], ["yes, go ahead", "go-live", "worker", false],
+    ["yes, restart web-and-web-worker", "restart", "web-and-web-worker", false], ["yes, restart web-worker", "restart", "web-and-web-worker", true],
     ["yes apply them", "apply recommendations", "audit", false], ["yes merge PR 12", "merge", "ai-rules#12", false],
   ] as const) assert.equal(namesOnlyPart(text, { step, target }), part, `${text} / ${step} / ${target}`);
+});
+
+it("a yes needs no Reply only for a few everyday steps, asked in words that name nothing else", () => {
+  for (const [target, step, question] of [["docling-worker", "restart", "Restart the docling worker on the VM?"], ["BigSimmo/demo-app#12", "merge", "Merge PR 12?"],
+    ["demo-api", "deploy", "Shall I deploy demo-api now?"]]) assert.equal(needsReply({ target, step, question }), false, question);
+  for (const [target, step, question] of [["snapshot-pruner", "install", "Install snapshot-pruner?"], ["insulin-chart", "merge", "Merge it?"], ["bitlocker", "install", "Install bitlocker?"], ["old-images", "prune", "Prune old-images?"], ["draft", "discard", "Discard the draft?"], ["usb", "format", "Format the usb?"],
+    ["records", "clear", "Clear the records?"], ["worker", "deploy", "Move the worker to the paid tier?"], ["insulin-table", "update", "Update the insulin-table?"],
+    ["worker", "run", "Run the worker?"], ["worker", "fix", "Fix the worker?"], ["worker", "apply", "Apply it to the worker?"], ["worker", "update", "Update the worker?"],
+    ["halt-switch", "disable", "Disable halt-switch?"], ["old-backups", "remove", "Remove old-backups?"], ["patient-filter", "deploy", "Deploy patient-filter?"],
+    ["worker", "restart", "Restart the worker? It then clears old records."]]) assert.equal(needsReply({ target, step, question }), true, question);
+});
+
+it("an ask that needs a Reply isn't answered without one, even when he names it", async () => {
+  for (const [target, step] of [["halt-switch", "disable"], ["old-backups", "remove"]]) {
+    const n = setup();
+    const ask = await n.ask(`${step} ${target}?\nApproval ref: target=${target} step=${step}`);
+    await n.say(`yes, ${step} ${target}`);
+    assert.equal(n.count(), 0, target);
+    await n.say(`yes, ${step} ${target}`, ask);
+    assert.equal(n.count(), 1, `${target}, as a Reply`);
+  }
+});
+
+it("leave it is a stop on its own, and not in a longer sentence about something else", () => {
+  for (const t of ["leave it", "Leave it for now", "please leave it", "ok leave it", "no leave it"]) assert.equal(meansStop(t), true, t);
+  for (const t of ["leave it running", "leave it with me", "leave it to the agent and carry on", "yes"]) assert.equal(meansStop(t), false, t);
 });

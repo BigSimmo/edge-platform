@@ -11,12 +11,29 @@ const STOP_OR_FILTER_RE = /stop|halt|brake|filter|mask|scrub|phi|patient|mrn|med
 /** That change excludes the emergency stop and the patient filter: an ask that mentions either keeps the short life, as do
  * emoji, emails and commands. The word check can't recognise every name for those two. */
 export function recordTtlMs(risk: "low" | "hard_line", ask: Pick<Ask, "hardLine" | "target" | "step" | "question">, words: string): number {
-  return shortRules(ask) || !typedYes(words, ask, risk === "hard_line") ? (risk === "hard_line" ? HARD_TTL_MS : LOW_TTL_MS) : RECORD_TTL_MS;
+  return shortLife(ask) || !typedYes(words, ask, risk === "hard_line") ? (risk === "hard_line" ? HARD_TTL_MS : LOW_TTL_MS) : RECORD_TTL_MS;
+}
+// Josh, 31 Dec 2026 21:41 AWST: "My yes to a PC admin command lasts 24 hours instead of 15 minutes, for the exact command I was
+// shown, without disk and boot commands." An allowed list, because no list of bad words catches every disk or boot command: only
+// starting, restarting or looking at one plainly named service, shown in the PC's own fixed layout. All else keeps the short life.
+const ADMIN_TARGET_RE = /^admin-request:(?:[0-9a-f]{8}:)?[0-9a-f]{64}$/;
+const DAY_COMMAND_RE = new RegExp(String.raw`^Run this admin command on the PC\?\n(?:Asked by [A-Za-z0-9 _.-]{1,60}\n)?` +
+  String.raw`(?:(?:Start|Restart|Get)-Service(?: -Name)?|(?:sc|net)\.exe start) ([A-Za-z][A-Za-z0-9_-]{0,60}|"[A-Za-z][A-Za-z0-9_ -]{0,60}"|'[A-Za-z][A-Za-z0-9_ -]{0,60}')(?: -ErrorAction Stop)?` +
+  String.raw`\nTo approve: swipe left on this message to reply, then type yes\.$`);
+const GUARD_NAME_RE = /guard|bitlocker|bde|vss|backup|recover|disk|boot|crypt|tpm/;
+const isAdminRun = (step: string) => /^admin-run(?::|$)/.test(step);
+/** An ask whose yes keeps the short life: all that shortRules names, but for the one exact admin command he was shown. */
+function shortLife(ask: Pick<Ask, "hardLine" | "target" | "step" | "question">): boolean {
+  if (!isAdminRun(ask.step)) return shortRules(ask);
+  const service = DAY_COMMAND_RE.exec(ask.question)?.[1];
+  const name = norm(service).replace(/ /g, "");
+  return ask.step !== "admin-run" || !ADMIN_TARGET_RE.test(ask.target) || !name || Boolean(ask.hardLine || hardLineOf(ask))
+    || STOP_OR_FILTER_RE.test(name) || GUARD_NAME_RE.test(name);
 }
 /** An ask the 24-hour rule leaves out: the emergency stop, the patient filter, emails and commands. */
 function shortRules(ask: Pick<Ask, "hardLine" | "target" | "step" | "question">): boolean {
   const text = norm(`${ask.target} ${ask.step} ${ask.question}`).replace(/ /g, "");
-  return ["send-email", "admin-run"].includes(ask.step) || /^cmd:[0-9a-f]{64}$/.test(ask.step)
+  return ask.step === "send-email" || isAdminRun(ask.step) || /^cmd:[0-9a-f]{64}$/.test(ask.step)
     || STOP_OR_FILTER_RE.test(text) || ["patient-data", "wa-health-send"].includes(hardLineOf(ask) ?? "");
 }
 /** His typed words are the yes by themselves: with every emoji taken out, "\u{1F44D} thanks" says nothing. */
@@ -760,9 +777,9 @@ export function withoutCourtesy(text: string, ask: Pick<Ask, "target" | "step">,
 // stop and a go-ahead are both there, the later one is what he means ("no, go ahead" goes on, "yes, stop" stops).
 // Used only to withdraw, never to approve.
 const STOP_FILLER_RE = /^(?:(?:please|pls|plz|oh|ah|actually|hmm+|um+|er+|erm|ok|okay|hey|sorry|so|and|but|on second thoughts?)\s+)+/;
-const STOP_LEAD_RE = /^(?:no+|nope|nah+|wait|stop|hold|hold on|hold off|pause|halt|cancel|dont|don t|do not|undo|revert|withdraw|scrap that|scratch that|abort|never ?mind|nvm|hang on|not yet|not now|wrong|back out|roll (?:it |that )?back)\b/;
-const STOP_WORD_RE = /\b(?:no+|nope|nah+|wait|stop|hold on|hold off|pause|halt|cancel|abort|not yet|not now|changed my mind|take (?:it|that) back|withdraw|undo|roll (?:it |that )?back|(?:don t|dont|do not|never) (?:merge|deploy|delete|send|push|run|restart|release|publish|approve|proceed|ship|go ahead|do (?:it|that|this)))\b/g;
-const OTHER_STOP_RE = /\b(?:wait|stop|hold on|hold off|pause|halt|cancel|abort|not yet|not now|withdraw|undo|roll (?:it |that )?back)\b|\b(?:don t|dont|do not)\s*$|^(?:(?:no+|nope|nah+)\s*)+$|\bwrong\b|\bnot (?:that|this|\d+)(?: one)?\b|\bi said no\b|\b(?:the )?other one\b/;
+const STOP_LEAD_RE = /^(?:no+|nope|nah+|wait|stop|hold|hold on|hold off|pause|halt|cancel|dont|don t|do not|undo|revert|withdraw|scrap that|scratch that|abort|never ?mind|nvm|hang on|not yet|not now|wrong|back out|roll (?:it |that )?back)\b|^(?:(?:please|just|ok|okay) )*leave (?:it|that|this)(?: (?:for now|alone|for today|for tonight|please|thanks))*$/;
+const STOP_WORD_RE = /\b(?:leave (?:it|that|this)|no+|nope|nah+|wait|stop|hold on|hold off|pause|halt|cancel|abort|not yet|not now|changed my mind|take (?:it|that) back|withdraw|undo|roll (?:it |that )?back|(?:don t|dont|do not|never) (?:merge|deploy|delete|send|push|run|restart|release|publish|approve|proceed|ship|go ahead|do (?:it|that|this)))\b/g;
+const OTHER_STOP_RE = /\b(?:wait|stop|hold on|hold off|pause|halt|cancel|abort|not yet|not now|withdraw|undo|roll (?:it |that )?back)\b|\b(?:don t|dont|do not)\s*$|^(?:(?:no+|nope|nah+)\s*)+$|\bwrong\b|\bnot (?:that|this|\d+)(?: one)?\b|\bi said no\b|\b(?:the )?other one\b|^leave (?:it|that|this)$/;
 const STRONG_STOP_RE = /\b(?:didn t (?:say yes|approve|agree|mean)|never (?:said yes|approved|agreed)|haven t (?:approved|agreed)|(?:isn t|is not|not) (?:fine|right|ok|okay|correct|what i)|changed my mind|take (?:it|that) back|withdraw (?:it|that|my)|cancel (?:it|that)|undo (?:it|that)|stop (?:it|that)|roll (?:it|that) back|wrong (?:pr|one|repo|target)|(?:don t|dont|do not|never) (?:merge|deploy|delete|send|push|run|restart|release|publish|approve|proceed|ship|go ahead|do (?:it|that|this)))\b/;
 const NOT_STOP_RE = new RegExp(String.raw`^(?:no+ (?:worries|worry|problem|problems|probs|dramas|drama|rush|need|stress|biggie|issues|issue|objection|objections|questions|idea|thanks|thank you|doubt|complaints|concerns|more|other|changes|comment|further|hurry)` +
   String.raw`|(?:no+|nope|nah)(?: that s| thats)? (?:it|all)\b|nope all good|nah (?:all good|it s fine|fine|that s fine)|no thanks needed|wait (?:for|until|till)\b` +
@@ -836,7 +853,7 @@ export function checkTelegramSource(ev: OwnerEvent, ask: Ask, ownerIds: Set<stri
   // Telegram dates are whole seconds; the ask time is the ask message's own Telegram date, so compare like for like.
   if (ev.sentAtMs <= ask.askedAtMs) throw new Declined("before-request");
   if (ev.sentAtMs > nowMs + SKEW_MS) throw new Declined("bad-time");
-  if (nowMs - ev.sentAtMs > (shortRules(ask) || !/[a-z]/.test(norm(ev.text)) ? MAX_ANSWER_AGE_MS : RECORD_TTL_MS)) throw new Declined("stale-answer");
+  if (nowMs - ev.sentAtMs > (shortLife(ask) || !/[a-z]/.test(norm(ev.text)) ? MAX_ANSWER_AGE_MS : RECORD_TTL_MS)) throw new Declined("stale-answer");
   if (ask.expiresAtMs !== undefined && (!Number.isFinite(ask.expiresAtMs) || nowMs > ask.expiresAtMs)) {
     throw new Declined("request-expired");
   }
@@ -849,6 +866,8 @@ export function checkTelegramSource(ev: OwnerEvent, ask: Ask, ownerIds: Set<stri
 
 // Deletes, spending, keys, clinical and patient matters, guards, stops and messages. Shared with ai-rules channel_approval.py.
 const NEEDS_REPLY_RE = /\b(?:delet|purg|drop|wip(?:e|ing)|eras|empt(?:y|ie)|undone|destroy|spend|pay(?:s|ment|ing)?\b|buy|purchas|cost|billing|password|secret|token|keys?\b|credential|clinical|patient|guards?\b|filter|estop|emergency|send|email|mail|publish|public\b)/;
+// What he keeps for his own words, when the agent didn't mark it.
+const KEPT_RE = /\b(?:prun|discard|format|remov|disabl|halt|trash|overwrit|truncat|clear|reset|expir|rent\b|paid\b|pro\b|tier\b|subscri|dos(?:e|es|ing|age)\b|insulin|lithium|medic|drug|prescri|chart\b|snapshot|bitlocker|tpm\b|crypt|disk|partition|boot)/;
 const SEVERAL_PARTS_RE = / (?:and|then|plus) /;
 const spoken = (x: string) => norm(x.replace(/[,;&+|]/g, " and "));
 /** The words of a step that say what is done: "restart-clear-cache" to the worker is restart, clear and cache. */
@@ -858,26 +877,43 @@ function stepWords(ask: Pick<Ask, "target" | "step">): string[] {
   const other = new Set([...norm(ask.target).split(" "), "it", "the", "then", "and", "plus", "or", "to", "on", "in", "of", "for", "now"]);
   return words.filter((w) => !other.has(w));
 }
-/** An ask his yes answers only by Reply: one with several parts, or that touches what he keeps for his own words. Wide on
- * purpose, as the agent may not have marked it: every word list here that means more care counts. */
+/** The only steps his yes can answer without a Reply. "update", "run", "fix" and "apply" are left out: they can be anything. */
+const NO_REPLY_STEPS = new Set(["merge", "land", "ship", "deploy", "release", "install", "restart"]);
+const PLAIN_ASK_WORDS = ["shall", "should", "can", "i", "ok", "to", "the", "this", "it", "now", "please", "pr", "pull", "request", "number", "on", "vm", "server", "pc", "cloud"];
+/** An ask his yes answers only by Reply: all but a few everyday steps, asked in words that only say the step and what it acts
+ * on ("Restart the worker?"), so nothing else can be in it. The word lists still apply to what it names, as the agent may not have marked it. */
 export function needsReply(ask: Pick<Ask, "target" | "step" | "question"> & { hardLine?: string | null }): boolean {
   const { target, step, question } = ask;
   const whole = `${target} ${step} ${target} ${question}`;
   const marked = { hardLine: null, ...ask };
+  if ([target, step, question].some((x) => x.length > MAX_RULE_TEXT_LEN)) return true;
+  const plainStep = norm(step).split(" ").filter((w) => !["pr", "pull", "request", "number"].includes(w)).join(" ");
+  const plain = new Set([...PLAIN_ASK_WORDS, plainStep, ...norm(target).split(" ")]);
+  if (!NO_REPLY_STEPS.has(plainStep) || !norm(question).split(" ").every((w) => plain.has(w))) return true;
   return SEVERAL_PARTS_RE.test(` ${spoken(step)} | ${spoken(target)} `) || stepWords(ask).length > 1
-    || NEEDS_REPLY_RE.test(norm(whole)) || SENSITIVE_RE.test(`${whole} ${norm(whole)}`.toLowerCase()) || shortRules(marked)
+    || NEEDS_REPLY_RE.test(norm(whole)) || KEPT_RE.test(norm(whole)) || SENSITIVE_RE.test(`${whole} ${norm(whole)}`.toLowerCase()) || shortRules(marked)
     || Boolean(hardLineOf(marked) || hardLineOf({ ...marked, question: `${target} ${question}` }))
     || /[^\x00-\x7f]/.test((whole.match(/\p{L}/gu) ?? []).join(""));   // look-alike letters could hide a word
 }
 
+const wordForms = (w: string) => [w, `${w}ing`, `${w.replace(/e$/, "")}ing`, `${w}${w.slice(-1)}ing`];
+
 /** "yes, restart it" to an ask to restart and clear the cache names part of the step. Josh, 31 Dec 2026: "a yes to part of a
  * request approves only that part", and a record covers its whole step, so such a yes approves nothing here. */
 export function namesOnlyPart(text: string, ask: Pick<Ask, "target" | "step">): boolean {
-  const said = new Set(norm(text).split(" "));
+  // "go ahead" is a yes to the whole of "go-live", not its first word.
+  const spokenWords = norm(text).replace(/\bgo (?:ahead|for it)\b/g, " ").split(" ").filter(Boolean);
   const words = stepWords(ask);
+  const every = [...words, ...spoken(ask.step).split(" ")];
+  // "restarting and clearing cache" names the same steps as "restart and clear cache".
+  const said = new Set([...spokenWords, ...every.filter((w) => wordForms(w).some((f) => spokenWords.includes(f)))]);
   if (words.some((w) => said.has(w)) && !words.every((w) => said.has(w))) return true;
   // The step, and what it acts on ("web-and-worker"), alike.
   return [ask.step, ask.target].some((whole) => {
+    const left = [...spokenWords];
+    // Said in full, each word as often: "web-and-web-worker".
+    if (spoken(whole).split(SEVERAL_PARTS_RE).join(" ").split(" ").filter((w) => w && !["it", "the", "then"].includes(w))
+      .every((w) => { const i = left.indexOf(w); if (i >= 0) left.splice(i, 1); return i >= 0; })) return false;
     const parts = spoken(whole).split(SEVERAL_PARTS_RE).map((p) => p.split(" ").filter((w) => !["it", "the", "then"].includes(w)));
     // Fails closed: once he names any of it he must name every half, by a word the others don't share.
     const named = parts.filter((p, i) => p.some((w) => said.has(w) && !parts.some((q, j) => j !== i && q.includes(w)))).length;
@@ -900,6 +936,7 @@ export function checkTelegramEvent(ev: OwnerEvent, ask: Ask, ownerIds: Set<strin
   const linked = directReply || (!hard && !ev.replyTo && pendingCount === 1 && /[a-z]/.test(norm(ev.text))
     && !needsReply(ask));
   if (namesOnlyPart(ev.text, ask)) throw new Declined("names-only-part");
+  if (!directReply && !hard && needsReply(ask)) throw new Declined("not-linked-to-request");
   if (linked && everydayYes(ev.text, ask)) {
     if (explicitTargetConflict(ev.text, ask)) throw new Declined("target-mismatch");
     return "low";
