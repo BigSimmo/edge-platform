@@ -68,6 +68,30 @@ function buildAccessHeaders(auth?: MonitorAuthHeaders): Record<string, string> {
   return headers;
 }
 
+export function openClawTarget(url: string): ProbeTarget {
+  return {
+    name: "openclaw-cloud", url, expectedStatuses: [200],
+    expectJsonOk: true, unverifiedOnHtml: true, expectBodyIncludes: "OpenClaw",
+  };
+}
+
+// The hosted dashboard serves HTML, including on its health paths. Only supplement that
+// ambiguous response with a recent native health RPC observation from the PC collector.
+// Never override a failed HTTP or JSON check. Server receipt times are UTC.
+async function recentOpenClawHealth(env: Env): Promise<boolean> {
+  try {
+    const row = await env.OPS_DB?.prepare(
+      "SELECT last_seen_at FROM agent_checkins WHERE agent = ? AND host = ? AND kind = ? AND lane = ? AND status = ? AND interval_min = ? AND note = ?",
+    ).bind("openclaw-gateway", "windows-pc", "connection", "system", "ok", 15,
+      "Signed hosted OpenClaw Gateway health RPC passed.").first<{ last_seen_at: string }>();
+    if (!row) return false;
+    const age = Date.now() - Date.parse(row.last_seen_at);
+    return age >= 0 && age < 30 * 60_000;
+  } catch {
+    return false;
+  }
+}
+
 export function buildMonitorTargets(env: Env, auth?: MonitorAuthHeaders): ProbeTarget[] {
   const accessClientId = auth?.accessClientId ?? (env.CF_ACCESS_CLIENT_ID || "").trim();
   const accessClientSecret = auth?.accessClientSecret ?? (env.CF_ACCESS_CLIENT_SECRET || "").trim();
@@ -100,14 +124,7 @@ export function buildMonitorTargets(env: Env, auth?: MonitorAuthHeaders): ProbeT
       expectedStatuses: [200],
       expectJsonStatusOk: true,
     },
-    {
-      name: "openclaw-cloud",
-      url: env.OPENCLAW_PUBLIC_URL,
-      expectedStatuses: [200],
-      expectJsonOk: true,
-      unverifiedOnHtml: true,
-      expectBodyIncludes: "OpenClaw",
-    },
+    openClawTarget(env.OPENCLAW_PUBLIC_URL),
     {
       name: "mail-mcp",
       url: `${mailMcpBase}/health/deep`,
@@ -421,6 +438,12 @@ export async function probeEndpoint(target: ProbeTarget, env?: Env): Promise<Pro
           ok = false;
           // Only the service's own page is "unknown"; any other page (say a parked domain) is a failure.
           unverified = !target.expectBodyIncludes || rawText.includes(target.expectBodyIncludes);
+          if (unverified && target.name === "openclaw-cloud" && env && target.expectBodyIncludes === "OpenClaw" &&
+              !/cloudflare access|sign in\s*[·.•-]\s*cloudflare|<title>\s*Sign in/i.test(rawText) &&
+              await recentOpenClawHealth(env)) {
+            return { target: target.name, url: target.url, ok: true, status: "up", code: resp.status,
+              latencyMs, error: null, evidence: "pc-gateway-health" };
+          }
           error = unverified
             ? "Unverified HTML login response (JSON health endpoint not configured)"
             : `Missing expected marker '${target.expectBodyIncludes}'`;

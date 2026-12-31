@@ -227,7 +227,7 @@ describe("Hub daily checks switched on (A11-24, A27-5)", () => {
       assert.equal(init?.redirect, "manual");
       if (u === "https://zotero.example.test/health") return Response.json({ ok: true });
       if (u === "https://mcp.joshsimpson.me/health") return Response.json({ ok: true });
-      if (u === "https://openclaw.example.test/") return new Response("<html><title>OpenClaw</title>OpenClaw ready</html>", { status: 200 });
+      if (u === "https://openclaw.example.test/") return Response.json({ ok: true });
       if (u === "https://hermes.example.test/health") return Response.json({ ok: false });
       if (u === `https://api.telegram.org/bot${secretToken}/getMe`) return Response.json({ ok: true, result: { is_bot: true } });
       if (u === "https://api.notion.com/v1/users/me") {

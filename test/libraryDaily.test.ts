@@ -7,6 +7,7 @@ import { runHubDailyChecks } from "../src/hubDaily.ts";
 import { listCheckins, recordCheckin, validateCheckin } from "../src/hub.ts";
 import { collectCheckinObservations } from "../src/incidents.ts";
 import { ESTOP_KV_KEY } from "../src/estop.ts";
+import { openClawTarget, probeEndpoint } from "../src/monitor.ts";
 import type { Env } from "../src/types.ts";
 
 // Made-up data only.
@@ -57,7 +58,80 @@ async function outcome(env: Env, at = now) {
   return { observed: row.observed, note: row.note, alerting };
 }
 
+it("only a recent, matching signed health check can clarify OpenClaw dashboard HTML", async t => {
+  const env = harness(async () => ({}));
+  const target = openClawTarget("https://openclaw.example.test/");
+  let response = () => new Response("<html><title>OpenClaw</title></html>");
+  t.mock.method(globalThis, "fetch", async () => response());
+  const probe = () => probeEndpoint(target, env);
+  assert.equal((await probe()).status, "unknown");
+  const entry = { agent: "openclaw-gateway", kind: "connection", lane: "system", host: "windows-pc",
+    interval_min: 15, status: "ok", note: "Signed hosted OpenClaw Gateway health RPC passed." };
+  const record = (override = {}, age = 0) =>
+    recordCheckin(env, validateCheckin({ ...entry, ...override }), Date.now() - age);
+  for (const change of [{ status: "warn" }, { status: "fail" }, { host: "elsewhere" }, { note: "tray ok" }, { interval_min: 720 }]) {
+    await record(change);
+    assert.equal((await probe()).status, "unknown");
+  }
+  for (const age of [-60_000, 30 * 60_000]) {
+    await record({}, age);
+    assert.equal((await probe()).status, "unknown");
+  }
+  await record();
+  const ok = await probe();
+  assert.equal(ok.status, "up");
+  assert.equal(ok.evidence, "pc-gateway-health");
+  response = () => new Response("<html><title>Sign in · Cloudflare Access</title>OpenClaw</html>");
+  assert.equal((await probe()).status, "unknown");
+  response = () => new Response("<html>other site</html>");
+  assert.equal((await probe()).status, "down");
+  response = () => Response.json({ ok: false });
+  assert.equal((await probe()).status, "down");
+  response = () => new Response("OpenClaw", { status: 503 });
+  assert.equal((await probe()).status, "down");
+});
+
 describe("daily library test", () => {
+  function withGateway(reply: unknown) {
+    const env = harness(async () => { throw new Error("unexpected direct search"); });
+    env.GATEWAY_READS = {
+      searchPublicCanary: async ({ query }: { query: string }) => {
+        assert.equal(query, QUERY);
+        return reply;
+      },
+    } as unknown as Env["GATEWAY_READS"];
+    return env;
+  }
+
+  it("checks screened public titles through the binding without exposing them", async () => {
+    const items = [chunk("Other").item, chunk(TITLE).item].map(item => ({ ...item, title: item.metadata.title }));
+    const env = withGateway({ state: "ok", items });
+    await runLibraryDaily(env, now);
+    assert.deepEqual(await outcome(env), { observed: "ok", note: "found at rank 2", alerting: false });
+  });
+
+  it("keeps hidden, unscreened, conflicting and non-public titles out of the check", async () => {
+    const item = { ...chunk(TITLE).item, title: TITLE };
+    for (const bad of [
+      { ...item, key: "abad1dea.md" },
+      { ...item, metadata: {} },
+      { ...item, metadata: { ...item.metadata, phi_flags: 1 } },
+      { ...item, metadata: { ...item.metadata, privacy_bucket: "BUCKET_2" } },
+      { ...item, quarantined: true },
+    ]) {
+      const env = withGateway({ state: "ok", items: [bad] });
+      await runLibraryDaily(env, now);
+      assert.equal((await outcome(env)).observed, "fail");
+    }
+  });
+
+  it("does not switch to a different source when the screened check fails", async () => {
+    const env = withGateway({ state: "unavailable", items: [] });
+    env.PUBLIC_RAG_SEARCH!.search = async () => ({ chunks: [chunk(TITLE)] });
+    await runLibraryDaily(env, now);
+    assert.deepEqual(await outcome(env), { observed: "fail", note: "search failed", alerting: true });
+  });
+
   it("passes only when the expected document is in the top 5", async () => {
     const env = harness(async () => ({ chunks: [chunk("Other"), chunk(TITLE)] }));
     await runLibraryDaily(env, now);

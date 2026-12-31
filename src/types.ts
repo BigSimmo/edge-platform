@@ -137,6 +137,7 @@ export interface RealActionCheck {
 }
 
 export interface ProbeResult {
+  evidence?: "pc-gateway-health";
   target: string;
   url: string;
   ok: boolean;
@@ -405,6 +406,8 @@ export interface PublicRagSearchBinding {
 
 /** josh-mcp-gateway's HubReads entrypoint. Replies are untrusted shapes: hubLiveReads.ts checks every field. */
 export interface GatewayReads {
+  /** Screened public titles for the scheduled library check. No private search or excerpts. */
+  searchPublicCanary?(args: { query: string }): Promise<unknown>;
   calendars(args: { start: string; days: number }): Promise<unknown>;
   todos(): Promise<unknown>;
   mail(): Promise<unknown>;

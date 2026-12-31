@@ -2,7 +2,7 @@ import type { CheckinView } from "./hub";
 import { readStopGate } from "./estop";
 import { runFinishedTaskCopyCheck } from "./finishedTaskCopy";
 import { runLibraryDaily } from "./libraryDaily";
-import { isBlockedMonitorUrl, readCappedText, resolveAccessAndBridgeAuth, type MonitorAuthHeaders } from "./monitor";
+import { isBlockedMonitorUrl, openClawTarget, probeEndpoint, readCappedText, resolveAccessAndBridgeAuth, type MonitorAuthHeaders } from "./monitor";
 import { buildCloudSearchAdapters } from "./searchEverywhere";
 import { redactSecrets, resolveSecret } from "./security";
 import { getHubState } from "./state";
@@ -153,37 +153,6 @@ async function readJsonProbe(
   if (!check(data)) throw new Error(errorCode);
 }
 
-async function readMarkerProbe(url: string, marker: string, errorCode: string): Promise<void> {
-  const safeUrl = httpsUrl(url);
-  if (!safeUrl) throw new Error(errorCode);
-  let response: Response;
-  try {
-    response = await fetch(safeUrl, {
-      method: "GET",
-      redirect: "manual",
-      signal: AbortSignal.timeout(DAILY_PROBE_TIMEOUT_MS),
-      headers: { "cache-control": "no-cache, no-store" },
-    });
-  } catch {
-    throw new Error(errorCode);
-  }
-  if (response.status !== 200) {
-    await response.body?.cancel?.().catch(() => {});
-    throw new Error(errorCode);
-  }
-  let text: string | null;
-  try {
-    text = await readCappedText(response, DAILY_HTML_MAX_BYTES);
-  } catch {
-    throw new Error(errorCode);
-  }
-  if (text === null || !text.includes(marker)) throw new Error(errorCode);
-  // An Access login page is HTTP 200 HTML. It must never count as the service being healthy.
-  if (/cloudflare access|sign in\s*[·.•-]\s*cloudflare/i.test(text) || /<title>\s*Sign in/i.test(text)) {
-    throw new Error(errorCode);
-  }
-}
-
 async function outlookProbe(env: Env, auth?: MonitorAuthHeaders) {
   const base = env.MAIL_MCP_URL?.trim().replace(/\/+$/, "");
   if (!base) return undefined;
@@ -324,7 +293,9 @@ export async function runHubDailyChecks(env: Env, loadCheckins: () => Promise<Ch
       },
     } : {}),
     ...(openclawUrl ? {
-      "openclaw-cloud": () => readMarkerProbe(openclawUrl, "OpenClaw", "openclaw_read_failed"),
+      "openclaw-cloud": async () => {
+        if (!(await probeEndpoint(openClawTarget(openclawUrl), env)).ok) throw new Error("openclaw_read_failed");
+      },
     } : {}),
     ...(hermesUrl ? {
       "hermes-cloud": () => readJsonProbe(hermesUrl, {}, (d) => isObj(d) && d.ok === true, "hermes_cloud_read_failed"),
