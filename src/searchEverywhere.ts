@@ -194,6 +194,25 @@ function toIsoDate(v: unknown): string | null {
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
+/**
+ * The reply as the last patient check should read it: a library passage whose only finding is a lone own number (a bank or
+ * Medicare number on a form) is left out, because it was judged by itself above and may be shown. Everything else, that
+ * hit's link and id included, is still checked. So the exemption never reaches another source, and the form number is never
+ * joined to a name from an unrelated result.
+ */
+export function withoutLibraryForms(output: unknown): unknown {
+  const results = (output as { results?: unknown } | null)?.results;
+  if (!Array.isArray(results)) return output;
+  return {
+    ...(output as object),
+    results: results.map((item: SearchResult) => {
+      if (item?.source !== "clinical_rag" || !onlyOwnNumbers(checkStoreSendPatientData(`${item.title}\n${item.snippet}`))) return item;
+      const { title: _title, snippet: _snippet, ...rest } = item;
+      return rest;
+    }),
+  };
+}
+
 export function normaliseSearchArgs(args: Record<string, unknown>): {
   query: string;
   limit: number;
@@ -414,7 +433,7 @@ export async function runSearchEverywhere(
         .filter((v) => v !== undefined && v !== null && v !== "")
         .map((v) => String(v))
         .flatMap(decodedSearchForms);
-      const patientText = [String(raw.title ?? ""), String(raw.snippet ?? ""), ...fullFields].join("\n");
+      const patientText = [String(raw.title ?? ""), String(raw.snippet ?? ""), String(raw.space ?? ""), ...fullFields].join("\n");
       // A lone bank or Medicare number on a guideline's form never hides the guideline (31 Dec 2026).
       const patientCheck = checkStoreSendPatientData(patientText);
       if (patientCheck.blocked && !(r.name === "clinical_rag" && onlyOwnNumbers(patientCheck))) {

@@ -470,6 +470,8 @@ const OWN_NUMBER_REASONS = new Set<string>([
   CORE_REASONS.card, CORE_REASONS.bank, CORE_REASONS.tfn, CORE_REASONS.passport, CORE_REASONS.medicare,
 ]);
 
+const MEDICARE_KEY_RE = /^medicare(?:[ _-]?(?:card|number|num|no|id))*$/i;
+
 /** True when the only thing found is a lone card, bank, tax file, passport or Medicare number. */
 export function onlyOwnNumbers(res: PatientFilterResult): boolean {
   return res.blocked && res.reasons.every((reason) => OWN_NUMBER_REASONS.has(reason));
@@ -1000,6 +1002,9 @@ export function checkObjectStoreSendPatientData(value: unknown): PatientFilterRe
         siblingStrings.push(projected);
         leaves.push(projected);
         addReasons(checkStoreSendPatientData(projected));
+      } else if ((typeof v === "number" || typeof v === "bigint") && MEDICARE_KEY_RE.test(k)) {
+        // { medicareNumber: 2123456701 } reads the same as its text form.
+        addReasons(checkStoreSendPatientData(`Medicare: ${v}`));
       } else {
         walk(v, depth + 1, Array.isArray(v) ? k : undefined);
       }

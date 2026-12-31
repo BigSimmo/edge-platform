@@ -16,8 +16,10 @@ import {
   isExcludedSearchPath,
   runSearchEverywhere,
   type SearchAdapter,
+  withoutLibraryForms,
   type SearchAuditLine,
 } from "../src/searchEverywhere.ts";
+import { checkObjectStoreSendPatientData } from "../src/security.ts";
 import type { ClientProfileId, Env } from "../src/types.ts";
 
 function createMemoryKV() {
@@ -468,6 +470,22 @@ describe("search_everywhere: MCP wiring and client allow-list", () => {
     assert.equal(anon.result.tools.some((t: { name: string }) => t.name === "search_everywhere"), false);
     const denied = await call(env, "pc-operator", "tools/call", { name: "search_everywhere", arguments: { query: "x" } });
     assert.equal(denied.error.code, -32003);
+  });
+
+  it("a library form number never hides, or is hidden by, an unrelated result, and the exemption stays with that passage", () => {
+    const form = { source: "clinical_rag", title: "Lithium guideline", snippet: "Form example: Medicare 2950 12345 1" };
+    const blocked = (results: unknown[], extra = {}) =>
+      checkObjectStoreSendPatientData(withoutLibraryForms({ query: "lithium", results, ...extra })).blocked;
+    assert.equal(blocked([form]), false);
+    assert.equal(blocked([form, { source: "calendar_personal", title: "Jane Citizen", snippet: "" }]), false);
+    const card = "4111 1111 1111 1111";
+    assert.equal(blocked([form, { source: "supermemory", title: "Note", snippet: "", space: card }]), true);
+    assert.equal(blocked([{ ...form, link: `https://example.test/?c=${card}` }]), true);
+    assert.equal(blocked([form], { note: card }), true);
+    assert.equal(blocked([{ ...form, snippet: "Jane Citizen Medicare 2950 12345 1" }]), true);
+    assert.equal(blocked([{ ...form, source: "notion" }]), true);
+    assert.equal(checkObjectStoreSendPatientData({ medicareNumber: 2950123451 }).blocked, true);
+    assert.equal(checkObjectStoreSendPatientData({ run_id: 2950123451 }).blocked, false);
   });
 
   it("end to end: mail split by mailbox, patient record dropped, excluded sources never fetched", async () => {

@@ -10,7 +10,6 @@ import {
   assertSafePublicUrl,
   checkObjectStoreSendPatientData,
   checkStoreSendPatientData,
-  onlyOwnNumbers,
   jsonResponse,
   readBoundedBytes,
   redactSecrets,
@@ -45,7 +44,7 @@ import {
   validateReadonlyPcCommand,
 } from "./clientPolicy";
 import { resolveAccessAndBridgeAuth } from "./monitor";
-import { SEARCH_EVERYWHERE_TOOL, buildCloudSearchAdapters, runSearchEverywhere } from "./searchEverywhere";
+import { SEARCH_EVERYWHERE_TOOL, buildCloudSearchAdapters, runSearchEverywhere, withoutLibraryForms } from "./searchEverywhere";
 import { readBoundedText } from "./directSearch";
 
 export function getAiGatewayInfo(env: Env) {
@@ -971,9 +970,8 @@ export async function handleMcp(request: Request, env: Env): Promise<Response> {
       const phiCheck =
         typeof output === "string"
           ? checkStoreSendPatientData(rawText)
-          : checkObjectStoreSendPatientData(output);
-      // search_everywhere has already dropped other sources' results that hold a lone own number; library ones may show it.
-      const text = phiCheck.blocked && !(toolName === "search_everywhere" && onlyOwnNumbers(phiCheck))
+          : checkObjectStoreSendPatientData(toolName === "search_everywhere" ? withoutLibraryForms(output) : output);
+      const text = phiCheck.blocked
         ? JSON.stringify({
             blocked: true,
             reason: "blocked_patient_store_send_filter",
