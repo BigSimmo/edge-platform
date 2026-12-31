@@ -20,7 +20,7 @@ const ADMIN_TARGET_RE = /^admin-request:(?:[0-9a-f]{8}:)?[0-9a-f]{64}$/;
 const DAY_COMMAND_RE = new RegExp(String.raw`^Run this admin command on the PC\?\n(?:Asked by [A-Za-z0-9 _.-]{1,60}\n)?` +
   String.raw`(?:(?:Start|Restart|Get)-Service(?: -Name)?|(?:sc|net)\.exe start) ([A-Za-z][A-Za-z0-9_-]{0,60}|"[A-Za-z][A-Za-z0-9_ -]{0,60}"|'[A-Za-z][A-Za-z0-9_ -]{0,60}')(?: -ErrorAction Stop)?` +
   String.raw`\nTo approve: swipe left on this message to reply, then type yes\.$`);
-const GUARD_NAME_RE = /guard|bitlocker|bde|vss|backup|recover|disk|boot|crypt|tpm/;
+const GUARD_NAME_RE = /guard|bitlocker|bde|vss|backup|recover|disk|boot|crypt|tpm|kill|fence|pii|defen|vds|wbengine|firewall|mpssvc|sense|antivirus|detector/;
 const isAdminRun = (step: string) => /^admin-run(?::|$)/.test(step);
 /** An ask whose yes keeps the short life: all that shortRules names, but for the one exact admin command he was shown. */
 function shortLife(ask: Pick<Ask, "hardLine" | "target" | "step" | "question">): boolean {
@@ -867,7 +867,7 @@ export function checkTelegramSource(ev: OwnerEvent, ask: Ask, ownerIds: Set<stri
 // Deletes, spending, keys, clinical and patient matters, guards, stops and messages. Shared with ai-rules channel_approval.py.
 const NEEDS_REPLY_RE = /\b(?:delet|purg|drop|wip(?:e|ing)|eras|empt(?:y|ie)|undone|destroy|spend|pay(?:s|ment|ing)?\b|buy|purchas|cost|billing|password|secret|token|keys?\b|credential|clinical|patient|guards?\b|filter|estop|emergency|send|email|mail|publish|public\b)/;
 // What he keeps for his own words, when the agent didn't mark it.
-const KEPT_RE = /\b(?:prun|discard|format|remov|disabl|halt|trash|overwrit|truncat|clear|reset|expir|rent\b|paid\b|pro\b|tier\b|subscri|dos(?:e|es|ing|age)\b|insulin|lithium|medic|drug|prescri|chart\b|snapshot|bitlocker|tpm\b|crypt|disk|partition|boot)/;
+const KEPT_RE = /\b(?:prun|discard|format|remov|disabl|halt|trash|overwrit|truncat|clear|reset|expir|rent\b|paid\b|pro\b|tier\b|subscri|dos(?:e|es|ing|age)\b|insulin|lithium|medic|drug|prescri|chart\b|snapshot|bitlocker|tpm\b|crypt|disk|partition|boot|librar|corpus|rag\b|haloperidol|valpro|lamotrigine|sertraline|venlafaxine|mirtazapine|naltrexone|methadone|buprenorphine|ketamine|methylphenidate|[a-z]+(?:apine|idone|piprazole|azepam|zolam|oxetine|citalopram|triptyline|promazine|penthixol)\b)/;
 const SEVERAL_PARTS_RE = / (?:and|then|plus) /;
 const spoken = (x: string) => norm(x.replace(/[,;&+|]/g, " and "));
 /** The words of a step that say what is done: "restart-clear-cache" to the worker is restart, clear and cache. */
