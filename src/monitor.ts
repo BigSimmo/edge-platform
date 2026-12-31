@@ -76,18 +76,35 @@ export function openClawTarget(url: string): ProbeTarget {
   };
 }
 
+const OPENCLAW_LAST_GOOD_KEY = "openclaw-cloud:last-good";
+/** A busy PC can miss several of its 15-minute checks in a row. */
+const OPENCLAW_GOOD_FOR_MS = 2 * 3600_000;
+
 // The hosted dashboard serves HTML, including on its health paths. Only supplement that
 // ambiguous response with a recent native health RPC observation from the PC collector.
 // Never override a failed HTTP or JSON check. Server receipt times are UTC.
+// The PC keeps only its newest result, and "could not be verified" (warn) says nothing about OpenClaw, so the last good
+// one is remembered here. A result that says OpenClaw failed clears it.
 async function recentOpenClawHealth(env: Env): Promise<boolean> {
   try {
     const row = await env.OPS_DB?.prepare(
-      "SELECT last_seen_at FROM agent_checkins WHERE agent = ? AND host = ? AND kind = ? AND lane = ? AND status = ? AND interval_min = ? AND note = ?",
-    ).bind("openclaw-gateway", "windows-pc", "connection", "system", "ok", 15,
-      "Signed hosted OpenClaw Gateway health RPC passed.").first<{ last_seen_at: string }>();
+      "SELECT status, last_seen_at, note FROM agent_checkins WHERE agent = ? AND host = ? AND kind = ? AND lane = ? AND interval_min = ?",
+    ).bind("openclaw-gateway", "windows-pc", "connection", "system", 15)
+      .first<{ status: string; last_seen_at: string; note: string | null }>();
     if (!row) return false;
-    const age = Date.now() - Date.parse(row.last_seen_at);
-    return age >= 0 && age < 30 * 60_000;
+    const recent = (at: string | null) => {
+      const age = Date.now() - Date.parse(at ?? "");
+      return age >= 0 && age < OPENCLAW_GOOD_FOR_MS;
+    };
+    const saved = await env.OAUTH_KV?.get(OPENCLAW_LAST_GOOD_KEY).catch(() => null) ?? null;
+    if (row.status === "ok" && row.note === "Signed hosted OpenClaw Gateway health RPC passed.") {
+      if (!recent(row.last_seen_at)) return false;
+      if (saved !== row.last_seen_at) await env.OAUTH_KV?.put(OPENCLAW_LAST_GOOD_KEY, row.last_seen_at).catch(() => {});
+      return true;
+    }
+    if (row.status === "warn") return recent(saved);
+    if (saved !== null) await env.OAUTH_KV?.delete(OPENCLAW_LAST_GOOD_KEY);
+    return false;
   } catch {
     return false;
   }
@@ -363,10 +380,11 @@ async function probeRealAction(target: ProbeTarget, check: RealActionCheck, env?
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const result = (ok: boolean, code: number, error: string | null): ProbeResult => {
     const unknownCode = target.tunneled && TUNNEL_UPSTREAM_UNKNOWN_CODES.has(code);
-    // A search that runs out of time is the fault this check looks for, not an unclear reading.
-    const tooSlow = check.expect === "search-results" && controller.signal.aborted;
-    const status: ProbeStatus = ok ? "up" : unknownCode && !tooSlow ? "unknown" : "down";
-    return { target: target.name, url: target.url, ok, status, code, latencyMs: Date.now() - started, error };
+    // The PC copy of the library is an extra: agents search the online one. A search that only runs out of time means a
+    // busy PC, so it shows as not confirmed and never alerts. An error, or an empty answer, is still a fault.
+    const tooSlow = !ok && check.expect === "search-results" && controller.signal.aborted;
+    const status: ProbeStatus = ok ? "up" : unknownCode ? "unknown" : "down";
+    return { target: target.name, url: target.url, ok, status, ...(tooSlow ? { unverified: true } : {}), code, latencyMs: Date.now() - started, error };
   };
   try {
     const post = check.method === "POST";

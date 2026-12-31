@@ -67,6 +67,12 @@ async function outcome(env: Env, at = now) {
 
 it("only a recent, matching signed health check can clarify OpenClaw dashboard HTML", async t => {
   const env = harness(async () => ({}));
+  const saved = new Map<string, string>();
+  env.OAUTH_KV = {
+    get: async (k: string) => saved.get(k) ?? null,
+    put: async (k: string, v: string) => { saved.set(k, v); },
+    delete: async (k: string) => { saved.delete(k); },
+  } as unknown as Env["OAUTH_KV"];
   const target = openClawTarget("https://openclaw.example.test/");
   let response = () => new Response('<html><title>OpenClaw</title><form method="POST" action="/login"><input placeholder="Enter your OpenClaw gateway token"></form></html>');
   t.mock.method(globalThis, "fetch", async () => response());
@@ -80,7 +86,7 @@ it("only a recent, matching signed health check can clarify OpenClaw dashboard H
     await record(change);
     assert.equal((await probe()).status, "unknown");
   }
-  for (const age of [-60_000, 30 * 60_000]) {
+  for (const age of [-60_000, 2 * 3600_000]) {
     await record({}, age);
     assert.equal((await probe()).status, "unknown");
   }
@@ -88,6 +94,18 @@ it("only a recent, matching signed health check can clarify OpenClaw dashboard H
   const ok = await probe();
   assert.equal(ok.status, "up");
   assert.equal(ok.evidence, "pc-gateway-health");
+  // A busy PC that couldn't check keeps the last good result; a real failure ends it for good.
+  await record({ status: "warn", note: "Signed hosted OpenClaw Gateway health could not be verified." });
+  assert.equal((await probe()).status, "up");
+  await env.OAUTH_KV!.put("openclaw-cloud:last-good", new Date(Date.now() - 2 * 3600_000).toISOString());
+  assert.equal((await probe()).status, "unknown");
+  await record();
+  assert.equal((await probe()).status, "up");
+  await record({ status: "fail" });
+  assert.equal((await probe()).status, "unknown");
+  await record({ status: "warn" });
+  assert.equal((await probe()).status, "unknown");
+  await record();
   response = () => new Response("<html><title>OpenClaw</title>Gateway failed</html>");
   assert.equal((await probe()).status, "unknown");
   response = () => new Response("<html><title>Sign in · Cloudflare Access</title>OpenClaw</html>");

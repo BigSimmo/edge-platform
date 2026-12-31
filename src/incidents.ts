@@ -1,3 +1,4 @@
+import { reportedBackupLimitMs } from "./backupList";
 import type { Env, ProbeResult } from "./types";
 import { recoveredWords, sendTelegramAlert } from "./monitor";
 import { cleanText, isAlertsToPaperclipEnabled, isHealthOnly, type AlertEventInput } from "./alertEvents";
@@ -419,6 +420,8 @@ export async function collectCheckinObservations(env: Env, nowMs: number, probes
     .filter((c) => c.kind === "connection" || c.kind === "service" || (c.kind === "source" && c.agent === RULES_SOURCE_ID))
     // Suppress stale alerts for PC-hosted check-ins when no PC tunnel target is up (PC asleep/offline); active fails still alert.
     .filter((c) => !(c.observed === "stale" && hostGroup(c.host) === "PC" && !pcLinkUp))
+    // Missed backups have their own single alert (backupReports.ts).
+    .filter((c) => reportedBackupLimitMs(c.agent) === null)
     .map((c) => ({ key: checkinIncidentKey(c.agent), ok: c.observed === "ok" || c.observed === "warn" }))
     .concat(pc);
 }

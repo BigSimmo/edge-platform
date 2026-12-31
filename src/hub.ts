@@ -15,6 +15,7 @@
  *  - WA Health mail NEVER appears on the dashboard.
  *  - No secrets and no patient details, ever.
  */
+import { reportedBackupLimitMs } from "./backupList";
 import { isHubV2Path, loadHubV2 } from "./hubV2.ts";
 import { HUB_MAP_PATH } from "./hubMap.ts";
 import { buildCapabilityMap } from "./hubCapabilities";
@@ -240,12 +241,12 @@ export async function recordCheckin(env: Env, input: CheckinInput, nowMs = Date.
   return { ...input, metrics_json, first_seen_at: stored?.first_seen_at ?? now, last_seen_at: now };
 }
 
-/** A check-in is stale once twice its expected interval has passed with no new heartbeat. */
+/** A check-in is stale once twice its expected interval has passed with no new heartbeat. Backups have their own limits. */
 export function observeCheckin(row: CheckinRow, nowMs: number): CheckinView {
   const seen = Date.parse(row.last_seen_at);
   const ageMs = Number.isFinite(seen) ? nowMs - seen : NaN;
   const age_min = Number.isFinite(ageMs) ? Math.max(0, Math.round(ageMs / 60000)) : null;
-  const expiresAt = seen + row.interval_min * 2 * 60_000;
+  const expiresAt = seen + (reportedBackupLimitMs(row.agent) ?? row.interval_min * 2 * 60_000);
   const valid = Number.isFinite(expiresAt) && ageMs >= 0;
   const stale = !valid || nowMs > expiresAt;
   return { ...row, observed: stale ? "stale" : row.status, age_min, heartbeat_expires_at: valid ? expiresAt : null, metrics: parseMetrics(row.metrics_json) };
