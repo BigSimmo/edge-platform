@@ -1303,9 +1303,12 @@ test('31 Dec: the agents App can record an override with a link, for 24 hours, o
     'reviews-only app': appNote({ user: { login: 'bigsimmo-reviewer[bot]', type: 'Bot', id: 371360510 } }),
     'spoofed owner': appNote({ author_association: 'OWNER' }), collaborator: appNote({ user: { login: 'someone', type: 'User' }, author_association: 'COLLABORATOR' }),
     'a refusal in the same note': appNote({}, { first: `JOSH-WORDS: "Don't merge it" (22 Dec 2026 08:40 AWST)\nOWNER-OVERRIDE: ${HEAD}` }),
+    'a plain no in the same note': appNote({}, { first: `JOSH-WORDS: "No" (22 Dec 2026 08:40 AWST)\nOWNER-OVERRIDE: ${HEAD}` }),
+    'an unreadable quote in the same note': appNote({}, { first: `JOSH-WORDS: "Do not merge" (22 Dec 2026, 8:40am AWST)\nOWNER-OVERRIDE: ${HEAD}` }),
     'a stale yes in the same note': appNote({}, { first: `JOSH-WORDS: "${YES}" (20 Dec 2026 08:30 AWST)\nOWNER-OVERRIDE: ${HEAD}` }),
   })) assert.equal(viaApp(note), 'failure', why);
-  for (const link of ['https://example.com/claude.ai/x', 'https://claude.ai.example.com/chat/0123456789abcdef0', 'https://claude.ai/new', 'https://claude.ai/', 'https://claude.ai/chat/', 'https://chatgpt.com/', 'https://t.me/anychannel', 'http://t.me/c/1/2']) {
+  for (const link of ['https://example.com/claude.ai/x', 'https://claude.ai.example.com/chat/0123456789abcdef0', 'https://claude.ai/new', 'https://claude.ai/', 'https://claude.ai/chat/', 'https://chatgpt.com/', 'https://t.me/anychannel', 'https://t.me/anychannel/1', 'http://t.me/c/1/2',
+    'https://claude.ai/chat/?x=0123456789abcdef', 'https://claude.ai/code/?returnTo=0123456789abcdef', 'https://claude.ai/chat/../x/0123456789abcdef0']) {
     assert.equal(viaApp(appNote({}, { link: `JOSH-MESSAGE: ${link}` })), 'failure', link);
   }
   for (const link of ['https://chatgpt.com/c/0123456789abcdef0', 'https://t.me/c/123/45']) assert.equal(viaApp(appNote({}, { link: `JOSH-MESSAGE: ${link}` })), 'success', link);
@@ -1363,7 +1366,7 @@ test('31 Dec: only named tests need an independent review, not his words', () =>
   const older = comment(`REVIEW: APPROVE ${OLD}\nREVIEWER: agent-two\nTESTS-CHECKED: no test is easier to pass`);
   assert.equal(judged([t], [older], NOON, { sameDiff: [OLD] }), 'failure', 'tests may have changed since the older head');
   // Anything else in the change brings his words back: code, a renamed code file, rule files, clinical text, test data, workflows.
-  for (const f of [RULES_FILE, 'src/plain.ts', 'AGENTS.md', 'pc/skills/x/SKILL.md', 'clinical/doses.md', 'test/fixtures/data.json', '.github/workflows/test-x.yml', 'test/helper.mjs', 'pc/adapters/tests/test_helpers.py', 'pc/adapters/tests/test_utils.py', 'pc/adapters/tests/test_fixtures.py', 'test/test-data.mjs', 'test/data.test.mjs',
+  for (const f of [RULES_FILE, 'src/plain.ts', 'AGENTS.md', 'pc/skills/x/SKILL.md', 'clinical/doses.md', 'test/fixtures/data.json', '.github/workflows/test-x.yml', 'test/helper.mjs', 'vm/switchboard/test-gateway.mjs', 'test/notaryHelpers.test.ts', 'test/test-notaryFixture.mjs', 'pc/adapters/tests/test_helpers.py', 'pc/adapters/tests/test_utils.py', 'pc/adapters/tests/test_fixtures.py', 'test/test-data.mjs', 'test/data.test.mjs',
     'cloud-line-files.txt', 'pc/shared-browser-block.md', '.claude/agents/x.md', 'core.md', 'docs/lithium-dosing.md', 'docs/agent-rules.md', 'docs/guard-review.md', 'docs/money-and-limits.md', 'README.md', 'api.spec.json', 'deploy.e2e.sh']) {
     assert.equal(judged([t, f], [checked()]), 'failure', f);
   }

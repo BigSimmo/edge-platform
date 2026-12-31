@@ -163,8 +163,11 @@ export const isDocOrTest = (path) => {
 // Narrower than isDocOrTest, for going without Josh's words: only a named test in a test language, not a helper or data file. A change to documents alone
 // never needed his words; a document beside a protected test does, because it may be the rule text that agents follow.
 const HELPER_NAME_RE = /(?:^|[-_.])(?:helpers?|utils?|fixtures?|data|common|support|setup|mocks?|stubs?|shared|lib)(?=[-_.])/;
+// Named like a test but shared set-up that other tests import.
+const NOT_TESTS = new Set(['vm/switchboard/test-gateway.mjs']);
 export const needsNoWords = (path) => {
-  const base = path.toLowerCase().split('/').pop();
+  const base = path.split('/').pop().replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
+  if (NOT_TESTS.has(path.toLowerCase())) return false;
   return isDocOrTest(path) && !HELPER_NAME_RE.test(base)
     && /^test[-_].*\.(mjs|cjs|js|ts|py)$|\.(test|spec|e2e)\.(mjs|cjs|js|jsx|ts|tsx)$|_test\.py$/.test(base);
 };
@@ -366,7 +369,7 @@ const ownerWordsLine = (ls, postedAt) => ls.some((l) => {
 // only for files on the short `appYesPaths` list, never for owner-words files (see appMayRecord).
 export const OWNER_WORDS_MS = 24 * 3_600_000;
 // One particular chat, project or message, not a site's front page or a public channel.
-const JOSH_MESSAGE_RE = /^JOSH-MESSAGE: https:\/\/(?:claude\.ai\/(?:chat|code|project|share)\/(?=\S*[\w-]{16})|chatgpt\.com\/(?:c|g|share|codex)\/(?=\S*[\w-]{16})|t\.me\/(?:c\/)?\w+\/\d+(?=\s*$))[^\s()<>]*$/;
+const JOSH_MESSAGE_RE = /^JOSH-MESSAGE: https:\/\/(?:(?:claude\.ai\/(?:chat|code|share)|chatgpt\.com\/(?:(?:g\/[\w-]+\/)?c|share|codex))\/(?:[\w-]{1,99}\/){0,3}[\w-]{16,}(?:[#?][^\s()<>]*)?|t\.me\/c\/\d+\/\d+)$/;
 const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export function clearAppYes(words, repo, number) {
   const name = String(repo || '').split('/').pop();
@@ -383,9 +386,10 @@ export function appRecordedYes(c, now, repo, number) {
   if (Number.isNaN(posted) || (c.updated_at && c.updated_at !== c.created_at)) return false;
   const ls = lines(c.body);
   if (!ls.some((l) => JOSH_MESSAGE_RE.test(l))) return false;
-  // Every quote in the note must be a clear yes and in date, so a good one can't carry a stale or doubtful one.
-  const quotes = ls.map((l) => JOSH_WORDS_RE.exec(l)).filter(Boolean);
+  // Every quote in the note must be a clear yes and in date, so a good one can't carry a stale, doubtful or unreadable one.
+  const quotes = ls.filter((l) => /^\s*JOSH-WORDS\b/i.test(l)).map((l) => JOSH_WORDS_RE.exec(l));
   return quotes.length > 0 && quotes.every((m) => {
+    if (!m) return false;
     const at = spokenAt(m);
     return clearAppYes(m[1], repo, number) && at <= posted && now - at <= OWNER_WORDS_MS;
   });
