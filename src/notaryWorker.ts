@@ -106,7 +106,7 @@ function ownerIds(env: NotaryEnv): Set<string> {
   return new Set((env.NOTARY_OWNER_TELEGRAM_IDS || "").split(",").map((s) => s.trim()).filter((s) => BOT_ID_RE.test(s)));
 }
 
-function seedBytes(env: NotaryEnv): Uint8Array | null {
+function seedBytes(env: Pick<NotaryEnv, "NOTARY_SIGNING_KEY">): Uint8Array | null {
   try {
     const seed = Uint8Array.from(atob((env.NOTARY_SIGNING_KEY || "").trim()), (c) => c.charCodeAt(0));
     return seed.length === 32 ? seed : null;
@@ -148,7 +148,7 @@ async function askMacOk(key: CryptoKey, f: (string | number | null)[], mac: stri
   }
 }
 
-async function signingKey(env: NotaryEnv): Promise<CryptoKey | null> {
+export async function signingKey(env: Pick<NotaryEnv, "NOTARY_SIGNING_KEY">): Promise<CryptoKey | null> {
   try {
     const seed = seedBytes(env);
     if (!seed) return null;
@@ -235,7 +235,7 @@ async function unboundReason(db: D1Database, botId: string, chatId: string, msg:
   return waiting ? "not-a-reply" : null;
 }
 
-function hidesText(msg: TgMessage): boolean {
+export function hidesText(msg: TgMessage): boolean {
   // Buttons, link preview cards, and quoted or replied-to text are agent-chosen visible text outside the question.
   if (msg?.reply_markup?.inline_keyboard !== undefined) return true;
   if (msg?.reply_to_message !== undefined || msg?.quote !== undefined || msg?.external_reply !== undefined) return true;
@@ -322,7 +322,7 @@ async function signRecord(key: CryptoKey, unsigned: Record<string, unknown>): Pr
 }
 
 /** An update fetched from Telegram: if it is the owner answering an open ask, sign and store one record. */
-function recordIdFor(botId: string, chatId: string, messageId: number): Promise<string> {
+export function recordIdFor(botId: string, chatId: string, messageId: number): Promise<string> {
   return sha256Hex(`telegram|${botId}:${chatId}|${messageId}`).then((h) => "ch-" + h.slice(0, 20));
 }
 
@@ -339,7 +339,7 @@ async function revoke(db: D1Database, botId: string, recId: string, code: string
 }
 
 // A stop typed without Reply withdraws only approvals he gave in the ten minutes before it.
-const STOP_WINDOW_MS = 10 * 60_000;
+export const STOP_WINDOW_MS = 10 * 60_000;
 const WITHDRAWN_NOTE = "\u21a9\ufe0f Withdrawn. Your yes from just now no longer approves anything. Please have the agent ask you again.";
 
 /** "no wait" typed without Reply: withdraw his approvals in this chat from the last ten minutes, and tell him once. */
@@ -479,15 +479,7 @@ async function noteInbound(db: D1Database, env: NotaryEnv, botId: string, agent:
     target: bound.target, step: bound.step, question: bound.question, askedBy: bound.asked_by, hardLine: bound.hard_line,
     expiresAtMs: Number(bound.expires_at_ms), pendingCount,
   };
-  const ev: OwnerEvent = {
-    chatId, chatType: String(msg?.chat?.type ?? ""), senderId: String(msg?.from?.id ?? ""), messageId: String(messageId),
-    text: typeof msg.text === "string" ? msg.text : "", sentAtMs: Number(msg.date) * 1000,
-    forwarded: Boolean(msg.forward_origin || msg.forward_from || msg.forward_from_chat || msg.forward_date || msg.forward_sender_name),
-    viaBot: Boolean(msg.via_bot || msg?.from?.is_bot || msg.sender_business_bot || msg.business_connection_id),
-    edited: Boolean(edited || msg.edit_date),
-    inbound: true,
-    replyTo,
-  };
+  const ev = telegramEvent(msg, replyTo, Boolean(edited));
   let risk: "low" | "hard_line";
   try {
     risk = checkTelegramEvent(ev, ask, owners, nowMs);
@@ -503,17 +495,8 @@ async function noteInbound(db: D1Database, env: NotaryEnv, botId: string, agent:
     notices.push(() => tellRefused(db, botId, msg, recId, "signing-key-unavailable", tell, nowMs));
     return;
   }
-  // The record runs from when he said it, not from when the agent let the notary see it.
-  const expiresMs = Math.min(nowMs, ev.sentAtMs) + (risk === "hard_line" ? HARD_TTL_MS : LOW_TTL_MS);
-  const unsigned = {
-    v: 1, id: recId, kind: "typed", claude_msg_id: "", said_at: isoUtc(ev.sentAtMs), issued_at: isoUtc(nowMs),
-    expires_at: isoUtc(expiresMs), scope: { targets: [ask.target], steps: [ask.step] }, risk,
-    key_id: env.NOTARY_KEY_ID || "notary-1", words: ev.text,
-    channel: "telegram", chat: "telegram:private", msg_ref: `telegram:${botId}:${messageId}`,
-    request_id: ask.requestId, taken_by: agent, asked_by: ask.askedBy, said_at_awst: awst(ev.sentAtMs),
-    expires_at_awst: awst(expiresMs), question: ask.question,
-  };
-  const record = await signRecord(key, unsigned);
+  const { record, expiresMs } = await signedTelegramRecord(key, env.NOTARY_KEY_ID || "notary-1",
+    recId, botId, agent, ev, ask, nowMs, risk, "typed");
   // Claim the ask and store the record together: either both happen or neither does.
   const [, stored] = await db.batch([
     db.prepare(`UPDATE notary_asks SET status = 'used', record_id = ?
@@ -526,6 +509,31 @@ async function noteInbound(db: D1Database, env: NotaryEnv, botId: string, agent:
       .bind(recId, expiresMs * 1000, canonicalJson(record), botId, chatId, bound.message_id, recId),
   ]) as { meta?: { changes?: number } }[];
   await logEvent(db, botId, stored?.meta?.changes ? (risk === "hard_line" ? "signed-hard-line" : "signed") : "ask-already-used", nowMs);
+}
+
+export function telegramEvent(msg: TgMessage, replyTo: string, edited: boolean): OwnerEvent {
+  return {
+    chatId: String(msg.chat?.id ?? ""), chatType: String(msg.chat?.type ?? ""), senderId: String(msg.from?.id ?? ""),
+    messageId: String(Number(msg.message_id)), text: typeof msg.text === "string" ? msg.text : "",
+    sentAtMs: Number(msg.date) * 1000, inbound: true, replyTo,
+    forwarded: Boolean(msg.forward_origin || msg.forward_from || msg.forward_from_chat || msg.forward_date || msg.forward_sender_name),
+    viaBot: Boolean(msg.via_bot || msg.from?.is_bot || msg.sender_business_bot || msg.business_connection_id),
+    edited: Boolean(edited || msg.edit_date),
+  };
+}
+
+export async function signedTelegramRecord(key: CryptoKey, keyId: string, recId: string, botId: string,
+    agent: string, ev: OwnerEvent, ask: Ask, nowMs: number, risk: "low" | "hard_line", kind: "typed" | "owner_declined") {
+  const expiresMs = Math.min(nowMs, ev.sentAtMs) + (risk === "hard_line" ? HARD_TTL_MS : LOW_TTL_MS);
+  const record = await signRecord(key, {
+    v: 1, id: recId, kind, claude_msg_id: "", said_at: isoUtc(ev.sentAtMs), issued_at: isoUtc(nowMs),
+    expires_at: isoUtc(expiresMs), scope: { targets: [ask.target], steps: [ask.step] }, risk,
+    key_id: keyId, words: ev.text,
+    channel: "telegram", chat: "telegram:private", msg_ref: `telegram:${botId}:${ev.messageId}`,
+    request_id: ask.requestId, taken_by: agent, asked_by: ask.askedBy, said_at_awst: awst(ev.sentAtMs),
+    expires_at_awst: awst(expiresMs), question: ask.question,
+  });
+  return { record, expiresMs };
 }
 
 async function purgeOld(db: D1Database, nowMs: number): Promise<void> {
