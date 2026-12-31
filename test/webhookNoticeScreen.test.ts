@@ -394,3 +394,21 @@ describe("Cloudflare notices that need nothing", () => {
     assert.equal(f.sent.length, 6);
   });
 });
+
+describe("routine GitHub notices", () => {
+  it("leave no stored row, so they can't push real deliveries out; one that closes an alert is still stored", async () => {
+    const f = fixture();
+    const rows = () => (f.hubDb.prepare("SELECT COUNT(*) AS n FROM webhook_events").get() as { n: number }).n;
+    for (let i = 0; i < 5; i++) {
+      const out = await f.post("github", { action: "created", repository: { full_name: REPO }, check_run: { status: "queued" } },
+        { "x-github-event": "check_run", "x-github-delivery": `00000000-0000-4000-8000-00000000000${i}` });
+      assert.deepEqual([out.status, out.json.reason], [200, "filtered_noise"]);
+    }
+    assert.equal(rows(), 0);
+    assert.ok(f.logs.some((line) => line.includes("webhook_filtered_noise")), "still in the log");
+    const pass = await f.post("github", run("CI", { conclusion: "success" }),
+      { "x-github-event": "workflow_run", "x-github-delivery": "00000000-0000-4000-8000-0000000000aa" });
+    assert.equal(pass.json.accepted, false);
+    assert.equal(rows(), 1, "a recovery is kept");
+  });
+});
