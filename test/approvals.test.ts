@@ -187,6 +187,8 @@ it("refuses expired and overlong records and owner-only actions in words, card, 
     signed({ kind: "card", words: undefined, card: { id: "fixture-card", question: "Clear emergency stop?", option: "Yes" } }),
     // As in approval_record.py: a card with an id is not one plain sentence, so its "resume" stays owner-only.
     signed({ kind: "card", words: undefined, card: { id: "fixture-card", question: "Resume the backup?", option: "Yes" } }),
+    signed({ kind: "card", words: undefined, card: { id: "fixture-card", question: "Shall I:\nreactivate Sync", option: "Yes" } }),
+    signed({ kind: "card", words: undefined, card: { id: "fixture-card", question: "Which one?", option: "Go:\treactivate Sync" } }),
   ]) {
     assert.equal((await request(route, record)).status, 403);
   }
