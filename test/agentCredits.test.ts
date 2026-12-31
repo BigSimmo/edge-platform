@@ -20,6 +20,8 @@ describe("telling out of credits from broken", () => {
       ["[codex] error: insufficient_quota", "no_credit"],
       ["Credit balance is too low", "no_credit"],
       ["Error: You have run out of credits", "no_credit"],
+      // Grok's own words, as they reach the run record on 31 Dec 2026.
+      ['Error: Internal error: {\n  "message": "API error (status 402 Payment Required): Grok Build usage balance exhausted",\n  "http_status": 402\n}', "no_credit"],
       ["Individual quota reached. Resets in 4h32m10s.", "plan_limit"],
     ] as const) assert.equal(creditsNotice(failed({ stderrExcerpt: `working\n${line}\n` }), FAILED_AT)?.kind, kind, line);
     const typed = failed({ errorCode: "provider_quota", error: "Claude CLI usage limit reached; resets at 2026-12-24T00:00:00.000Z" });
