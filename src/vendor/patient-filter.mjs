@@ -435,9 +435,9 @@ export const CORE_REASONS = Object.freeze({
   passport: 'passport_number',
 });
 const CORE_NON_PATIENT_REASONS = new Set(Object.values(CORE_REASONS));
-// Josh, 30 Dec 2026: filters that only guard Josh's own details never stop an agent. A card, bank, tax file, passport or
-// Medicare number on its own is reported in `notices` and passes. A Medicare number next to a likely person name is a
-// patient detail and still blocks (paperclip_umrn_and_name). Secrets still block: keys open mail and the clinical library.
+// Josh, 31 Dec 2026 ("Keep them held"): a card, bank, tax file, passport or Medicare number is held on its own again, as it
+// was before 30 Dec. It is also listed in `notices`, so a route that masks and passes (maskNotices) can hide it and carry
+// on. A Medicare number next to a likely person name carries its own reason as well (medicare_and_name).
 export const NOTICE_REASONS = Object.freeze(new Set([
   CORE_REASONS.card, CORE_REASONS.bank, CORE_REASONS.tfn, CORE_REASONS.passport, CORE_REASONS.medicare,
 ]));
@@ -1628,6 +1628,7 @@ function evaluateText(text, tier, spec, { switchName, switchState } = {}) {
             pushAll(spans, near);
           }
         }
+        reasons.push(reason);
         continue;
       }
       reasons.push(reason);
@@ -1663,7 +1664,9 @@ function evaluateText(text, tier, spec, { switchName, switchState } = {}) {
     reasons: uniqueReasons,
     notices: [...new Set(notices)],
     noticeSpans,
-    spans: withoutDoses(text, spans, c.cutDoses),
+    // maskNotices masks these two apart, so a dose after a lone number still shows; everywhere else they are one list.
+    patientSpans: noticeSpans.length ? withoutDoses(text, spans, c.cutDoses) : undefined,
+    spans: withoutDoses(text, [...spans, ...noticeSpans], c.cutDoses),
     s1aCalibrated: c.s1aCalibrated,
     degraded: Boolean(resolvedSpec.degraded),
   };
@@ -1709,9 +1712,8 @@ export function redactPatientData(
   }
   const res = evaluateText(text, tier, spec, { switchName, switchState });
   // maskNotices (30 Dec 2026): a route that masks and passes (cloud mail) still hides a card, bank, tax file, passport
-  // or Medicare number on its own. Nothing is blocked for it.
-  const noticeSpans = maskNotices ? res.noticeSpans || [] : [];
-  const spans = [...(res.blocked ? res.spans : []), ...noticeSpans];
+  // or Medicare number on its own.
+  const spans = maskNotices && res.patientSpans ? [...res.patientSpans, ...res.noticeSpans] : res.spans;
   if (!spans.length) {
     return { text, redacted: false, reasons: [] };
   }
@@ -1723,7 +1725,7 @@ export function redactPatientData(
     cursor = end;
   }
   out += text.slice(cursor);
-  return { text: out, redacted: true, reasons: res.blocked ? [...res.reasons, ...(maskNotices ? res.notices || [] : [])] : res.notices || [] };
+  return { text: out, redacted: true, reasons: res.reasons };
 }
 
 // Whole-number fields (`{ mrn: 1234567 }`) are read as text so a numeric UMRN/MRN cannot skip the check.
@@ -2002,21 +2004,25 @@ function maskIdentifiers(text, c, replacement, found = []) {
 export function redactObjectPatientData(value, { tier = PATIENT_WRITE_TIER, spec, replacement = PATIENT_MASK, maskCore = false, maskNotices = false, switchName, switchState } = {}) {
   const state = switchState ?? resolveSwitchState(switchName);
   const first = checkObjectPatientData(value, { tier, spec, switchState: state });
-  if (!first.blocked) {
-    // maskNotices (only the cloud mail route asks for it) also hides Josh's own numbers, and passes.
-    if (!maskNotices || !(first.notices || []).length) return { value, changed: false, blocked: false, reasons: [] };
+  if (!first.blocked) return { value, changed: false, blocked: false, reasons: [] };
+  // maskNotices (only the cloud mail route asks for it) hides a lone card, bank, tax file, passport or Medicare number
+  // first and passes the rest; a patient still found is masked below in what is left. A secret is refused as before.
+  let work = value;
+  if (maskNotices && first.notices.length && (maskCore || !first.reasons.includes(CORE_REASONS.secret))) {
     const maskOne = (s) => redactPatientData(s, { tier, spec, replacement, switchState: state, maskNotices: true }).text;
-    const out = maskNoticeLeaves(value, maskOne, (labelled) => (checkPatientData(labelled, { tier, spec, switchState: state }).notices || []).length > 0, replacement);
-    return { value: out, changed: true, blocked: false, reasons: first.notices };
+    work = maskNoticeLeaves(value, maskOne, (labelled) => checkPatientData(labelled, { tier, spec, switchState: state }).notices.length > 0, replacement);
+    if (!checkObjectPatientData(work, { tier, spec, switchState: state }).blocked) return { value: work, changed: true, blocked: false, reasons: first.reasons };
   }
   // Only a UMRN/MRN next to a name is masked; a secret, card, bank or ID number is refused (19 Dec 2026 core filter).
   // maskCore (internal routes, Josh 19 Dec 2026 20:10 AWST: mask and pass) masks those too; the default still refuses.
-  if (!maskCore && hasCoreNonPatientReason(first.reasons)) return { value, changed: false, blocked: true, reasons: first.reasons };
+  // A Medicare number that sits beside a name is a patient detail, so it is masked with the name rather than refused.
+  const refusable = first.reasons.filter((r) => !(r === CORE_REASONS.medicare && first.reasons.includes(MEDICARE_NAME_REASON)) && !(maskNotices && NOTICE_REASONS.has(r)));
+  if (!maskCore && hasCoreNonPatientReason(refusable)) return { value, changed: false, blocked: true, reasons: first.reasons };
   const resolvedSpec = isValidPatientSpec(spec) ? spec : loadPatientSpec();
-  const known = maskObjectFields(value, tier, knownSpellingsSpec(resolvedSpec), replacement, state, false, maskNotices);
+  const known = maskObjectFields(work, tier, knownSpellingsSpec(resolvedSpec), replacement, state, false, maskNotices);
   // Refused before the newer spellings were read: still refused.
   if (known.blocked) return { value, changed: false, blocked: true, reasons: first.reasons };
-  const { out, blocked } = maskObjectFields(value, tier, resolvedSpec, replacement, state, known.acrossFields, maskNotices);
+  const { out, blocked } = maskObjectFields(work, tier, resolvedSpec, replacement, state, known.acrossFields, maskNotices);
   return { value: blocked ? value : keepHidden(out, known.out, replacement), changed: !blocked, blocked, reasons: first.reasons };
 }
 
@@ -2055,10 +2061,10 @@ function maskObjectFields(value, tier, spec, replacement, switchState, acrossFie
     // A field masked whole is judged on what it first held, not on what pass 1 left of it. The known-only run keeps the
     // older judgement, so that it refuses exactly what was refused before.
     out = mapStrings(c.knownOnly ? out : value, (s, key) => (IDENTIFIER_KEY_RE.test(key) && (c.knownOnly ? KEYED_NUMBER_KNOWN_RE : KEYED_NUMBER_RE).test(s)) || (NAME_KEY_RE.test(key) && s.trim())
-      || (!c.knownOnly && MEDICARE_FIELD_KEY_RE.test(key) && MEDICARE_FIELD_NUMBER_RE.test(s))
+      || (MEDICARE_FIELD_KEY_RE.test(key) && MEDICARE_FIELD_NUMBER_RE.test(s))
       ? replacement
       : c.knownOnly
-        ? maskIdentifiers(s, c, replacement)
+        ? maskMedicareInText(maskIdentifiers(s, c, replacement), replacement)
         // Numbers are looked for in the original text too: masking a name first can take the number's own letter with it.
         : maskMedicareInText(maskIdentifiers(maskIdentifiers(s, c, replacement, patientSpans(s, tier, spec)), c, replacement), replacement));
     ({ blocked } = checkObjectPatientData(out, { tier, spec, switchState }));

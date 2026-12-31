@@ -10,6 +10,7 @@ import {
   assertSafePublicUrl,
   checkObjectStoreSendPatientData,
   checkStoreSendPatientData,
+  onlyOwnNumbers,
   jsonResponse,
   readBoundedBytes,
   redactSecrets,
@@ -971,7 +972,8 @@ export async function handleMcp(request: Request, env: Env): Promise<Response> {
         typeof output === "string"
           ? checkStoreSendPatientData(rawText)
           : checkObjectStoreSendPatientData(output);
-      const text = phiCheck.blocked
+      // search_everywhere has already dropped other sources' results that hold a lone own number; library ones may show it.
+      const text = phiCheck.blocked && !(toolName === "search_everywhere" && onlyOwnNumbers(phiCheck))
         ? JSON.stringify({
             blocked: true,
             reason: "blocked_patient_store_send_filter",

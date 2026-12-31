@@ -15,7 +15,7 @@
  */
 import type { Env } from "./types";
 import { isAllowedPublicRagChunk, readLibraryHides, searchLibrary, showLibraryChunks } from "./libraryHides";
-import { checkStoreSendPatientData, matchesClinicalPolicy, redactSecrets as redactGatewaySecrets, resolveSecret } from "./security";
+import { checkStoreSendPatientData, matchesClinicalPolicy, onlyOwnNumbers, redactSecrets as redactGatewaySecrets, resolveSecret } from "./security";
 import { readStopGate } from "./estop";
 import { fetchTarget, resolveAccessAndBridgeAuth } from "./monitor";
 import { PAPERCLIP_CACHE_MAX_AGE_MS, readPaperclipIssueCache, searchCachedIssues } from "./paperclipIssueCache";
@@ -415,7 +415,9 @@ export async function runSearchEverywhere(
         .map((v) => String(v))
         .flatMap(decodedSearchForms);
       const patientText = [String(raw.title ?? ""), String(raw.snippet ?? ""), ...fullFields].join("\n");
-      if (checkStoreSendPatientData(patientText).blocked) {
+      // A lone bank or Medicare number on a guideline's form never hides the guideline (31 Dec 2026).
+      const patientCheck = checkStoreSendPatientData(patientText);
+      if (patientCheck.blocked && !(r.name === "clinical_rag" && onlyOwnNumbers(patientCheck))) {
         dropped.patient += 1;
         continue;
       }

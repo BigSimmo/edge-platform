@@ -313,7 +313,7 @@ export interface PatientFilterResult {
   tier: "store_send";
   reasons: string[];
   s1aCalibrated: true;
-  /** A lone identifier (UMRN, Medicare, IHI, NDIS, DVA, MHA ID) with no name: noticed, never blocked (30 Dec 2026). */
+  /** A lone identifier (UMRN, IHI, NDIS, DVA, MHA ID) with no name: noticed, never blocked (30 Dec 2026). */
   notices?: string[];
 }
 
@@ -463,6 +463,16 @@ export function checkCorePatientData(value: unknown): CorePatientFilterResult {
     s1aCalibrated: res.s1aCalibrated,
     degraded: res.degraded,
   };
+}
+
+/** Josh's own numbers. Held on their own since 31 Dec 2026 ("Keep them held"), but they never hide library text. */
+const OWN_NUMBER_REASONS = new Set<string>([
+  CORE_REASONS.card, CORE_REASONS.bank, CORE_REASONS.tfn, CORE_REASONS.passport, CORE_REASONS.medicare,
+]);
+
+/** True when the only thing found is a lone card, bank, tax file, passport or Medicare number. */
+export function onlyOwnNumbers(res: PatientFilterResult): boolean {
+  return res.blocked && res.reasons.every((reason) => OWN_NUMBER_REASONS.has(reason));
 }
 
 function hasCanonicalCorePatientMatch(res: CorePatientFilterResult): boolean {
@@ -801,6 +811,12 @@ export function checkStoreSendPatientData(text: string): PatientFilterResult {
     }
   }
 
+  // 1'. A card, bank, tax file or passport number on its own is held (Josh, 31 Dec 2026). Medicare is rule 2 below, which
+  //     knows GitHub run IDs.
+  for (const reason of checkCorePatientData(blankGithubRunIds(folded)).reasons) {
+    if (OWN_NUMBER_REASONS.has(reason) && reason !== CORE_REASONS.medicare) addReason(reason);
+  }
+
   for (const candidate of variants) {
     // 1a. Hub stricter rule: a UMRN glued straight onto a complete UUID (no separator), including
     //     after underscore/zero-width normalisation or next to adjacent UUIDs, still counts.
@@ -818,12 +834,13 @@ export function checkStoreSendPatientData(text: string): PatientFilterResult {
 
     // 2. Single identifiers (UMRN/MRN/URN, Medicare, IHI, NDIS, DVA, MHA patient ID) with no name beside them.
     //    Josh, 30 Dec 2026: only a confirmed patient blocks, so these are noticed, never blocked. Beside a name, the
-    //    canonical check above (UMRN or Medicare next to a name) blocks.
+    //    canonical check above (UMRN or Medicare next to a name) blocks. A lone Medicare number is held (31 Dec 2026).
     for (const rule of STORE_SEND_SINGLE_PATTERNS) {
       if (rule.requireContext && !rule.requireContext.test(candidate)) continue;
       const tested = rule.id === "medicare_number" ? blankGithubRunIds(candidate) : candidate;
       if (rule.regex.test(tested)) {
         if (!notices.includes(rule.id)) notices.push(rule.id);
+        if (OWN_NUMBER_REASONS.has(rule.id)) addReason(rule.id);
         // Beside a person's name, an NDIS, DVA, MHA or IHI number identifies a patient, so it blocks (30 Dec 2026
         // review). Only a name after a patient label counts, so a heading such as "Re: Mental Health Act" or
         // "Contact Name: Office Chief Psychiatrist" next to such a number still passes.
@@ -887,6 +904,10 @@ export function checkObjectStoreSendPatientData(value: unknown): PatientFilterRe
   const coreRes = checkCorePatientData(value);
   if (hasCanonicalCorePatientMatch(coreRes)) {
     reasons.add("read_umrn_and_name");
+  }
+  // A labelled field ({ tfn: "..." }) counts too. Medicare comes from the leaf checks, which know GitHub run IDs.
+  for (const r of coreRes.reasons) {
+    if (OWN_NUMBER_REASONS.has(r) && r !== CORE_REASONS.medicare) reasons.add(r);
   }
 
   const addReasons = (res: PatientFilterResult) => {

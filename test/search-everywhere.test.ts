@@ -225,6 +225,23 @@ describe("search_everywhere: filtering", () => {
     assert.deepEqual(queries, ["lithium monitoring"]);
   });
 
+  it("shows a library passage with a lone Medicare or bank number, and still hides one that names a patient (31 Dec 2026)", async () => {
+    const { env } = createEnv();
+    const search = async (text: string) => {
+      const fakeEnv = { ...env, OAUTH_KV: withLibraryHides(env.OAUTH_KV), PUBLIC_RAG_SEARCH: { search: async () => ({ chunks: [{ text, item: { key: "guides/lithium.pdf", metadata: { privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 } } }] }) } } as unknown as Env;
+      const { adapters } = buildCloudSearchAdapters(fakeEnv);
+      return JSON.stringify(await runSearchEverywhere(
+        fakeEnv,
+        { query: "lithium", sources: ["clinical_rag"] },
+        { client: "openclaw", adapters, isEstopOn: noEstop, audit: () => {} },
+      ));
+    };
+    for (const own of ["Medicare 2950 12345 1", "BSB 062-000 account no 12345678"]) {
+      assert.match(await search(`Lithium levels every 3 months. Form example: ${own}`), /every 3 months/, own);
+    }
+    assert.ok(!(await search("Lithium levels for Jane Citizen Medicare 2950 12345 1")).includes("Jane Citizen"));
+  });
+
   it("replaces a wrong library passage with a pointer to the original, and keeps the text around it", async () => {
     const { env } = createEnv();
     const text = "Lithium intro.\nFor atrial fibrillation: ≥50 mL/min - 150mg twice daily, <75 years & ≤49 mL/min - 110mg twice daily.\nLithium end.";
