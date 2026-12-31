@@ -66,6 +66,7 @@ import { handleDashboardRoute, handleGlobalStopPost, verifyDashboardAuth, verify
 import { getEncryptedBackup, listBackups, putEncryptedBackup } from "./backups";
 import { handleIncomingEmail, ingestStructuredEmail } from "./email";
 import { handleHubLiveRead, isLiveReadPath } from "./hubLiveReads";
+import { HUB_MAP_PATH, handleHubMap, refreshHubMap } from "./hubMap";
 import { handleVoiceNote } from "./voice";
 import { checkWatchers, listWatchers } from "./watchers";
 import { pruneOpsDb } from "./opsDb";
@@ -218,6 +219,7 @@ export default {
       if (!hubHostRouteAllowed(method, path)) return jsonResponse({ error: "not_found" }, 404);
       // Owner sign-in is checked inside, always for the hub's own audience.
       if (isLiveReadPath(path)) return await handleHubLiveRead(request, env);
+      if (path === HUB_MAP_PATH) return await handleHubMap(request, env);
       if ((method === "GET" || method === "HEAD") && path === "/hub-api/digest") {
         const auth = await verifyHubAuth(request, env);
         if (auth instanceof Response) return auth;
@@ -1151,6 +1153,8 @@ export default {
             outcome: "exception",
           });
         }),
+        // Never throws. A failed pull is kept with its time and shown on the map itself.
+        new Date(controller.scheduledTime).getUTCMinutes() < 5 ? refreshHubMap(env) : Promise.resolve(null),
         recordEdgeSelfCheckins(env, controller.scheduledTime).catch((err) => {
           console.log(`[edge-self-checkin] failed: ${err instanceof Error ? err.message : String(err)}`);
         }),

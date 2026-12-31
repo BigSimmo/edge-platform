@@ -16,6 +16,7 @@
  *  - No secrets and no patient details, ever.
  */
 import { isHubV2Path, loadHubV2 } from "./hubV2.ts";
+import { HUB_MAP_PATH } from "./hubMap.ts";
 import { buildCapabilityMap } from "./hubCapabilities";
 import { actionsEnabled, handleHubAction } from "./hubActions";
 import { askResponse } from "./hubAsk";
@@ -859,7 +860,7 @@ export async function handleRulesRefreshPost(env: Env): Promise<Response> {
 export function hubHostRouteAllowed(method: string, path: string): boolean {
   if (path === ALERTS_API_PATH && method === "POST") return true;
   if (path === "/hub-api/search" || path === "/hub-api/action") return method === "POST";
-  if (isLiveReadPath(path)) return method === "GET";
+  if (isLiveReadPath(path) || path === HUB_MAP_PATH) return method === "GET";
   if (method !== "GET" && method !== "HEAD") return false;
   return (
     path === "/" ||
