@@ -2,6 +2,8 @@
   "_comment": "Guard-file list for the guard-review status check. The script is the one shared copy in BigSimmo/agent-estate (tools/guard-review); it reads this list from the default branch. Matching is case-insensitive on repo-relative paths.",
   "requireDifferentLogin": false,
   "_requireDifferentLogin": "Owner decision (Josh, 2026-12-22 19:12 AWST): intentionally kept false as a temporary hold pending the live Paperclip bot test (JOSA-1705, Grok bot test) confirming non-author agents can review BigSimmo-authored PRs as bigsimmo-agents[bot] without lock-out. Do not flip to true until JOSA-1705 passes and Josh approves.",
+  "_ownReviewUntil": "Josh, 31 Dec 2026 21:48 AWST: for 24 hours every PR may be reviewed by its own agent (SELF-REVIEW: PASS), emergency stop and patient filter included (21:49). Owner-words files still need his words. Remove both lines once it has passed.",
+  "ownReviewUntil": "2027-01-01T21:48:30+08:00",
   "scope": "guard",
   "words": [
     "estop",
