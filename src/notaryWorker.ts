@@ -339,8 +339,13 @@ async function revoke(db: D1Database, botId: string, recId: string, code: string
   if (gone?.meta?.changes) await logEvent(db, botId, code, nowMs);
 }
 
-// A stop typed without Reply withdraws only approvals he gave in the ten minutes before it.
+// A stop typed without Reply withdraws only approvals he gave in the ten minutes before it. A yes the agent collected
+// late counts from when it was collected, so a stop sent while it was still waiting withdraws it too.
 export const STOP_WINDOW_MS = 10 * 60_000;
+export function stopReaches(record: { said_at?: unknown; issued_at?: unknown } | null, stopAtMs: number): boolean {
+  const said = Date.parse(String(record?.said_at ?? "")), issued = Date.parse(String(record?.issued_at ?? ""));
+  return said <= stopAtMs && stopAtMs < Math.max(said, issued || 0) + STOP_WINDOW_MS;
+}
 const WITHDRAWN_NOTE = "\u21a9\ufe0f Withdrawn. Your yes from just now no longer approves anything. Please have the agent ask you again.";
 
 /** "no wait" typed without Reply: withdraw his approvals in this chat from the last ten minutes, and tell him once. */
@@ -356,9 +361,7 @@ async function stopRecent(db: D1Database, botId: string, chatId: string, msg: Tg
       JOIN approvals a ON a.id = n.record_id WHERE n.bot_id = ? AND n.chat_id = ? AND n.status = 'used'`)
     .bind(botId, chatId).all<{ record_id: string; record_json: string }>()).results ?? [];
   const recent = rows.filter((r) => {
-    let saidAt = NaN;
-    try { saidAt = Date.parse(String(JSON.parse(r.record_json)?.said_at ?? "")); } catch { /* unreadable: leave it */ }
-    return saidAt <= sentAtMs && saidAt > sentAtMs - STOP_WINDOW_MS;
+    try { return stopReaches(JSON.parse(r.record_json), sentAtMs); } catch { return false; /* unreadable: leave it */ }
   });
   if (!recent.length) return false;
   for (const r of recent) await revoke(db, botId, r.record_id, "revoked-by-stop", nowMs);

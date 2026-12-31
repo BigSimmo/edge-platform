@@ -11,13 +11,18 @@ const STOP_OR_FILTER_RE = /stop|halt|brake|filter|mask|scrub|phi|patient|mrn|med
 /** That change excludes the emergency stop and the patient filter: an ask that mentions either keeps the short life, as do
  * emoji, emails and commands. The word check can't recognise every name for those two. */
 export function recordTtlMs(risk: "low" | "hard_line", ask: Pick<Ask, "hardLine" | "target" | "step" | "question">, words: string): number {
-  return shortRules(ask) || !/[a-z]/.test(norm(words)) ? (risk === "hard_line" ? HARD_TTL_MS : LOW_TTL_MS) : RECORD_TTL_MS;
+  return shortRules(ask) || !typedYes(words, ask, risk === "hard_line") ? (risk === "hard_line" ? HARD_TTL_MS : LOW_TTL_MS) : RECORD_TTL_MS;
 }
 /** An ask the 24-hour rule leaves out: the emergency stop, the patient filter, emails and commands. */
 function shortRules(ask: Pick<Ask, "hardLine" | "target" | "step" | "question">): boolean {
   const text = norm(`${ask.target} ${ask.step} ${ask.question}`).replace(/ /g, "");
   return ["send-email", "admin-run"].includes(ask.step) || /^cmd:[0-9a-f]{64}$/.test(ask.step)
     || STOP_OR_FILTER_RE.test(text) || ["patient-data", "wa-health-send"].includes(hardLineOf(ask) ?? "");
+}
+/** His typed words are the yes by themselves: with every emoji taken out, "\u{1F44D} thanks" says nothing. */
+function typedYes(words: string, ask: Pick<Ask, "hardLine" | "target" | "step" | "question">, hard: boolean): boolean {
+  const text = String(words ?? "").replace(POS_EMOJI_RE, " ");
+  return affirmative(withoutCourtesy(text, ask, hard), `${ask.target} ${ask.step}`) || everydayYes(text, ask);
 }
 export const SKEW_MS = 5 * 60_000;
 // The notary sees an update only when the agent fetches it. The record's life runs from when Josh sent his answer, so an

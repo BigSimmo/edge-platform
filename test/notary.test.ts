@@ -304,6 +304,25 @@ it("counts a typed yes fetched late for 24 hours, but not an emoji or an emergen
   }
 });
 
+it("a stop typed later still withdraws a yes that both reached the notary late", async (t) => {
+  let now = T0 + 10_000;
+  t.mock.method(Date, "now", () => now);
+  for (const [stopAfterMin, stop, left] of [[20, "no wait, don't", 0], [60, "stop", 0], [60, "thanks", 1], [119, "no wait", 0]] as const) {
+    now = T0 + 10_000;
+    const n = setup();
+    try {
+      const id = await n.ask(ASK);
+      const yes = n.update("yes", n.replyTo(id));
+      now += stopAfterMin * 60_000;
+      const later = n.update(stop);
+      later.message.date = Math.floor(now / 1000);
+      now = T0 + 2 * 3600_000;
+      await n.call("getUpdates", { ok: true, result: [yes, later] });
+      assert.equal(n.records().length, left, `${stop} after ${stopAfterMin} minutes`);
+    } finally { n.restore(); }
+  }
+});
+
 it("refuses a yes sent before the ask", async (t) => {
   let now = T0 + 10_000;
   t.mock.method(Date, "now", () => now);
@@ -914,14 +933,26 @@ it("a yes about the emergency stop or the patient filter keeps its short life; a
   assert.equal(recordTtlMs("hard_line", ask("backup-bucket"), YES), 24 * HOUR);
   // An emoji, an email or a command keeps the earlier limits too.
   assert.equal(recordTtlMs("low", ask("docling-worker"), "\u{1F44D}"), HOUR);
+  for (const x of ["\u{1F44D} thanks", "thanks \u{1F44D}\u{1F3FD}", "\u2705 please", "\u{1F44D} thank you!", "cheers \u{1F44C}"]) assert.equal(recordTtlMs("low", ask("docling-worker"), x), HOUR, x);
+  for (const x of ["\u{1F44D} yes", "yes thanks \u{1F44D}", "go ahead", "ok"]) assert.equal(recordTtlMs("low", ask("docling-worker"), x), 24 * HOUR, x);
   for (const step of ["send-email", "admin-run", `cmd:${"a".repeat(64)}`]) assert.equal(recordTtlMs("hard_line", { ...ask("worker"), step }, YES), HOUR / 2, step);
   t.mock.method(Date, "now", () => T0 + 10_000);
   const n = setup();
   try {
     const id = await n.ask("Deploy the patient filter?\nApproval ref: target=filter-kit step=deploy");
     await n.owner("yes, deploy filter-kit", n.replyTo(id));
-    for (const rec of n.records()) assert.ok(Date.parse(rec.expires_at) - Date.parse(rec.said_at) <= HOUR);
+    const recs = n.records();
+    assert.equal(recs.length, 1);
+    assert.equal(Date.parse(recs[0].expires_at) - Date.parse(recs[0].said_at), HOUR / 2);
   } finally { n.restore(); }
+  const m = setup();
+  try {
+    const id = await m.ask(ASK);
+    await m.owner("\u{1F44D} thanks", m.replyTo(id));
+    const recs = m.records();
+    assert.equal(recs.length, 1);
+    assert.equal(Date.parse(recs[0].expires_at) - Date.parse(recs[0].said_at), HOUR);
+  } finally { m.restore(); }
 });
 
 it("a yes in everyday words counts, and anything unclear does not (same table as ai-rules)", () => {

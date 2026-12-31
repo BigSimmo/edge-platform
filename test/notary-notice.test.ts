@@ -120,7 +120,7 @@ it("each refusal gets its own plain reason and signs nothing", async () => {
 it("late, expired, hidden and changed questions are explained", async () => {
   const n = setup();
   let ask = await n.ask();
-  const late = { update_id: 1, message: { message_id: 700, date: n.now / 1000 + 5, chat: { id: OWNER, type: "private" }, from: { id: OWNER }, text: "yes", reply_to_message: ask } };
+  const late = { update_id: 1, message: { message_id: 700, date: n.now / 1000 + 5, chat: { id: OWNER, type: "private" }, from: { id: OWNER }, text: "\u{1F44D}", reply_to_message: ask } };
   n.now += 20 * 60_000;
   await n.see("getUpdates", [late]);
   assert.match(n.last(), /too late/);
