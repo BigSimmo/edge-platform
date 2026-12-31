@@ -16,7 +16,7 @@
 
 import { canonicalJson } from "./approvals";
 import {
-  affirmative, AGENTS, awst, checkTelegramEvent, Declined, HARD_TTL_MS, isoUtc, LOW_TTL_MS, meansStop, meantYes, namesOnlyPart, needsReply, onlyCourtesy, parseAsk, recordTtlMs, withdraws,
+  affirmative, AGENTS, awst, checkTelegramEvent, Declined, HARD_TTL_MS, isoUtc, LOW_TTL_MS, meansStop, meantYes, namesOnlyPart, needsReply, plainTarget, onlyCourtesy, parseAsk, recordTtlMs, withdraws,
   type Ask, type OwnerEvent,
 } from "./notaryRules";
 
@@ -29,7 +29,7 @@ export interface NotaryEnv {
   NOTARY_BOTS?: string;
   /** Comma-separated numeric Telegram user ids of the owner. */
   NOTARY_OWNER_TELEGRAM_IDS?: string;
-  /** "on": a typed yes without Reply may answer the only question waiting. Anything else: every yes needs a Reply. */
+  /** The only targets a typed yes without Reply may act on (plainTarget). Empty or "off": every yes needs a Reply. */
   NOTARY_YES_WITHOUT_REPLY?: string;
 }
 
@@ -355,8 +355,8 @@ async function bindAsk(db: D1Database, env: NotaryEnv, botId: string, chatId: st
   const unlinked = replied === undefined && msg?.quote === undefined && msg?.external_reply === undefined;
   if (!unlinked && (!replied || typeof replied !== "object")) return "not-a-reply";
   let row: AskRow | null;
-  // Off unless the setting says "on": then every yes needs a Reply, as before.
-  if (unlinked && env.NOTARY_YES_WITHOUT_REPLY !== "on") return "not-a-reply";
+  // With nothing listed every yes needs a Reply, as before.
+  if (unlinked && ["", "on", "off"].includes((env.NOTARY_YES_WITHOUT_REPLY ?? "").trim().toLowerCase())) return "not-a-reply";
   if (unlinked) {
     // Typed without Reply: it can only answer the one question waiting. A question voided or expired since he
     // wrote still counts as waiting, so losing one of two can't turn an unclear yes into an answer to the other.
@@ -604,7 +604,7 @@ async function noteInbound(db: D1Database, env: NotaryEnv, botId: string, agent:
   const ev = telegramEvent(msg, unlinked ? "" : replyTo, Boolean(edited));
   let risk: "low" | "hard_line";
   try {
-    if (unlinked && needsReply(ask) && !namesOnlyPart(ev.text, ask)) throw new Declined("hard-line-needs-reply");
+    if (unlinked && (needsReply(ask) || !plainTarget(env.NOTARY_YES_WITHOUT_REPLY, ask.target)) && !namesOnlyPart(ev.text, ask)) throw new Declined("hard-line-needs-reply");
     risk = checkTelegramEvent(ev, ask, owners, nowMs);
     if (unlinked && risk !== "low") throw new Declined("hard-line-needs-reply");
   } catch (err) {

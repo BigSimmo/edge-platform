@@ -1,9 +1,11 @@
 // The owner is told when his yes was not accepted. Synthetic ids and keys only.
+import { TEST_PLAIN_TARGETS } from "./plain-targets.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
-import { meansStop, namesOnlyPart, meantYes, needsReply } from "../src/notaryRules.ts";
+import { meansStop, namesOnlyPart, meantYes, needsReply, plainTarget } from "../src/notaryRules.ts";
 import worker, { notarise, type NotaryEnv } from "../src/notaryWorker.ts";
 
 const OWNER = 5550001;
@@ -34,7 +36,7 @@ function setup() {
   const db = new DatabaseSync(":memory:");
   const env: NotaryEnv = {
     OPS_DB: d1(db), NOTARY_SIGNING_KEY: createHash("sha256").update("synthetic").digest("base64"),
-    NOTARY_BOTS: JSON.stringify({ [BOT]: "hermes-cloud" }), NOTARY_OWNER_TELEGRAM_IDS: String(OWNER), NOTARY_YES_WITHOUT_REPLY: "on",
+    NOTARY_BOTS: JSON.stringify({ [BOT]: "hermes-cloud" }), NOTARY_OWNER_TELEGRAM_IDS: String(OWNER), NOTARY_YES_WITHOUT_REPLY: TEST_PLAIN_TARGETS,
   };
   const sent = new Map<number, Msg>();   // the bot's messages as Telegram holds them now
   const told: { chatId: string; replyTo: number; text: string }[] = [];
@@ -527,7 +529,7 @@ it("a no read before the yes it answers still stops it", async () => {
 });
 
 it("with the setting off, every yes needs a Reply", async () => {
-  for (const setting of [undefined, "", "off", "ON", "true"]) {
+  for (const setting of [undefined, "", "off", "on", "ON "]) {
     const n = setup();
     n.env.NOTARY_YES_WITHOUT_REPLY = setting;
     const ask = await n.ask();
@@ -555,7 +557,7 @@ it("a yes that names some of a step's words must name them all", () => {
 it("a yes needs no Reply only for a few everyday steps, asked in words that name nothing else", () => {
   for (const [target, step, question] of [["docling-worker", "restart", "Restart the docling worker on the VM?"], ["BigSimmo/demo-app#12", "merge", "Merge PR 12?"],
     ["demo-api", "deploy", "Shall I deploy demo-api now?"]]) assert.equal(needsReply({ target, step, question }), false, question);
-  for (const [target, step, question] of [["snapshot-pruner", "install", "Install snapshot-pruner?"], ["insulin-chart", "merge", "Merge it?"], ["bitlocker", "install", "Install bitlocker?"], ["clozapine page", "merge", "Merge the clozapine page?"], ["olanzapine-table", "ship", "Ship olanzapine-table?"], ["library upload", "release", "Release the library upload?"], ["old-images", "prune", "Prune old-images?"], ["draft", "discard", "Discard the draft?"], ["usb", "format", "Format the usb?"],
+  for (const [target, step, question] of [["snapshot-pruner", "install", "Install snapshot-pruner?"], ["insulin-chart", "merge", "Merge it?"], ["bitlocker", "install", "Install bitlocker?"], ["old-images", "prune", "Prune old-images?"], ["draft", "discard", "Discard the draft?"], ["usb", "format", "Format the usb?"],
     ["records", "clear", "Clear the records?"], ["worker", "deploy", "Move the worker to the paid tier?"], ["insulin-table", "update", "Update the insulin-table?"],
     ["worker", "run", "Run the worker?"], ["worker", "fix", "Fix the worker?"], ["worker", "apply", "Apply it to the worker?"], ["worker", "update", "Update the worker?"],
     ["halt-switch", "disable", "Disable halt-switch?"], ["old-backups", "remove", "Remove old-backups?"], ["patient-filter", "deploy", "Deploy patient-filter?"],
@@ -576,4 +578,37 @@ it("an ask that needs a Reply isn't answered without one, even when he names it"
 it("leave it is a stop on its own, and not in a longer sentence about something else", () => {
   for (const t of ["leave it", "Leave it for now", "please leave it", "ok leave it", "no leave it"]) assert.equal(meansStop(t), true, t);
   for (const t of ["leave it running", "leave it with me", "leave it to the agent and carry on", "yes"]) assert.equal(meansStop(t), false, t);
+});
+
+// Josh, 1 Jan 2027 01:24 AWST: "Any approval that names a medicine, my clinical library or a safety system must always need Reply."
+const LIVE_TARGETS = /"NOTARY_YES_WITHOUT_REPLY": "([^"]*)"/.exec(readFileSync(new URL("../notary/wrangler.jsonc", import.meta.url), "utf8"))![1];
+const STEPS = ["merge", "land", "ship", "deploy", "release", "install", "restart"];
+it("with the live setting a yes without Reply reaches only the listed targets, whatever the step", async () => {
+  for (const target of ["hub", "docling-worker", "yarn#12", "BigSimmo/yarn#12"]) {
+    const n = setup();
+    n.env.NOTARY_YES_WITHOUT_REPLY = LIVE_TARGETS;
+    await n.ask(`Deploy ${target}?\nApproval ref: target=${target} step=deploy`);
+    await n.say("yes");
+    assert.equal(n.count(), 1, target);
+  }
+  const kept = ["clozapine-page", "cariprazine", "acuphase", "ramipril", "made-up-medicine", "library-upload", "knowledge-base", "flowcharts", "ocr-pages", "clinical-rag-mcp#12",
+    "gateway", "medications#3", "psychsift#4", "agent-estate#5", "ai-rules#6", "edge-platform#7", "kill-switch", "pii-detector", "WinDefend", "firewall", "watchdog",
+    "dead-man-switch", "sandbox", "notary", "paperclip", "on", "off", "yarn#", "yarn#0", "yarn", "other/yarn#12", "yarn#12x", "hub-notary", "hub/library"];
+  for (const target of kept) for (const step of STEPS) assert.equal(plainTarget(LIVE_TARGETS, target), false, `${step} ${target}`);
+  for (const target of ["cariprazine", "ocr-pages", "watchdog", "gateway"]) {
+    const n = setup();
+    n.env.NOTARY_YES_WITHOUT_REPLY = LIVE_TARGETS;
+    const ask = await n.ask(`Deploy ${target}?\nApproval ref: target=${target} step=deploy`);
+    await n.say("yes");
+    assert.equal(n.count(), 0, target);
+    await n.say(`yes, deploy ${target}`);
+    assert.equal(n.count(), 0, `${target}, named`);
+    await n.say("yes", ask);
+    assert.equal(n.count(), 1, `${target}, as a Reply`);
+  }
+});
+
+it("a listed target can't carry a kept name in its question", () => {
+  for (const question of ["Deploy the hub with the clozapine page?", "Deploy the hub and the watchdog?", "Deploy the hub library?"])
+    assert.equal(needsReply({ target: "hub", step: "deploy", question }), true, question);
 });

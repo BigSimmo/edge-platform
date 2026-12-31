@@ -17,7 +17,8 @@
     "NOTARY_BOTS": "{\"9127859250\":\"hermes-local\",\"8884289246\":\"hermes-cloud\"}",
     // The owner's numeric Telegram user id (same value as the hub's TELEGRAM_APPROVAL_CHAT_ID).
     "NOTARY_OWNER_TELEGRAM_IDS": "7094862245",
-    // "on": a typed yes without Reply may answer the only question waiting. "off": every yes needs a Reply.
-    "NOTARY_YES_WITHOUT_REPLY": "on"
+    // The only things a typed yes without Reply may act on, when it's the only question waiting; "yarn#" is any pull request there.
+    // "off": every yes needs a Reply. Never list a medicine, the library, its gateway or a safety system (Josh, 1 Jan 2027 01:24 AWST).
+    "NOTARY_YES_WITHOUT_REPLY": "hub, edge-hub, docling-worker, telegram-bots, yarn#, system-ledger#, openclaw-pc-integrations#"
   }
 }

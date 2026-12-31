@@ -1,0 +1,2 @@
+/** Every made-up target the notary tests ask about, kept ones included, so the word lists are still tested behind the list of targets. */
+export const TEST_PLAIN_TARGETS = "a, agents, c, docling, docling-worker, docs-site, estop, filter-kit, hermes-local, logs, old-logs, paperclip, paperclip-api-key, pr-12, pr-13, prod, prod-api, prod-config, prod-db, prod-delete-db, relay, report, storage, thing, w, wa-mail, worker, worker-x, x, alpha, bucket-logs, discharge-summary, test-service-x, web-and-worker, halt-switch, old-backups, ai-rules#, demo-app#";
