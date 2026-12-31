@@ -439,6 +439,9 @@ export async function probeEndpoint(target: ProbeTarget, env?: Env): Promise<Pro
           // Only the service's own page is "unknown"; any other page (say a parked domain) is a failure.
           unverified = !target.expectBodyIncludes || rawText.includes(target.expectBodyIncludes);
           if (unverified && target.name === "openclaw-cloud" && env && target.expectBodyIncludes === "OpenClaw" &&
+              /<title>\s*OpenClaw\s*<\/title>/i.test(rawText) &&
+              rawText.includes('<form method="POST" action="/login">') &&
+              rawText.includes('placeholder="Enter your OpenClaw gateway token"') &&
               !/cloudflare access|sign in\s*[·.•-]\s*cloudflare|<title>\s*Sign in/i.test(rawText) &&
               await recentOpenClawHealth(env)) {
             return { target: target.name, url: target.url, ok: true, status: "up", code: resp.status,

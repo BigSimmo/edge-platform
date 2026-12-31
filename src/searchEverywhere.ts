@@ -901,7 +901,8 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
       const hides = await readLibraryHides(env);
       // The daily check needs the screening fields stored on the public manifests.
       // Keep the same document holds and public-only checks as a direct index read.
-      if (live && env.GATEWAY_READS?.searchPublicCanary) {
+      if (live) {
+        if (!env.GATEWAY_READS?.searchPublicCanary) throw new Error("public library check unavailable");
         const result = await env.GATEWAY_READS.searchPublicCanary({ query });
         if (!isRecord(result) || result.state !== "ok" || !Array.isArray(result.items) || result.items.length > 15) {
           throw new Error("public library check unavailable");
@@ -920,7 +921,7 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
       const chunks = await searchLibrary(hides, Math.min(limit, 25), (places) =>
         rag.search({
           query,
-          ai_search_options: { retrieval: { max_num_results: places, return_on_failure: false }, ...(live ? { cache: { enabled: false } } : {}) },
+          ai_search_options: { retrieval: { max_num_results: places, return_on_failure: false } },
         }));
       return chunks.filter(isAllowedPublicRagChunk).map((c) => {
         const item = (c.item && typeof c.item === "object" ? c.item : {}) as Record<string, unknown>;

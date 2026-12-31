@@ -47,6 +47,13 @@ function harness(
     }),
     HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: stop.recentStop ?? (async () => null) }) },
     PUBLIC_RAG_SEARCH: { search },
+    GATEWAY_READS: {
+      searchPublicCanary: async () => {
+        const result = await search() as { chunks?: ReturnType<typeof chunk>[] };
+        const items = (result.chunks ?? []).map(({ item }) => ({ ...item, title: item.metadata.title }));
+        return { state: "ok", items };
+      },
+    },
   } as unknown as Env;
 }
 
@@ -61,7 +68,7 @@ async function outcome(env: Env, at = now) {
 it("only a recent, matching signed health check can clarify OpenClaw dashboard HTML", async t => {
   const env = harness(async () => ({}));
   const target = openClawTarget("https://openclaw.example.test/");
-  let response = () => new Response("<html><title>OpenClaw</title></html>");
+  let response = () => new Response('<html><title>OpenClaw</title><form method="POST" action="/login"><input placeholder="Enter your OpenClaw gateway token"></form></html>');
   t.mock.method(globalThis, "fetch", async () => response());
   const probe = () => probeEndpoint(target, env);
   assert.equal((await probe()).status, "unknown");
@@ -81,6 +88,8 @@ it("only a recent, matching signed health check can clarify OpenClaw dashboard H
   const ok = await probe();
   assert.equal(ok.status, "up");
   assert.equal(ok.evidence, "pc-gateway-health");
+  response = () => new Response("<html><title>OpenClaw</title>Gateway failed</html>");
+  assert.equal((await probe()).status, "unknown");
   response = () => new Response("<html><title>Sign in · Cloudflare Access</title>OpenClaw</html>");
   assert.equal((await probe()).status, "unknown");
   response = () => new Response("<html>other site</html>");
@@ -130,6 +139,15 @@ describe("daily library test", () => {
     env.PUBLIC_RAG_SEARCH!.search = async () => ({ chunks: [chunk(TITLE)] });
     await runLibraryDaily(env, now);
     assert.deepEqual(await outcome(env), { observed: "fail", note: "search failed", alerting: true });
+  });
+
+  it("does not pass on a direct index hit without a working canary binding", async () => {
+    for (const gateway of [undefined, {}]) {
+      const env = harness(async () => ({ chunks: [chunk(TITLE)] }));
+      env.GATEWAY_READS = gateway as Env["GATEWAY_READS"];
+      await runLibraryDaily(env, now);
+      assert.deepEqual(await outcome(env), { observed: "fail", note: "search failed", alerting: true });
+    }
   });
 
   it("passes only when the expected document is in the top 5", async () => {
