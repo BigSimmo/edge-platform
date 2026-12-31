@@ -5,7 +5,7 @@ import { jsonResponse, parseBoundedJsonObject } from "./security";
 import type { Env } from "./types";
 
 /**
- * Josh's own hub settings (asked for 31 Dec 2026): quiet hours, morning messages, and the hub's optional jobs.
+ * Josh's own hub settings (asked for 31 Dec 2026): quiet hours, morning messages, and the hub's two optional jobs.
  *
  * Rules that live here, not on the page:
  * - Only the choices listed below can be stored. Nothing here can reach the emergency stop, the patient filter, guards,
@@ -26,7 +26,6 @@ export const HUB_SETTINGS = {
   morning_message: { name: "Morning Telegram summary", values: ON_OFF, fallback: "on" },
   morning_brief: { name: "Morning brief", values: ON_OFF, fallback: "on" },
   brief_mail: { name: "Personal mail in the brief", values: ON_OFF, fallback: "on" },
-  job_services: { name: "Outside services check", values: ON_OFF, fallback: "on" },
   job_guidelines: { name: "Guideline page check", values: ON_OFF, fallback: "on" },
   job_docs: { name: "Overdue documents task", values: ON_OFF, fallback: "on" },
 } as const satisfies Record<string, SettingDef>;
@@ -59,14 +58,16 @@ async function readStored(db: D1Database): Promise<HubSettings> {
   return out;
 }
 
-/** The settings in force. Never throws: anything unreadable means the defaults. */
-export async function hubSettings(env: Env): Promise<HubSettings> {
-  try {
-    const db = await settingsDb(env);
-    return db ? await readStored(db) : defaults();
-  } catch {
-    return defaults();
-  }
+const READ_LIMIT_MS = 2_000;
+
+/** The settings in force. Never throws or hangs: anything unreadable, or slower than the limit, means the defaults. */
+export async function hubSettings(env: Env, limitMs = READ_LIMIT_MS): Promise<HubSettings> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), limitMs); });
+  const stored = settingsDb(env).then((db) => (db ? readStored(db) : null)).catch(() => null);
+  const got = await Promise.race([stored, late]);
+  clearTimeout(timer);
+  return got ?? defaults();
 }
 
 /** False only when Josh has switched it off and that choice can be read. */
@@ -75,7 +76,7 @@ export async function settingOn(env: Env, key: HubSettingKey): Promise<boolean> 
 }
 
 /** Always a valid config, because shouldHold() stops holding anything when it is given a bad one. */
-export async function quietConfig(env: Env): Promise<QuietHoursRawConfig> {
+export async function quietConfig(env: Env): Promise<QuietHoursRawConfig & { end: string }> {
   const s = await hubSettings(env);
   return { ...DEFAULT_QUIET_HOURS_CONFIG, start: s.quiet_start, end: s.quiet_end };
 }

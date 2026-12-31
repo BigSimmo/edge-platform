@@ -7,7 +7,6 @@
  *     (digest) notice; minor and patch changes are informational only.
  * Fail-soft: each source is fetched on its own with a timeout; a failed source keeps its last known state.
  */
-import { settingOn } from "./hubSettings";
 import type { Env } from "./types";
 import { sendTelegramAlert } from "./monitor";
 import { dispatchTelegramAlert } from "./alertBudget";
@@ -163,7 +162,7 @@ export async function runDependencyWatchIfDue(
   nowMs = Date.now(),
   opts: { timeoutMs?: number } = {},
 ): Promise<"skipped" | "fresh" | "checked"> {
-  if (!env.OAUTH_KV || !(await settingOn(env, "job_services"))) return "skipped";
+  if (!env.OAUTH_KV) return "skipped";
   try {
     const state = await readState(env);
     const last = state.checked_at ? Date.parse(state.checked_at) : NaN;

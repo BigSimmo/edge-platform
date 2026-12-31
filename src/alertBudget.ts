@@ -403,14 +403,16 @@ export async function flushAlertDigest(
   nowMs = Date.now(),
   dispatchNowMs = nowMs,
 ): Promise<DigestFlushResult> {
-  const { awstDate, cutoffMs } = awstDigestWindow(nowMs);
+  const { awstDate, cutoffMs: morningMs } = awstDigestWindow(nowMs);
   const none = (due: boolean, error?: string): DigestFlushResult => ({
     awstDate, due, sent: false, itemCount: 0, telegramSent: false, paperclipRecorded: false,
     ...(error ? { error } : {}),
   });
-  if (nowMs < cutoffMs) return none(false);
+  if (nowMs < morningMs) return none(false);
   const quiet = await quietConfig(env);
   if (shouldHold("digest", nowMs, quiet) || shouldHold("digest", dispatchNowMs, quiet)) return none(false);
+  // Later quiet hours hold alerts past 07:30, so the list takes everything up to when they end, not a day later.
+  const cutoffMs = Math.max(morningMs, Date.parse(`${awstDate}T${quiet.end}:00+08:00`));
 
   let db: D1Database | null;
   try {

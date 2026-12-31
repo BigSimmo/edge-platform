@@ -6,7 +6,6 @@ import worker from "../src/index.ts";
 import { dispatchTelegramAlert, flushAlertDigest } from "../src/alertBudget.ts";
 import { changeAlertSetting, decideHubAlert } from "../src/alertSettings.ts";
 import { COMMAND_DIGEST_SENT_PREFIX, flushCommandDigest } from "../src/commandDigest.ts";
-import { runDependencyWatchIfDue } from "../src/dependencyWatch.ts";
 import { hubHostRouteAllowed } from "../src/hub.ts";
 import { changeHubSetting, HUB_SETTINGS, HUB_SETTINGS_PATH, hubSettings, listHubSettings, quietConfig, settingOn } from "../src/hubSettings.ts";
 import { NEVER_HOLD_CATEGORIES, parseQuietHours, shouldHold } from "../src/quietHours.ts";
@@ -47,7 +46,7 @@ function spyFetch(): string[] {
 describe("hub settings: the store", () => {
   it("starts as today, keeps a change and records it", async () => {
     const env = makeEnv();
-    assert.deepEqual(await hubSettings(env), { quiet_start: "21:00", quiet_end: "07:00", morning_message: "on", morning_brief: "on", brief_mail: "on", job_services: "on", job_guidelines: "on", job_docs: "on" });
+    assert.deepEqual(await hubSettings(env), { quiet_start: "21:00", quiet_end: "07:00", morning_message: "on", morning_brief: "on", brief_mail: "on", job_guidelines: "on", job_docs: "on" });
     await set(env, "quiet_end", "09:00");
     const list = (await listHubSettings(env)) as any;
     assert.equal(list.settings.quiet_end, "09:00");
@@ -92,6 +91,20 @@ describe("hub settings: what they change", () => {
     assert.equal((await flushAlertDigest(env, at("09:00"))).telegramSent, true);
   });
 
+  it("alerts held after 7:30 go out the same morning, when quiet hours end", async () => {
+    const env = makeEnv();
+    spyFetch();
+    await set(env, "quiet_end", "11:00");
+    await dispatchTelegramAlert(env, "Synthetic notice", { category: "routine_notice", nowMs: at("08:00") });
+    assert.equal((await flushAlertDigest(env, at("10:55"))).due, false);
+    assert.equal((await flushAlertDigest(env, at("11:00"))).itemCount, 1);
+  });
+
+  it("a store that never answers can't hold up the five-minute run", async () => {
+    const hung = { prepare: () => ({}), batch: () => new Promise(() => {}) } as unknown as D1Database;
+    assert.equal((await hubSettings(makeEnv({ OPS_DB: hung }), 20)).quiet_end, "07:00");
+  });
+
   it("a daytime-only alert follows the new hours", async () => {
     const env = makeEnv();
     await changeAlertSetting(env, { alert: "hub:outage", action: "hours", value: "day" }, at("12:00"));
@@ -110,16 +123,6 @@ describe("hub settings: what they change", () => {
     assert.equal((await flushCommandDigest(env, at("15:00"), at("15:00"))).sent, false);
     assert.deepEqual(sent, []);
     assert.ok((env.OAUTH_KV as any).m.has(`${COMMAND_DIGEST_SENT_PREFIX}2026-12-23`));
-  });
-
-  it("the outside services check makes no request while it is off", async () => {
-    const env = makeEnv(), urls = spyFetch();
-    await set(env, "job_services", "off");
-    assert.equal(await runDependencyWatchIfDue(env, at("12:00")), "skipped");
-    assert.deepEqual(urls, []);
-    await set(env, "job_services", "on");
-    assert.equal(await runDependencyWatchIfDue(env, at("12:00")), "checked");
-    assert.ok(urls.length > 0);
   });
 
   it("the guideline check is skipped by the daily run only while it is off", async () => {
