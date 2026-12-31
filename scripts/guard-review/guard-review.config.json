@@ -1,5 +1,5 @@
 {
-  "_comment": "Guard-file list for the guard-review status check. Edit here only; the script reads this file from the default branch. Matching is case-insensitive on repo-relative paths.",
+  "_comment": "Guard-file list for the guard-review status check. The script is the one shared copy in BigSimmo/agent-estate (tools/guard-review); it reads this list from the default branch. Matching is case-insensitive on repo-relative paths.",
   "requireDifferentLogin": false,
   "_requireDifferentLogin": "Owner decision (Josh, 2026-12-22 19:12 AWST): intentionally kept false as a temporary hold pending the live Paperclip bot test (JOSA-1705, Grok bot test) confirming non-author agents can review BigSimmo-authored PRs as bigsimmo-agents[bot] without lock-out. Do not flip to true until JOSA-1705 passes and Josh approves.",
   "scope": "guard",
@@ -107,9 +107,8 @@
   "appYesPaths": [],
   "_ownerWords": "Owner rule (Josh, 23 Dec 2026): on these paths every changed file, tests and comment-only edits included, is an owner-words change (a PR of only named tests needs the review alone since 31 Dec 2026). It needs an independent approval of the exact head plus a human OWNER's dated JOSH-WORDS. Words match whole tokens of the plain or camelCase-split path (estopState, notaryWorker); a test named after a listed file counts as that file. Carry-over ends when any owner-words file differs between the approved head and the current one.",
   "ownerWordsPaths": [
-    "scripts/guard-review/guard-review.mjs",
     "scripts/guard-review/guard-review.config.json",
-    ".github/workflows/guard-review.yml",
+    ".github/workflows/pr-gate.yml",
     "src/estop.ts",
     "src/approvals.ts",
     "src/notaryRules.ts",
