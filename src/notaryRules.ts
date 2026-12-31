@@ -20,7 +20,8 @@ function shortRules(ask: Pick<Ask, "hardLine" | "target" | "step" | "question">)
     || STOP_OR_FILTER_RE.test(text) || ["patient-data", "wa-health-send"].includes(hardLineOf(ask) ?? "");
 }
 export const SKEW_MS = 5 * 60_000;
-// The notary sees an update only when the agent fetches it, so an old yes must not become a fresh record.
+// The notary sees an update only when the agent fetches it. The record's life runs from when Josh sent his answer, so an
+// ordinary yes can be fetched for the same 24 hours; the asks that rule leaves out, and an emoji alone, keep the 10 minutes.
 export const MAX_ANSWER_AGE_MS = 10 * 60_000;
 
 export const AGENTS = new Set([
@@ -774,7 +775,7 @@ export function checkTelegramSource(ev: OwnerEvent, ask: Ask, ownerIds: Set<stri
   // Telegram dates are whole seconds; the ask time is the ask message's own Telegram date, so compare like for like.
   if (ev.sentAtMs <= ask.askedAtMs) throw new Declined("before-request");
   if (ev.sentAtMs > nowMs + SKEW_MS) throw new Declined("bad-time");
-  if (nowMs - ev.sentAtMs > MAX_ANSWER_AGE_MS) throw new Declined("stale-answer");
+  if (nowMs - ev.sentAtMs > (shortRules(ask) || !/[a-z]/.test(norm(ev.text)) ? MAX_ANSWER_AGE_MS : RECORD_TTL_MS)) throw new Declined("stale-answer");
   if (ask.expiresAtMs !== undefined && (!Number.isFinite(ask.expiresAtMs) || nowMs > ask.expiresAtMs)) {
     throw new Declined("request-expired");
   }

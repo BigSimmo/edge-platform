@@ -279,18 +279,34 @@ it("refuses a reply whose replied-to message claims another sender", async (t) =
   } finally { n.restore(); }
 });
 
-it("refuses an old yes the agent held back, and a yes sent before the ask", async (t) => {
+it("counts a typed yes fetched late for 24 hours, but not an emoji or an emergency stop answer", async (t) => {
   let now = T0 + 10_000;
   t.mock.method(Date, "now", () => now);
-  const n = setup();
-  try {
-    const id = await n.ask(ASK);
-    const held = n.update("yes", n.replyTo(id));
-    now = T0 + 20 * 3600_000;
-    await n.call("getUpdates", { ok: true, result: [held] });
-    assert.equal(n.records().length, 0);
-    assert.ok(n.events().includes("stale-answer"));
-  } finally { n.restore(); }
+  const fetchLate = async (ask: string, words: string, hours: number) => {
+    now = T0 + 10_000;
+    const n = setup();
+    try {
+      const id = await n.ask(ask);
+      const held = n.update(words, n.replyTo(id));
+      now = T0 + hours * 3600_000;
+      await n.call("getUpdates", { ok: true, result: [held] });
+      return { records: n.records(), late: n.events().includes("stale-answer") };
+    } finally { n.restore(); }
+  };
+  const ok = await fetchLate(ASK, "yes", 20);
+  assert.equal(ok.records.length, 1);
+  assert.equal(Date.parse(ok.records[0].expires_at) - Date.parse(ok.records[0].said_at), 24 * 3600_000);
+  assert.equal((await fetchLate(ASK, "yes", 25)).records.length, 0);
+  for (const [ask, words] of [[ASK, "\u{1F44D}"], [ASK.replace("?", " after the patient filter change?"), "yes"]] as const) {
+    const r = await fetchLate(ask, words, 1);
+    assert.equal(r.records.length, 0);
+    assert.ok(r.late);
+  }
+});
+
+it("refuses a yes sent before the ask", async (t) => {
+  let now = T0 + 10_000;
+  t.mock.method(Date, "now", () => now);
   now = T0 + 10_000;
   const m = setup();
   try {
