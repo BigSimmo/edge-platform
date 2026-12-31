@@ -105,6 +105,12 @@ it("only a recent, matching signed health check can clarify OpenClaw dashboard H
   assert.equal((await probe()).status, "unknown");
   await record({ status: "warn" });
   assert.equal((await probe()).status, "unknown");
+  // The failure still counts when nothing read it before the next unclear check.
+  await record();
+  assert.equal((await probe()).status, "up");
+  await record({ status: "fail" });
+  await record({ status: "warn" });
+  assert.equal((await probe()).status, "unknown");
   await record();
   response = () => new Response("<html><title>OpenClaw</title>Gateway failed</html>");
   assert.equal((await probe()).status, "unknown");

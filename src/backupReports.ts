@@ -1,12 +1,10 @@
 // One alert when a backup is missed (Josh, 31 Dec 2026). The Paperclip, Hermes Cloud and hub copies are checked directly
 // in paperclipBackups.ts; this covers the ones in backupList.ts. All of them run in the 9 am job, so none come at night.
 import { REPORTED_BACKUPS } from "./backupList";
+import { BACKUP_REPORTS_KEY } from "./checkinMemory";
 import { listCheckins } from "./hub";
 import { sendTelegramAlert } from "./monitor";
 import type { Env } from "./types";
-
-/** OAUTH_KV value: the ids already told about, so each miss is told once. */
-export const BACKUP_REPORTS_KEY = "backup-reports:v1";
 
 const days = (ageMin: number | null) => {
   if (ageMin === null) return "at an unknown time";

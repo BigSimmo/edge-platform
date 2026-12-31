@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { BACKUP_REPORTS_KEY, checkReportedBackups } from "../src/backupReports.ts";
+import { checkReportedBackups } from "../src/backupReports.ts";
+import { BACKUP_REPORTS_KEY } from "../src/checkinMemory.ts";
 import { listCheckins, recordCheckin, validateCheckin } from "../src/hub.ts";
 import { collectCheckinObservations } from "../src/incidents.ts";
 import type { Env } from "../src/types.ts";
@@ -50,6 +51,10 @@ it("one missed backup gives one message, and the next miss gives another", async
   await checkReportedBackups(f.env, T0 + 144 * HOUR);
   assert.equal(f.sent.length, 2);
   assert.match(f.sent[1], /Mail: the last run failed/);
+  // Recovered and failed again between two daily checks: still a new miss.
+  await f.ran("backup-mail", T0 + 145 * HOUR);
+  await f.ran("backup-mail", T0 + 146 * HOUR, "fail");
+  assert.deepEqual(await checkReportedBackups(f.env, T0 + 168 * HOUR), ["backup-mail"]);
 });
 
 it("a weekly copy is fine for eight days, and two misses come as one message", async (t) => {

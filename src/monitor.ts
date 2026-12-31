@@ -1,3 +1,4 @@
+import { OPENCLAW_LAST_GOOD_KEY } from "./checkinMemory";
 import type { Env, InboxItem, PcMailCommand, ProbeResult, ProbeStatus, ProbeTarget, RealActionCheck } from "./types";
 import { matchesClinicalPolicy, redactSecrets, resolveSecret, validatePcMailCommand } from "./security";
 import { getHubState } from "./state";
@@ -76,7 +77,6 @@ export function openClawTarget(url: string): ProbeTarget {
   };
 }
 
-const OPENCLAW_LAST_GOOD_KEY = "openclaw-cloud:last-good";
 /** A busy PC can miss several of its 15-minute checks in a row. */
 const OPENCLAW_GOOD_FOR_MS = 2 * 3600_000;
 

@@ -16,6 +16,7 @@
  *  - No secrets and no patient details, ever.
  */
 import { reportedBackupLimitMs } from "./backupList";
+import { settleCheckinMemory } from "./checkinMemory";
 import { isHubV2Path, loadHubV2 } from "./hubV2.ts";
 import { HUB_MAP_PATH } from "./hubMap.ts";
 import { buildCapabilityMap } from "./hubCapabilities";
@@ -238,6 +239,7 @@ export async function recordCheckin(env: Env, input: CheckinInput, nowMs = Date.
     .run();
   const stored = await db.prepare("SELECT first_seen_at FROM agent_checkins WHERE agent = ?").bind(input.agent).first<{ first_seen_at: string }>();
   if (res.meta?.changes === 0 && !stored) throw new Error("too_many_agents");
+  await settleCheckinMemory(env, input.agent, input.status);
   return { ...input, metrics_json, first_seen_at: stored?.first_seen_at ?? now, last_seen_at: now };
 }
 
