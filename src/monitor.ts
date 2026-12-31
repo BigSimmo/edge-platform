@@ -383,7 +383,7 @@ async function probeRealAction(target: ProbeTarget, check: RealActionCheck, env?
     // The PC copy of the library is an extra: agents search the online one. A search that only runs out of time means a
     // busy PC, so it shows as not confirmed and never alerts. An error, or an empty answer, is still a fault.
     const tooSlow = !ok && check.expect === "search-results" && controller.signal.aborted;
-    const status: ProbeStatus = ok ? "up" : unknownCode ? "unknown" : "down";
+    const status: ProbeStatus = ok ? "up" : unknownCode || tooSlow ? "unknown" : "down";
     return { target: target.name, url: target.url, ok, status, ...(tooSlow ? { unverified: true } : {}), code, latencyMs: Date.now() - started, error };
   };
   try {

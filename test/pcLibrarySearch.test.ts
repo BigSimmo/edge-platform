@@ -35,6 +35,12 @@ describe("PC library search check", () => {
     const slow = await probeEndpoint({ ...target, realAction: { ...target.realAction!, timeoutMs: 100 } });
     assert.equal(slow.status, "unknown");
     assert.equal(slow.unverified, true);
+    // The same when the answer starts and then stalls.
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => new Response(new ReadableStream({
+      start(c) { init?.signal?.addEventListener("abort", () => c.error(new Error("aborted"))); },
+    }))) as typeof fetch;
+    const stalled = await probeEndpoint({ ...target, realAction: { ...target.realAction!, timeoutMs: 100 } });
+    assert.deepEqual([stalled.status, stalled.unverified], ["unknown", true]);
     globalThis.fetch = (async () => { throw new Error("refused"); }) as typeof fetch;
     assert.notEqual((await probeEndpoint(target)).unverified, true);
     globalThis.fetch = (async () => new Response("", { status: 530 })) as typeof fetch;
