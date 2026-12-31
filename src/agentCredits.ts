@@ -44,7 +44,7 @@ const MAX_RESET_MS = 35 * DAY;
 /** Agents quote and discuss limits in their output, so only a whole notice at the start of a line counts. */
 const PREFIX = String.raw`^(?:\[[^\]\n]{1,60}\]\s*|\d{4}-\d\d-\d\dT[\d:.]+Z?\s+|(?:fatal |api )?error:\s*|■\s*){0,3}`;
 const PLAN_LIMIT = new RegExp(PREFIX + String.raw`(?:you(?:['’]ve| have) (?:hit|reached) your (?:[\w-]+ ){0,3}limit\b|claude cli usage limit reached\b|(?:individual|weekly|usage|baseline model) (?:quota|limit) (?:reached|exceeded|exhausted)\b|usage_limit_reached\b|you(?:['’]ve| have)? exceeded your current quota\b)`, "i");
-const NO_CREDIT = new RegExp(PREFIX + String.raw`(?:(?:your )?credit balance is too low\b|insufficient[_ ](?:credits?|quota)\b|(?:you(?:['’]re| are) )?out of (?:usage )?credits\b|(?:your )?credits? (?:exhausted|depleted)\b|no usable credits\b|you(?:['’]ve| have) (?:used all|run out of) (?:your |available |of )*credits\b|(?:http )?402:? payment required\b)`, "i");
+const NO_CREDIT = new RegExp(PREFIX + String.raw`(?:(?:your )?credit balance is too low\b|insufficient[_ ](?:credits?|quota)\b|(?:you(?:['’]re| are) )?out of (?:usage )?credits\b|(?:your )?credits? (?:exhausted|depleted)\b|no usable credits\b|you(?:['’]ve| have) (?:used all|run out of) (?:your |available |of )*credits\b|(?:http )?402:? payment required\b|(?:["']?message["']?:\s*["'])?api error \(status 402 payment required\))`, "i");
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
