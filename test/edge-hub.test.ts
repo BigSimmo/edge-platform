@@ -48,9 +48,9 @@ import { createShareLink, revokeShareLink, servePublicShare } from "../src/share
 import type { Env, InboxItem } from "../src/types.ts";
 import { withLibraryHides } from "./libraryHidesFixture.ts";
 
-// Josh, 30 Dec 2026: only a confirmed patient blocks. A lone record, Medicare, IHI, NDIS, DVA or MHA number is
-// still read, but as a notice, so these tests check it is noticed rather than blocked.
-const NOTICE_ONLY_REASONS = new Set(["labelled_umrn_mrn", "medicare_number", "ihi_number", "ndis_id", "dva_id", "mha_patient_id"]);
+// Josh, 30 Dec 2026: only a confirmed patient blocks. A lone record, IHI, NDIS, DVA or MHA number is still read, but as
+// a notice, so these tests check it is noticed rather than blocked. A lone Medicare number is held (31 Dec 2026).
+const NOTICE_ONLY_REASONS = new Set(["labelled_umrn_mrn", "ihi_number", "ndis_id", "dva_id", "mha_patient_id"]);
 function assertFlagged(res: { blocked: boolean; reasons: string[]; notices?: string[] }, reason: string, label: string): void {
   if (NOTICE_ONLY_REASONS.has(reason)) {
     assert.equal(res.blocked, false, `${label}: a lone number is a notice, got [${res.reasons.join(", ")}]`);

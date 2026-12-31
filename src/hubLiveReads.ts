@@ -571,7 +571,7 @@ async function todos(env: Env, now: () => number, limitMs: number, storeLimitMs:
 
 type MailAccount = (typeof ACCOUNTS)[number];
 interface Mail { id: string; account: MailAccount | "wa_health"; who: string; subject: string; at: string; link: string | null }
-interface AccountView { state: GatewayState | "off"; partial?: boolean }
+interface AccountView { state: GatewayState | "off" | "pc_off"; partial?: boolean }
 
 function mailRow(row: Record<string, unknown>, account: Mail["account"]): { row: Mail; held: boolean } {
   const { id, who, subject, held } = row;
@@ -582,9 +582,9 @@ function mailRow(row: Record<string, unknown>, account: Mail["account"]): { row:
   return { held: blocked, row: { id, account, who: blocked ? "" : safeText(name), subject: blocked ? "Private email" : safeText(title) || "(no subject)", at, link: account === "wa_health" ? null : safeLink(row.link) } };
 }
 
-// Preserve the legacy account key for existing owner pages without enabling that source.
+// The work mailbox is filled in from its own reading (workMail), never from the personal lists.
 const eachAccount = (state: GatewayState | "off") => ({
-  ...Object.fromEntries(ACCOUNTS.map((name) => [name, { state }])), wa_health: { state: "off" },
+  ...Object.fromEntries(ACCOUNTS.map((name) => [name, { state }])), wa_health: { state },
 }) as Record<MailAccount | "wa_health", AccountView>;
 
 /** The gateway's mail reply: {accounts, flagged, unread, waiting, drafts}. An account that isn't "ok" gives no rows. */
@@ -640,13 +640,15 @@ interface WorkMailView {
 
 const emptyWorkMail = (state: WorkMailView["state"]): WorkMailView => ({ state, read_at: null, flagged: [], unread: [] });
 
-// The private gateway reads only flagged and unread work Inbox headings.
-function workMail(data: Record<string, unknown>, readAt: string): WorkMailView {
+// The private gateway reads only flagged and unread work Inbox headings. The same headings fill the older `work` field and,
+// as rows without a sender or link, the lists the dashboard shows.
+function workMail(data: Record<string, unknown>, readAt: string): { view: WorkMailView; flagged: Mail[]; unread: Mail[] } {
+  const shown: { flagged: Mail[]; unread: Mail[] } = { flagged: [], unread: [] };
   const account = isRecord(data.accounts) ? data.accounts.wa_health : null;
   const rawState = isRecord(account) ? account.state : null;
   const state = rawState === "off" || rawState === "pc_off" ? rawState : gatewayState(rawState);
   const result = emptyWorkMail(state);
-  if (state !== "ok") return result;
+  if (state !== "ok") return { view: result, ...shown };
   result.read_at = readAt;
   if (isRecord(account) && leftOut(account.partial)) result.partial = true;
   for (const list of ["flagged", "unread"] as const) {
@@ -666,24 +668,31 @@ function workMail(data: Record<string, unknown>, readAt: string): WorkMailView {
       return entry;
     });
     if (checked.dropped || checked.cut) result.partial = true;
+    shown[list] = checked.kept.map((row) => ({ ...row, who: "" }));
     result[list] = checked.kept.map(({ subject, at }) => ({ subject, at }));
   }
-  return result;
+  return { view: result, ...shown };
 }
 
 async function mail(env: Env, now: () => number, limitMs: number, storeLimitMs: number) {
-  const none = (state: "off" | "unavailable", accounts = eachAccount(state), work = emptyWorkMail(state)) => ({ state, read_at: null, accounts, flagged: [], unread: [], waiting: [], drafts: [], work });
+  const none = (state: "off" | "unavailable") => ({ state, read_at: null, accounts: eachAccount(state), flagged: [], unread: [], waiting: [], drafts: [], work: emptyWorkMail(state) });
   if (await readStore(env, MAIL_SWITCH_KEY, storeLimitMs) !== "on") return none("off");
   if (await isStopped(env, storeLimitMs)) return none("unavailable");
   try {
     const data = await askGateway(env, limitMs, (gateway) => gateway.mail());
     const readAt = new Date(now()).toISOString();
     const work = workMail(data, readAt);
-    // Personal results require source proof because headers cannot establish the origin of a forward.
-    if (data.workMailExcluded !== true) return none("unavailable", undefined, work);
-    const { withheld, ...found } = mailLists(data);
-    if (!ACCOUNTS.some((name) => found.accounts[name].state === "ok")) return none("unavailable", found.accounts, work);
-    return { state: "ok", read_at: readAt, ...found, work, ...(withheld ? { withheld } : {}) };
+    // Personal rows need the gateway's word that it left work mail out. Without it only the work headings show.
+    const attested = data.workMailExcluded === true;
+    const { withheld, ...own } = mailLists(attested ? data : {});
+    const accounts: Record<MailAccount | "wa_health", AccountView> = { ...own.accounts, wa_health: { state: work.view.state, ...(work.view.partial ? { partial: true } : {}) } };
+    // One mailbox is enough for a real answer; each of the others says for itself why it is missing.
+    const ok = Object.values(accounts).some((account) => account.state === "ok");
+    return {
+      state: ok ? "ok" : "unavailable", read_at: ok ? readAt : null, accounts,
+      flagged: [...own.flagged, ...work.flagged], unread: [...own.unread, ...work.unread], waiting: own.waiting, drafts: own.drafts,
+      work: work.view, ...(withheld ? { withheld } : {}),
+    };
   } catch {
     return none("unavailable");
   }

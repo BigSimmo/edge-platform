@@ -3,6 +3,7 @@
  * and fails closed on library_off, searched:false, HTML login pages, or a slow Paperclip list.
  * Notes stay content-free: never query text, titles, or result snippets.
  */
+import { readStopGate } from "./estop";
 import { resolveSecret } from "./security";
 import type { Env, ProbeResult } from "./types";
 
@@ -182,11 +183,58 @@ export async function probePrivateLibrarySearch(env: Env): Promise<ProbeResult> 
   }
 }
 
+/** The owner's own sign-ins, as the gateway names them. One target each, so an alert says which one dropped. */
+const SIGN_INS = [
+  ["mail", "personal", "my-mail-outlook"], ["mail", "stoicable", "my-mail-stoicable"], ["mail", "examined_learning", "my-mail-examined-learning"],
+  ["calendars", "personal", "my-calendar-outlook"], ["calendars", "stoicable", "my-calendar-stoicable"], ["calendars", "examined_learning", "my-calendar-examined-learning"],
+  ["todos", null, "my-todoist"],
+] as const;
+const SIGN_IN_URL = "binding:GATEWAY_READS.connections";
+export const SIGN_IN_TIMEOUT_MS = 12_000;
+const SIGN_IN_STATES = ["ok", "sign_in_needed", "unavailable"];
+
+function signInState(body: unknown, kind: string, account: string | null): unknown {
+  const group = isObj(body) ? body[kind] : null;
+  const source = account ? (isObj(group) ? group[account] : null) : group;
+  return isObj(source) ? source.state : null;
+}
+
+/**
+ * Do the owner's mailboxes, calendars and Todoist still answer? The gateway makes one small read from each and returns
+ * states only, never a subject or a title. The WA Health mailbox is on the PC and is watched with the PC's own services.
+ */
+export async function probeSignIns(env: Env): Promise<ProbeResult[]> {
+  const started = Date.now();
+  let body: unknown = null, failed: string | null = null;
+  try {
+    body = await withTimeout(Promise.resolve(env.GATEWAY_READS!.connections!()), SIGN_IN_TIMEOUT_MS);
+    // An answer without a state for every sign-in says nothing about any of them.
+    if (SIGN_INS.some(([kind, account]) => !SIGN_IN_STATES.includes(signInState(body, kind, account) as string))) failed = "The gateway's answer could not be read";
+  } catch (err) {
+    failed = err instanceof Error && /timed out/i.test(err.message) ? "The gateway didn't answer in time" : "The gateway didn't answer";
+  }
+  // The check itself is one target. When it can't run, nothing is known about the sign-ins, so none is called broken.
+  const check = result("my-sign-ins", SIGN_IN_URL, failed === null, started, failed);
+  if (failed) return [check];
+  return [check, ...SIGN_INS.map(([kind, account, target]) => {
+    const state = signInState(body, kind, account);
+    const error = state === "ok" ? null : state === "sign_in_needed" ? "Needs signing in again" : "Did not answer";
+    return result(target, SIGN_IN_URL, error === null, started, error);
+  })];
+}
+
 export async function runFunctionalProbes(env: Env): Promise<ProbeResult[]> {
   const jobs: Array<Promise<ProbeResult>> = [];
   // Only probe a capability that is actually configured, so a missing test fixture cannot look like an outage.
   if (await paperclipReadConfigured(env)) jobs.push(probePaperclipRead(env));
   if (env.PUBLIC_RAG_SEARCH) jobs.push(probePublicRagSearch(env));
   if (env.GATEWAY_READS) jobs.push(probePrivateLibrarySearch(env));
-  return Promise.all(jobs);
+  const [results, signIns] = await Promise.all([Promise.all(jobs), mayCheckSignIns(env).then((may) => (may ? probeSignIns(env) : []))]);
+  return [...results, ...signIns];
+}
+
+/** A check can renew a sign-in and save it, so it waits while the emergency stop is on or can't be read. */
+async function mayCheckSignIns(env: Env): Promise<boolean> {
+  if (typeof env.GATEWAY_READS?.connections !== "function") return false;
+  return readStopGate(env).then((stop) => !stop.stopped && !stop.corrupt, () => false);
 }

@@ -77,6 +77,15 @@ export const IMPACTS: Readonly<Record<string, string>> = Object.freeze({
   vercel: "Agents can't check or manage Vercel deployments",
   "wispr-flow": "Wispr Flow voice transcript integration stops",
   zotero: "Citation and PDF search stops",
+  // The owner's own sign-ins (src/functionalProbes.ts)
+  "my-sign-ins": "The hub can't tell whether your mail, calendars and Todoist are connected",
+  "my-mail-outlook": "Your Outlook mail doesn't show on the hub",
+  "my-mail-stoicable": "Your Stoicable mail doesn't show on the hub",
+  "my-mail-examined-learning": "Your Examined Learning mail doesn't show on the hub",
+  "my-calendar-outlook": "Your Outlook calendar doesn't show on the hub",
+  "my-calendar-stoicable": "Your Stoicable calendar doesn't show on the hub",
+  "my-calendar-examined-learning": "Your Examined Learning calendar doesn't show on the hub",
+  "my-todoist": "Your Todoist tasks don't show on the hub",
   // PC faults (src/pcAlerts.ts)
   "drive-d": "Agent work folders on D: can't be used, and jobs that need them fail",
   "health-reports": "A full disk, a missing drive or an overloaded PC won't be noticed",
