@@ -173,9 +173,10 @@ async function verifySignedRecord(record: Record<string, unknown>, keys: Record<
 
   const action = [words, card?.question, card?.option, unsigned.question, ...limits.targets, ...limits.steps]
     .filter(text).join(" ").normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/\p{Pd}/gu, "-").replace(/\s+/g, " ");
+  // A tapped card is read whole, id included, as approval_record.py reads it, so both give the same answer.
   const agentScope = limits.targets.some((target) => AGENTS.has(target.trim().toLowerCase()));
   if (OWNER_ONLY.test(action) || AGENT_SWITCH.test(action) ||
-      ownerOnly([words, card?.question, card?.option, unsigned.question], [...limits.targets, ...limits.steps]) ||
+      ownerOnly([words, card && JSON.stringify(card), unsigned.question], [...limits.targets, ...limits.steps]) ||
       (agentScope && limits.steps.some((step) => /\b(?:pause|resume)\b/i.test(step)))) return null;
 
   try {

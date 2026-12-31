@@ -550,6 +550,15 @@
     "{\"question\": \"Resume the backup?\", \"option\": \"Yes, alpha\"}"
    ],
    "idents": []
+  },
+  {
+   "texts": [
+    "{\"id\": \"fixture-card\", \"question\": \"Resume the backup?\", \"option\": \"Yes\"}"
+   ],
+   "idents": [
+    "backup",
+    "resume"
+   ]
   }
  ]
 }
