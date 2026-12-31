@@ -50,8 +50,8 @@ const ESTOP_RE = /\b(release|clear|lift)\b[^\n]{0,20}\bestop\b|\bestop\b[^\n]{0,
 const OWNER_ONLY_RE =
   /\be ?stops?\b|\bemergency ?stops?\b|\bkill ?switch|\bstop all agents\b|\bagents? ?paus|\bun ?paus|\bpaused? agents?\b/;
 const RESUME_RE = new RegExp(
-  String.raw`\bresum(e|es|ed|ing)\b|\bre ?enabl|\bunfreez|\breactivat|\bturn \w+(?: \w+)? back on\b|\b(clear|lift|end|remove` +
-  String.raw`|release|cancel|drop)\b(?: \w+){0,4} paus`);
+  String.raw`\bresum(e|es|ed|ing)\b|\bre ?enabl|\bunfreez|\breactivat|\bturn (?:\w+ ){0,12}back on\b|\b(clear|lift|end` +
+  String.raw`|remove|release|cancel|drop)\b(?: \w+){0,4} paus`);
 const OWNER_ONLY_FUSED = ["estop", "emergencystop", "killswitch", "stopallagents", "agentpause", "agentspause", "unpause", "pausedagent"];
 const RESUME_FUSED = ["resume", "reenabl", "unfreez", "reactivat"];
 const ORDINARY_WORD =
@@ -73,6 +73,11 @@ const TAIL_WORD = "(?:now|please|again|tonight|today|tomorrow)";
 const SMALL_WORDS_RE = new RegExp(`^(?:(?:${LEAD_WORD}|${TAIL_WORD})(?: |$))*$`);
 const ORDINARY_TEXT_RE = new RegExp(
   `^(?:${LEAD_WORD} )*${ORDINARY_RESUME}(?: ${TAIL_WORD})*(?: option (?:yes|yep|ok|okay|approve|approved|confirm|confirmed))?$`);
+// As typed, each text is one plain sentence, after at most a leading yes: a mark or line break inside it could start a
+// second target, and so could the colon in "cloud:sync".
+const PLAIN_RAW_RE = /^[ \t\r\n]*(?:(?:yes|yep|yeah|ok|okay|sure|please)[,.!]? )?[A-Za-z0-9 -]*[.!?]?[ \t\r\n]*$/i;
+const CARD_RAW_RE = /^\{"question": ?"([^"]*)", ?"option": ?"([^"]*)"\}$/;
+const PLAIN_IDENT_RE = /^[A-Za-z0-9 _-]*$/;
 const NOT_ORDINARY_RE = new RegExp(
   String.raw`\b(?:and|plus|also|too|then|with|along|or|well|but|agents?|bots?|fleet|workers?|runners?|every\w*|all|them|both` +
   String.raw`|others?|teams?|systems?|estate|services?|guards?|filters?|hooks?|approvals?|permissions?|access|stop\w*` +
@@ -82,8 +87,10 @@ const PLAIN_STEPS = ["merge", "install", "deploy", "rebuild", "publish"];
 const PR_REF_RE = /^[A-Za-z0-9._-]+[/][A-Za-z0-9._-]+#[0-9]+$/;
 const AGENT_FUSED_RE = /agent|fleet|worker|paperclip|switchboard|hermes|openclaw|codex|claude|grok|antigravity|gemini|duet/;
 
-function ordinaryResume(texts: string[], idents: string[], raw: string[]): boolean {
+function ordinaryResume(texts: string[], idents: string[], rawTexts: string[], raw: string[]): boolean {
   if ([...texts, ...idents].some((t) => NOT_ORDINARY_RE.test(t)) || idents.some((i) => AGENT_FUSED_RE.test(i.replace(/ /g, "")))) return false;
+  const parts = rawTexts.flatMap((t) => CARD_RAW_RE.exec(t)?.slice(1) ?? [t]);
+  if (!parts.every((p) => PLAIN_RAW_RE.test(p)) || !raw.every((r) => PLAIN_IDENT_RE.test(r) || PR_REF_RE.test(r))) return false;
   // Every text must be such a sentence from end to end, or a plain yes in small words.
   if (!texts.every((t) => ORDINARY_TEXT_RE.test(t) || SMALL_WORDS_RE.test(t))) return false;
   // Whatever the words say, every identifier must itself be ordinary: the target is what would really be resumed. A merge,
@@ -97,10 +104,10 @@ function ordinaryResume(texts: string[], idents: string[], raw: string[]): boole
 }
 
 export function ownerOnly(texts: unknown[] = [], idents: unknown[] = []): boolean {
-  const ts = texts.map(norm), ids = idents.map(norm);
+  const ts = texts.map((t) => norm(t || "")), ids = idents.map((i) => norm(i || ""));
   const fused = ids.map((i) => i.replace(/ /g, ""));
   if ([...ts, ...ids].some((t) => OWNER_ONLY_RE.test(t)) || fused.some((i) => OWNER_ONLY_FUSED.some((f) => i.includes(f)))) return true;
-  if ([...ts, ...ids].some((t) => RESUME_RE.test(t)) || fused.some((i) => RESUME_FUSED.some((f) => i.includes(f)))) return !ordinaryResume(ts, ids, idents.map((i) => String(i ?? "")));
+  if ([...ts, ...ids].some((t) => RESUME_RE.test(t)) || fused.some((i) => RESUME_FUSED.some((f) => i.includes(f)))) return !ordinaryResume(ts, ids, texts.map((t) => String(t || "")), idents.map((i) => String(i || "")));
   return false;
 }
 

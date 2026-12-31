@@ -78,6 +78,28 @@
     "resume the backup again tomorrow please"
    ],
    "idents": []
+  },
+  {
+   "texts": [
+    "resume the backup",
+    false
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume the backup",
+    0,
+    null,
+    ""
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "yes. resume the backup"
+   ],
+   "idents": []
   }
  ],
  "owner_only": [
@@ -384,6 +406,117 @@
     "download",
     "resume"
    ]
+  },
+  {
+   "texts": [
+    "yes"
+   ],
+   "idents": [
+    "cloud:sync",
+    "resume"
+   ]
+  },
+  {
+   "texts": [
+    "yes"
+   ],
+   "idents": [
+    "cloud/sync",
+    "resume"
+   ]
+  },
+  {
+   "texts": [
+    "yes"
+   ],
+   "idents": [
+    "cloud.sync",
+    "resume"
+   ]
+  },
+  {
+   "texts": [
+    "resume the backup; Sync tomorrow"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume the backup. Sync now"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume the backup, Sync tomorrow"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume the backup: sync"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume the backup\nSync tomorrow"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume the backup\u2028sync"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume the backup (sync)"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume the backup / sync"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "turn the alpha runner back on"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "Turn the paused alpha back on."
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "turn the old alpha one we had on Monday back on"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "turn back on alpha"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "{\"question\": \"Resume the backup; Sync?\", \"option\": \"Yes\"}"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "{\"question\": \"Resume the backup?\", \"option\": \"Yes, alpha\"}"
+   ],
+   "idents": []
   }
  ]
 }
