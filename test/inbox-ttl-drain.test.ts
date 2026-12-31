@@ -181,16 +181,19 @@ describe("Edge Hub 48h inbox TTL drain", () => {
     const f = pcFixture();
     await f.wentOff(0);
     let seenMin = -5;
+    let status = "ok";
     Object.assign(f.env, { OPS_DB: { prepare: (sql: string) => ({
       bind() { return this; },
-      all: async () => ({ results: sql.includes("agent_checkins") ? [{ agent: "hermes-local", status: "ok", interval_min: 15, last_seen_at: new Date(f.t0 + seenMin * 60_000).toISOString() }] : [] }),
+      all: async () => ({ results: sql.includes("agent_checkins") ? [{ agent: "hermes-local", status, interval_min: 15, last_seen_at: new Date(f.t0 + seenMin * 60_000).toISOString() }] : [] }),
       first: async () => null, run: async () => ({}),
     }) } });
     assert.equal((await f.step(OFF, 20)).pcOff, true);
     assert.deepEqual(f.events("pc-link"), []);
     seenMin = 25;
-    const report = await f.step(OFF, 30);
-    assert.deepEqual([report.pcOff, report.pcOn], [false, true]);
+    for (status of ["warn", "fail", "ok"]) {
+      const report = await f.step(OFF, 30);
+      assert.deepEqual([report.pcOff, report.pcOn], [false, true], status);
+    }
     assert.deepEqual(f.events("pc-link"), ["open"]);
     // Once that check-in is old the PC counts as off again, from the check-in and not from the first outage.
     seenMin = 30 + DAY;

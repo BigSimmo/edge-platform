@@ -149,8 +149,8 @@ export function oldestWaitingWork(cache: PaperclipIssueCache | null, agent: stri
 }
 
 /** Lightweight direct check-in lookup from OPS_DB (avoids importing hub.ts). Fails closed to an empty map. */
-async function readAgentCheckins(env: Env, nowMs: number): Promise<Map<string, { lastCheckinAt: string; fresh: boolean }>> {
-  const out = new Map<string, { lastCheckinAt: string; fresh: boolean }>();
+async function readAgentCheckins(env: Env, nowMs: number): Promise<Map<string, { lastCheckinAt: string; fresh: boolean; recent: boolean }>> {
+  const out = new Map<string, { lastCheckinAt: string; fresh: boolean; recent: boolean }>();
   if (!env.OPS_DB) return out;
   try {
     const res = await env.OPS_DB
@@ -161,10 +161,11 @@ async function readAgentCheckins(env: Env, nowMs: number): Promise<Map<string, {
       if (!seenIso) continue;
       const seenMs = Date.parse(seenIso);
       const maxAgeMs = Math.max(1, Number(row.interval_min) || 0) * 2 * 60_000;
-      const fresh = row.status === "ok" && seenMs <= nowMs + 60_000 && nowMs - seenMs <= maxAgeMs;
+      const recent = seenMs <= nowMs + 60_000 && nowMs - seenMs <= maxAgeMs;
+      const fresh = row.status === "ok" && recent;
       const key = squash(String(row.agent ?? ""));
       const prev = out.get(key);
-      if (!prev || seenIso > prev.lastCheckinAt) out.set(key, { lastCheckinAt: seenIso, fresh });
+      if (!prev || seenIso > prev.lastCheckinAt) out.set(key, { lastCheckinAt: seenIso, fresh, recent });
     }
   } catch {
     // Missing table or DB error yields no check-in evidence (fail closed).
@@ -462,10 +463,11 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
   const unreachable = pcIsOff(pcRows);
   const quietSince = unreachable ? await pcOffSince(env, nowMs) : null;
   // A PC agent checking in with the Hub well after everything went quiet: the PC is on and only its link is down.
+  // One reporting a fault of its own proves that just as well.
   const checkinsSince = quietSince === null ? [] : [...checkins]
-    .map(([name, c]) => ({ name, fresh: c.fresh, at: Date.parse(c.lastCheckinAt) }))
+    .map(([name, c]) => ({ name, recent: c.recent, at: Date.parse(c.lastCheckinAt) }))
     .filter((c) => c.name.endsWith("local") && c.at - quietSince >= PC_CHECKIN_AFTER_MS && c.at <= nowMs);
-  const checkedIn = checkinsSince.some((c) => c.fresh);
+  const checkedIn = checkinsSince.some((c) => c.recent);
   // The PC was on at its last check-in, so the day counts from there, also once that check-in is old.
   const offSince = quietSince === null ? null : Math.max(quietSince, ...checkinsSince.map((c) => c.at));
   const pcOff = unreachable && !checkedIn;
