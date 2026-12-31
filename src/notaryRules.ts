@@ -11,15 +11,22 @@ const STOP_OR_FILTER_RE = /stop|halt|brake|filter|mask|scrub|phi|patient|mrn|med
 /** That change excludes the emergency stop and the patient filter: an ask that mentions either keeps the short life, as do
  * emoji, emails and commands. The word check can't recognise every name for those two. */
 export function recordTtlMs(risk: "low" | "hard_line", ask: Pick<Ask, "hardLine" | "target" | "step" | "question">, words: string): number {
+  return shortRules(ask) || !typedYes(words, ask, risk === "hard_line") ? (risk === "hard_line" ? HARD_TTL_MS : LOW_TTL_MS) : RECORD_TTL_MS;
+}
+/** An ask the 24-hour rule leaves out: the emergency stop, the patient filter, emails and commands. */
+function shortRules(ask: Pick<Ask, "hardLine" | "target" | "step" | "question">): boolean {
   const text = norm(`${ask.target} ${ask.step} ${ask.question}`).replace(/ /g, "");
-  const command = ["send-email", "admin-run"].includes(ask.step) || /^cmd:[0-9a-f]{64}$/.test(ask.step);
-  // His typed words must be the yes by themselves: with every emoji taken out, "\u{1F44D} thanks" says nothing.
-  const typed = withoutCourtesy(String(words ?? "").replace(POS_EMOJI_RE, " "), ask, risk === "hard_line");
-  const short = command || !affirmative(typed, `${ask.target} ${ask.step}`) || STOP_OR_FILTER_RE.test(text) || ["patient-data", "wa-health-send"].includes(hardLineOf(ask) ?? "");
-  return short ? (risk === "hard_line" ? HARD_TTL_MS : LOW_TTL_MS) : RECORD_TTL_MS;
+  return ["send-email", "admin-run"].includes(ask.step) || /^cmd:[0-9a-f]{64}$/.test(ask.step)
+    || STOP_OR_FILTER_RE.test(text) || ["patient-data", "wa-health-send"].includes(hardLineOf(ask) ?? "");
+}
+/** His typed words are the yes by themselves: with every emoji taken out, "\u{1F44D} thanks" says nothing. */
+function typedYes(words: string, ask: Pick<Ask, "hardLine" | "target" | "step" | "question">, hard: boolean): boolean {
+  const text = String(words ?? "").replace(POS_EMOJI_RE, " ");
+  return affirmative(withoutCourtesy(text, ask, hard), `${ask.target} ${ask.step}`) || everydayYes(text, ask);
 }
 export const SKEW_MS = 5 * 60_000;
-// The notary sees an update only when the agent fetches it, so an old yes must not become a fresh record.
+// The notary sees an update only when the agent fetches it. The record's life runs from when Josh sent his answer, so an
+// ordinary yes can be fetched for the same 24 hours; the asks that rule leaves out, and an emoji alone, keep the 10 minutes.
 export const MAX_ANSWER_AGE_MS = 10 * 60_000;
 
 export const AGENTS = new Set([
@@ -581,12 +588,111 @@ const COURTESY_RE = /(?<![\w./#:-])(?:thanks|thank you|thx|ty|cheers|ta|great|pe
 
 const SHIP_STEPS = new Set(["merge", "deploy", "release", "publish", "push", "ship"]);
 
+// His yes in everyday words (Josh, 31 Dec 2026 21:41 AWST): "yes merge it when green", "yes to all recommendations". Port of
+// ai-rules channel_approval.py EVERYDAY and _everyday_yes; keep the pieces the same. An allow-list: the whole reply must be
+// made of these pieces. Both repos test them against the same everyday_yes_cases.json.
+const EVERYDAY = {
+  assent: "yes|yep|yeah|yup|ok|okay|sure|absolutely|definitely|i approve|approved?|i agree|agreed|i confirm|confirmed?|sounds good|looks good|lgtm|go",
+  polite: "please|pls|thanks|thank you|cheers|ta|mate|great|perfect|fine|now|right now|right away|straight away|then",
+  all: "(?:all|both)(?: of)?(?: (?:it|this|these|those|them))?|the lot",
+  recommended: "(?:(?:all|both)(?: of)? )?(?:(?:the|your|these|those) )?recommend(?:ations?|ed (?:one|option)s?)" +
+    "|(?:what|as) you recommend(?:ed)?|as recommended",
+  it: "(?:it|this|that|these|those|them)(?: all| both)?",
+  // The only condition that counts, and only right after an action on a PR merge, which waits for its checks anyway.
+  green: "(?:when|once|after|as soon as) (?:(?:(?:it s|its|it is|they re|they are|everything s|everything is) )?(?:all )?green" +
+    "|(?:all )?(?:the )?(?:checks|tests|ci) (?:pass|passes|have passed|has passed|(?:are|is) (?:all )?green))",
+};
+// The only steps read this way, with the verbs he may use for each. Any other step, or one with more words, is not.
+const EVERYDAY_STEPS = new Map(Object.entries({
+  "merge": "merge land ship",
+  "land": "merge land ship",
+  "ship": "ship",
+  "deploy": "deploy ship",
+  "release": "release ship",
+  "publish": "publish ship",
+  "install": "install",
+  "restart": "restart",
+  "update": "update",
+  "run": "run",
+  "fix": "fix",
+  "apply": "apply fix",
+  "implement": "implement fix",
+  "apply recommendations": "apply fix",
+  "fix recommendations": "apply fix",
+}));
+// An ask that mentions one of these keeps the stricter reader, which still takes a plain yes. Wide on purpose.
+const SENSITIVE_RE = new RegExp(String.raw`[$\u00a3\u20ac]|\b(?:buy|bought|pric|fees?\b|paid|pay|bill|charg|cost|spend|invoice|order(?:ing)?\b|plans?\b|dollar|aud\b|usd\b|dos(?:e|ing|age)|drug|treatment|diagnos|sign (?:in|on|up|off)|log (?:in|on)|sso\b|auth|access|role|key|token|cert|check(?:s|ing)? (?:optional|off)|rule|policy|public|shar(?:e|ing)|expos` +
+  String.raw`|loose|relax|weak|lower|ignor|skip|exempt|waiv|off\b|shut|kill|terminat|wip(?:e|ing)|eras|drop|purg|trash|reset|force|admin|mail)` +
+  String.raw`|purchas|subscri|billing|medic|guideline|prescri|clinic|patient|filter|guard|protect|signin|login|logon|permission|credential|secret|password|approv|bypass|overrid|disabl|deactivat|suspend|delet|remov|permanent|irreversib|destroy|truncat|overwrit|backup|back up|clean ?up`);
+const FRIENDLY_YES_RE = /[\u{1F44D}\u{1F44C}\u2705\u{1F64F}\u{1F642}\u{1F60A}\u{1F389}\u{1F3FB}-\u{1F3FF}\uFE0F]/gu;
+const MAX_EVERYDAY_WORDS = 20;
+
+/** The whole question is "Merge PR 12?", at most with "I recommend merging it." after it. Only then is it certain what "your
+ * recommendation" or "when green" is about. */
+function plainQuestion(ask: Pick<Ask, "target" | "question">, verbs: string[], realPr: boolean): boolean {
+  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+  const target = ask.target.trim();
+  const { refs } = prRefs(target);
+  const names = realPr || /^[\w./#-]+$/.test(target) ? [esc(target.toLowerCase())] : [];
+  if (realPr && refs.length === 1) {
+    const { repo, num } = refs[0];
+    names.push(`${repo ? `(?:${esc(repo)} )?` : ""}(?:pr )?#?${num}`, "(?:the|this) pr");
+    if (repo) names.push(esc(`${repo}#${num}`));
+  }
+  if (verbs.includes("fix")) names.push("(?:all )?(?:the |these |my )?(?:recommendations|findings|issues|fixes)");
+  const thing = [...names, "it", "this"].join("|");
+  const doing = verbs.map((v) => `${v.replace(/e$/, "")}[pn]?ing`).join("|");
+  const asked = ask.question.toLowerCase().replace(/[ \n]+/g, " ").replace(/^ | $/g, "");
+  return new RegExp(`^(?:(?:shall|should|can) i |ok to )?(?:${verbs.join("|")}) (?:${thing})(?: now)?\\?` +
+    `(?: (?:i recommend (?:it|yes|(?:${doing}) (?:${thing}))|recommended: yes)\\.?)?$`).test(asked);
+}
+
+/** A yes in everyday words to an ordinary ask: every word belongs to an EVERYDAY piece, a verb of its step, or its one PR.
+ * The caller has checked that it is a direct reply to this ask. */
+export function everydayYes(text: string, ask: Pick<Ask, "hardLine" | "target" | "step" | "question">): boolean {
+  const { target, step, question } = ask;
+  if (text.length > 400 || text.includes("@") || [target, step, question].some((x) => x.length > MAX_RULE_TEXT_LEN)) return false;
+  const verbs = EVERYDAY_STEPS.get(norm(step).split(" ").filter((w) => !["pr", "pull", "request", "number"].includes(w)).join(" "))?.split(" ");
+  // Target and step both ways round, so "target=backup-bucket step=delete" is a hard line here as it is in ai-rules.
+  const wholeAsk = `${target} ${step} ${target} ${question}`;
+  if (!verbs || hardLineOf(ask) || hardLineOf({ ...ask, question: `${target} ${question}` }) || shortRules(ask)
+    || SENSITIVE_RE.test(`${wholeAsk} ${norm(wholeAsk)}`.toLowerCase())
+    || /[^\x00-\x7f]/.test((wholeAsk.match(/\p{L}/gu) ?? []).join(""))) return false;   // look-alike letters could hide a word
+  const e = EVERYDAY;
+  const { refs, rest, ambiguous } = prRefs(target);
+  const realPr = refs.length > 0 && !ambiguous && norm(rest) === "";
+  const thing = `(?:${e.recommended}|${e.all}|${e.it})`;
+  // "Merge all of them" says more than an ask about one thing, so beside such a verb "all" stands only in "merge them all".
+  const ours = verbs.includes("fix") ? thing : `(?:${e.recommended}|${e.it})`;
+  const clauses = [`(?:go ahead|proceed)(?: with ${thing})?`, `go (?:with|for) ${thing}`, `do ${thing}`,
+    `(?:${verbs.join("|")})(?: (?:${ours}|@))?`];
+  const when = realPr && verbs.includes("land") ? `(?:(?: (?:${e.polite}))*(?: (?:and )?${e.green})+)?` : "";
+  const begin = `(?:${e.assent})(?:(?: (?:${e.polite}))* (?:to )?(?:${e.recommended}|${e.all}))?|(?:${clauses.join("|")})${when}`;
+  const whole = new RegExp(`^(?:(?:${e.polite}) )*(?:${begin})` +
+    `(?: (?:and (?:then )?)?(?:${begin}|(?:carry on|continue)(?: with ${thing})?)| (?:${e.polite}))*$`);
+  let said = text.replace(FRIENDLY_YES_RE, " ").replace(/[\u2018\u2019]/g, "'").replace(/[\u2013\u2014]/g, "-");
+  if (QUOTE_RE.test(text) || /(?<![A-Za-z])'|'(?![A-Za-z])/.test(said)) return false;   // quoted words aren't his own yes; "that's" is fine
+  if (realPr && refs.length === 1) {   // the only thing he may name: "PR 12", "#12" or "the PR"
+    const { num } = refs[0];
+    said = said.replace(new RegExp(`(?<![\\w/#.-])(?:(?:PR )?#${num}|PR ${num}|(?:the|this) PR)(?![\\w/#-]|\\.\\w)`, "gi"), "@");
+  }
+  if (!/^[A-Za-z@ \t\n\r\f\v,.!'-]+$/.test(said)) return false;   // a digit, "?", a quote mark or any other sign is not plain wording
+  const line = said.toLowerCase().replace(/[^a-z@]+/g, " ").trim();
+  if (line.split(" ").length > MAX_EVERYDAY_WORDS || !whole.test(line)) return false;
+  if (/\bboth\b/.test(line) && (refs.length || rest.split(/[,;&+|\n]|\band\b/).filter((x) => x.trim()).length) !== 2) return false;
+  return !(line.includes("recommend") || new RegExp(e.green).test(line)) || plainQuestion(ask, verbs, realPr);
+}
+
 /**
  * True when a later reply to an approved ask takes it back. Only a thank-you or a plain repeat of the yes keeps it
  * ("thanks", "👍", "yes, merge it"); anything else ("ok, I changed my mind", "ok revert it") withdraws it.
  */
-export function withdraws(text: string, ask: Pick<Ask, "target" | "step" | "question">): boolean {
+export function withdraws(text: string, ask: Pick<Ask, "target" | "step" | "question"> & { hardLine?: string | null }): boolean {
   if (onlyCourtesy(text)) return false;
+  // A plain everyday yes repeats the yes; one with a condition, or that opens with an order, takes it back as before.
+  const n = norm(text);
+  if (new RegExp(`^(?!go\\b)(?:${EVERYDAY.assent})\\b`).test(n) && !new RegExp(EVERYDAY.green).test(n)
+    && !explicitTargetConflict(text, ask) && everydayYes(text, { hardLine: null, ...ask })) return false;
   const t = withoutCourtesy(text, ask, true);
   const plainYes = affirmative(t, `${ask.target} ${ask.step}`) && isPlainApproval(t, ask)
     && !explicitTargetConflict(t, ask) && !recipientConflict(t, ask);
@@ -730,7 +836,7 @@ export function checkTelegramSource(ev: OwnerEvent, ask: Ask, ownerIds: Set<stri
   // Telegram dates are whole seconds; the ask time is the ask message's own Telegram date, so compare like for like.
   if (ev.sentAtMs <= ask.askedAtMs) throw new Declined("before-request");
   if (ev.sentAtMs > nowMs + SKEW_MS) throw new Declined("bad-time");
-  if (nowMs - ev.sentAtMs > MAX_ANSWER_AGE_MS) throw new Declined("stale-answer");
+  if (nowMs - ev.sentAtMs > (shortRules(ask) || !/[a-z]/.test(norm(ev.text)) ? MAX_ANSWER_AGE_MS : RECORD_TTL_MS)) throw new Declined("stale-answer");
   if (ask.expiresAtMs !== undefined && (!Number.isFinite(ask.expiresAtMs) || nowMs > ask.expiresAtMs)) {
     throw new Declined("request-expired");
   }
@@ -741,6 +847,44 @@ export function checkTelegramSource(ev: OwnerEvent, ask: Ask, ownerIds: Set<stri
       ownerOnly([ev.text, ask.question], [ask.target, ask.step])) throw new Declined("estop-josh-only");
 }
 
+// Deletes, spending, keys, clinical and patient matters, guards, stops and messages. Shared with ai-rules channel_approval.py.
+const NEEDS_REPLY_RE = /\b(?:delet|purg|drop|wip(?:e|ing)|eras|empt(?:y|ie)|undone|destroy|spend|pay(?:s|ment|ing)?\b|buy|purchas|cost|billing|password|secret|token|keys?\b|credential|clinical|patient|guards?\b|filter|estop|emergency|send|email|mail|publish|public\b)/;
+const SEVERAL_PARTS_RE = / (?:and|then|plus) /;
+const spoken = (x: string) => norm(x.replace(/[,;&+|]/g, " and "));
+/** The words of a step that say what is done: "restart-clear-cache" to the worker is restart, clear and cache. */
+function stepWords(ask: Pick<Ask, "target" | "step">): string[] {
+  const words = norm(ask.step).split(" ").filter((w) => !["pr", "pull", "request", "number"].includes(w));
+  if (EVERYDAY_STEPS.has(words.join(" "))) return words.slice(0, 1);   // "apply recommendations" is one action
+  const other = new Set([...norm(ask.target).split(" "), "it", "the", "then", "and", "plus", "or", "to", "on", "in", "of", "for", "now"]);
+  return words.filter((w) => !other.has(w));
+}
+/** An ask his yes answers only by Reply: one with several parts, or that touches what he keeps for his own words. Wide on
+ * purpose, as the agent may not have marked it: every word list here that means more care counts. */
+export function needsReply(ask: Pick<Ask, "target" | "step" | "question"> & { hardLine?: string | null }): boolean {
+  const { target, step, question } = ask;
+  const whole = `${target} ${step} ${target} ${question}`;
+  const marked = { hardLine: null, ...ask };
+  return SEVERAL_PARTS_RE.test(` ${spoken(step)} | ${spoken(target)} `) || stepWords(ask).length > 1
+    || NEEDS_REPLY_RE.test(norm(whole)) || SENSITIVE_RE.test(`${whole} ${norm(whole)}`.toLowerCase()) || shortRules(marked)
+    || Boolean(hardLineOf(marked) || hardLineOf({ ...marked, question: `${target} ${question}` }))
+    || /[^\x00-\x7f]/.test((whole.match(/\p{L}/gu) ?? []).join(""));   // look-alike letters could hide a word
+}
+
+/** "yes, restart it" to an ask to restart and clear the cache names part of the step. Josh, 31 Dec 2026: "a yes to part of a
+ * request approves only that part", and a record covers its whole step, so such a yes approves nothing here. */
+export function namesOnlyPart(text: string, ask: Pick<Ask, "target" | "step">): boolean {
+  const said = new Set(norm(text).split(" "));
+  const words = stepWords(ask);
+  if (words.some((w) => said.has(w)) && !words.every((w) => said.has(w))) return true;
+  // The step, and what it acts on ("web-and-worker"), alike.
+  return [ask.step, ask.target].some((whole) => {
+    const parts = spoken(whole).split(SEVERAL_PARTS_RE).map((p) => p.split(" ").filter((w) => !["it", "the", "then"].includes(w)));
+    // Fails closed: once he names any of it he must name every half, by a word the others don't share.
+    const named = parts.filter((p, i) => p.some((w) => said.has(w) && !parts.some((q, j) => j !== i && q.includes(w)))).length;
+    return parts.length > 1 && parts.flat().some((w) => said.has(w)) && named < parts.length;
+  });
+}
+
 /** check_event for Telegram. Returns "low" | "hard_line" or throws Declined. */
 export function checkTelegramEvent(ev: OwnerEvent, ask: Ask, ownerIds: Set<string>, nowMs: number): "low" | "hard_line" {
   checkTelegramSource(ev, ask, ownerIds, nowMs);
@@ -749,19 +893,29 @@ export function checkTelegramEvent(ev: OwnerEvent, ask: Ask, ownerIds: Set<strin
   const hard = hardLineOf(ask);
   if (hard && !HARD_LINES.has(hard)) throw new Declined("unknown-hard-line");
   const directReply = Boolean(ev.replyTo && ev.replyTo === ask.requestId);
-  const text = directReply ? withoutCourtesy(ev.text, ask, Boolean(hard)) : ev.text;
+  const pendingCount = ask.pendingCount ?? 1;
+  // Josh, 31 Dec 2026: "My yes counts without pressing Reply when only one request is waiting ... Hard lines still need
+  // my typed words." An emoji alone says nothing by itself, so it still needs a Reply.
+  // An ask that touches what he keeps for his own words also needs one, even when its agent didn't mark it as a hard line.
+  const linked = directReply || (!hard && !ev.replyTo && pendingCount === 1 && /[a-z]/.test(norm(ev.text))
+    && !needsReply(ask));
+  if (namesOnlyPart(ev.text, ask)) throw new Declined("names-only-part");
+  if (linked && everydayYes(ev.text, ask)) {
+    if (explicitTargetConflict(ev.text, ask)) throw new Declined("target-mismatch");
+    return "low";
+  }
+  const text = linked ? withoutCourtesy(ev.text, ask, Boolean(hard)) : ev.text;
   if (!affirmative(text, `${ask.target} ${ask.step}`)) throw new Declined("not-affirmative");
   if (explicitTargetConflict(text, ask) || recipientConflict(text, ask)) throw new Declined("target-mismatch");
   if (hard && nonAsciiLetters(text)) throw new Declined("hard-line-needs-explicit-words");
   // Only a direct reply proves he saw the question, so only then may its words count as plain approval wording.
   const shown = directReply ? ask : { ...ask, question: "" };
   if (!isPlainApproval(text, shown, Boolean(hard))) throw new Declined(hard ? "hard-line-needs-explicit-words" : "not-affirmative");
-  const pendingCount = ask.pendingCount ?? 1;
   const named = hard ? namesHardLineAction(text, ask) : namesTheAction(text, ask, pendingCount === 1);
   if (hard && !named) throw new Declined("hard-line-needs-explicit-words");
   if (pendingCount > 1 && !directReply && !named) throw new Declined("ambiguous-pending");
-  if (isBareAffirmative(text) && !directReply) throw new Declined("bare-without-reply");
-  if (!directReply && !named) throw new Declined("not-linked-to-request");
+  if (isBareAffirmative(text) && !linked) throw new Declined("bare-without-reply");
+  if (!linked && !named) throw new Declined("not-linked-to-request");
   return hard ? "hard_line" : "low";
 }
 

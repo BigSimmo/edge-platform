@@ -34,6 +34,12 @@ function makeD1(db: DatabaseSync) {
   } as unknown as D1Database;
 }
 
+/** The notary answers a question itself before signing a yes typed without Reply; Telegram returns its copy of that question. */
+function telegramCopy(shown: Map<number, unknown>, init?: RequestInit): Response | null {
+  const note = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+  return note?.reply_parameters ? Response.json({ ok: true, result: { reply_to_message: shown.get(note.reply_parameters.message_id) } }) : null;
+}
+
 it("passes the shared approval phrase matrix identically to ai-rules", () => {
   const owner = String(MATRIX.synthetic_owner_id);
   const owners = new Set([owner]);
@@ -87,8 +93,8 @@ it("drives unlinked refusal and direct-reply target-mismatch matrix cases throug
   const intakeIds = new Set([
     "accept-please-merge-pr12-named",
     "accept-yes-restart-named",
-    "refuse-i-approve-unlinked",
-    "refuse-bare-yes-no-reply",
+    "accept-i-approve-only-one-waiting",
+    "accept-bare-yes-only-one-waiting",
     "refuse-two-pending-generic-step",
     "refuse-direct-reply-wrong-pr",
     "refuse-direct-reply-extra-pr",
@@ -132,16 +138,19 @@ it("drives unlinked refusal and direct-reply target-mismatch matrix cases throug
         NOTARY_SIGNING_KEY: seed,
         NOTARY_KEY_ID: "notary-matrix",
         NOTARY_BOTS: JSON.stringify({ [bot]: "hermes-cloud" }),
-        NOTARY_OWNER_TELEGRAM_IDS: String(owner),
+        NOTARY_OWNER_TELEGRAM_IDS: String(owner), NOTARY_YES_WITHOUT_REPLY: "on",
       };
       const pending: Promise<unknown>[] = [];
       const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p); }, passThroughOnException() {} } as unknown as ExecutionContext;
       let nextReply: unknown = { ok: true, result: [] };
-      globalThis.fetch = (async () => new Response(JSON.stringify(nextReply), {
+      const shown = new Map<number, unknown>();
+      globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => telegramCopy(shown, init) ?? new Response(JSON.stringify(nextReply), {
         status: 200, headers: { "content-type": "application/json", "content-length": "1" },
       })) as typeof fetch;
       const call = async (method: string, reply: unknown) => {
         nextReply = reply;
+        const seen = (reply as { result?: { message_id?: number } }).result;
+        if (seen?.message_id) shown.set(seen.message_id, seen);
         const res = await worker.fetch(new Request(`https://notary.example/bot${token}/${method}`, { method: "POST", body: "{}" }), env, ctx);
         await res.text();
         await Promise.all(pending.splice(0));
@@ -169,7 +178,7 @@ it("drives unlinked refusal and direct-reply target-mismatch matrix cases throug
         await call("sendMessage", { ok: true, result: ask2 });
       }
       const msg: Record<string, unknown> = {
-        message_id: 50 + i,
+        message_id: 11 + (c.pending_count === 2 ? 1 : 0),   // straight after the last question
         date: Math.floor((NOW_MS - 60_000) / 1000),
         chat: { id: owner, type: "private" },
         from: { id: owner, is_bot: false },
@@ -178,9 +187,8 @@ it("drives unlinked refusal and direct-reply target-mismatch matrix cases throug
       if (c.reply_to === "req1") msg.reply_to_message = askMsg;
       await call("getUpdates", { ok: true, result: [{ update_id: 500 + i, message: msg }] });
       const rows = db.prepare("SELECT record_json FROM approvals").all() as { record_json: string }[];
-      // Intake binds only direct replies, so a named answer that doesn't reply is refused here though the
-      // shared matrix accepts it at the rules level.
-      if (c.expect === "accept" && c.reply_to === "req1") {
+      // Typed without Reply, an answer binds only to the one ask waiting, and never to a hard line.
+      if (c.expect === "accept" && (c.reply_to === "req1" || c.risk === "low")) {
         assert.equal(rows.length, 1, c.id);
       } else {
         assert.equal(rows.length, 0, c.id);
@@ -193,7 +201,7 @@ it("drives unlinked refusal and direct-reply target-mismatch matrix cases throug
       NOTARY_SIGNING_KEY: seed,
       NOTARY_KEY_ID: "notary-matrix",
       NOTARY_BOTS: JSON.stringify({ [bot]: "hermes-cloud" }),
-      NOTARY_OWNER_TELEGRAM_IDS: String(owner),
+      NOTARY_OWNER_TELEGRAM_IDS: String(owner), NOTARY_YES_WITHOUT_REPLY: "on",
     };
     const pending: Promise<unknown>[] = [];
     const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p); }, passThroughOnException() {} } as unknown as ExecutionContext;
@@ -265,7 +273,7 @@ it("notaryWorker passes true open pending count and requires exact target for ha
   const db = new DatabaseSync(":memory:");
   const env: NotaryEnv = {
     OPS_DB: makeD1(db), NOTARY_SIGNING_KEY: seed, NOTARY_KEY_ID: "notary-hl",
-    NOTARY_BOTS: JSON.stringify({ [bot]: "hermes-cloud" }), NOTARY_OWNER_TELEGRAM_IDS: String(owner),
+    NOTARY_BOTS: JSON.stringify({ [bot]: "hermes-cloud" }), NOTARY_OWNER_TELEGRAM_IDS: String(owner), NOTARY_YES_WITHOUT_REPLY: "on",
   };
   const pending: Promise<unknown>[] = [];
   const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p); }, passThroughOnException() {} } as unknown as ExecutionContext;
@@ -317,7 +325,7 @@ it("notaryWorker passes true open pending count and requires exact target for ha
     }
     // Matching operation + exact target accepts the hard-line ask.
     await call("getUpdates", { ok: true, result: [{ update_id: 1002, message: {
-      message_id: 41, date: Math.floor((NOW_MS - 60_000) / 1000),
+      message_id: 69, date: Math.floor((NOW_MS - 60_000) / 1000),
       chat: { id: owner, type: "private" }, from: { id: owner, is_bot: false },
       text: "yes, send-mail for wa-mail", reply_to_message: hlAsk,
     } }] });
@@ -393,7 +401,7 @@ it("refuses look-alike targets, extra wording, contrary words, look-alike letter
   }
 });
 
-it("binds only a direct reply, so a deleted, edited or old ask catches no typed answer (review 25 Dec 2026)", async (t) => {
+it("a yes without Reply reaches only a question he was plainly shown last (review 25 Dec, Josh 31 Dec 2026)", async (t) => {
   t.mock.method(Date, "now", () => NOW_MS);
   const owner = Number(MATRIX.synthetic_owner_id);
   const bot = "1111111";
@@ -405,16 +413,19 @@ it("binds only a direct reply, so a deleted, edited or old ask catches no typed 
       const db = new DatabaseSync(":memory:");
       const env: NotaryEnv = {
         OPS_DB: makeD1(db), NOTARY_SIGNING_KEY: seed, NOTARY_KEY_ID: "notary-window",
-        NOTARY_BOTS: JSON.stringify({ [bot]: "hermes-cloud" }), NOTARY_OWNER_TELEGRAM_IDS: String(owner),
+        NOTARY_BOTS: JSON.stringify({ [bot]: "hermes-cloud" }), NOTARY_OWNER_TELEGRAM_IDS: String(owner), NOTARY_YES_WITHOUT_REPLY: "on",
       };
       const pending: Promise<unknown>[] = [];
       const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p); }, passThroughOnException() {} } as unknown as ExecutionContext;
       let nextReply: unknown = { ok: true, result: [] };
-      globalThis.fetch = (async () => new Response(JSON.stringify(nextReply), {
+      const shown = new Map<number, unknown>();
+      globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => telegramCopy(shown, init) ?? new Response(JSON.stringify(nextReply), {
         status: 200, headers: { "content-type": "application/json", "content-length": "1" },
       })) as typeof fetch;
       const call = async (method: string, reply: unknown) => {
         nextReply = reply;
+        const seen = (reply as { result?: { message_id?: number } }).result;
+        if (seen?.message_id) shown.set(seen.message_id, seen);
         const res = await worker.fetch(new Request(`https://notary.example/bot${token}/${method}`, { method: "POST", body: "{}" }), env, ctx);
         await res.text();
         await Promise.all(pending.splice(0));
@@ -448,17 +459,19 @@ it("binds only a direct reply, so a deleted, edited or old ask catches no typed 
         } });
       }
       const msg: Record<string, unknown> = {
-        message_id: 50, date: Math.floor((NOW_MS - 60_000) / 1000),
+        message_id: deleted ? 13 : extraAgeMs !== undefined ? 12 : 11, date: Math.floor((NOW_MS - 60_000) / 1000),
         chat: { id: owner, type: "private" }, from: { id: owner, is_bot: false }, text,
       };
       if (linked) msg.reply_to_message = editedAgeMs === undefined ? askMsg : { ...askMsg, edit_date: Math.floor((NOW_MS - editedAgeMs) / 1000) };
       await call("getUpdates", { ok: true, result: [{ update_id: 500, message: msg }] });
       return (db.prepare("SELECT record_json FROM approvals").all() as unknown[]).length;
     };
-    // An answer that doesn't reply binds to nothing, however fully it names the ask.
-    assert.equal(await run(2 * 60_000, "yes, restart prod-api", false), 0);
-    assert.equal(await run(2 * 60_000, "yes, restart it", false), 0);
-    assert.equal(await run(23 * 3600_000, "yes, restart prod-api", false), 0);
+    // Without Reply it answers the only ask waiting.
+    assert.equal(await run(2 * 60_000, "yes, restart prod-api", false), 1);
+    assert.equal(await run(2 * 60_000, "yes, restart it", false), 1);
+    assert.equal(await run(23 * 3600_000, "yes, restart prod-api", false), 1);
+    // Not when another ask is waiting, an old message was turned into the ask, or a different question was put since.
+    assert.equal(await run(5 * 60_000, "yes, restart prod-api", false, 2 * 60_000), 0);
     assert.equal(await run(23 * 3600_000, "yes, restart prod-api", false, undefined, 5 * 60_000), 0);
     assert.equal(await run(5 * 60_000, "yes, restart it", false, undefined, undefined, true), 0);
     // Direct replies sign, to fresh, old and edited asks.
@@ -509,8 +522,9 @@ it("a direct reply may carry courtesy around its yes, and nothing else changes (
     "yes go ahead and merge", "ok \u{1F44D}", "\u{1F44D}", "\u{1F44D}\u{1F3FD}", "yes merge PR 12 \u{1F642}", "yes, merge 12", "ok fine",
     "great, go ahead", "yes please, cheers", "yes merge pr-12, ty"]) {
     assert.equal(result(t, pr), "low", t);
-    assert.equal(result(t, pr, ""), "refused", `typed without Reply: ${t}`);
+    assert.equal(result(t, pr, ""), /[a-z]/i.test(t) ? "low" : "refused", `typed without Reply: ${t}`);
   }
+  for (const t of ["yes thanks", "lgtm", "ok fine", "great, go ahead"]) assert.equal(result(t, { ...pr, pendingCount: 2 }, ""), "refused", `two waiting: ${t}`);
   for (const t of ["yes, delete prod-db, thanks", "yes delete prod-db \u{1F44D}"]) assert.equal(result(t, db), "hard_line", t);
   // Courtesy never stands in for the target and operation on a hard line, or hides a no, a condition or another target.
   for (const t of ["\u{1F44D}", "lgtm", "yes, delete it", "yes, ship it", "yes delete prod-db and the backups"]) {
@@ -539,16 +553,19 @@ it("a thank-you after the yes withdraws nothing, and courtesy stays narrow (revi
       const db = new DatabaseSync(":memory:");
       const env: NotaryEnv = {
         OPS_DB: makeD1(db), NOTARY_SIGNING_KEY: seed, NOTARY_KEY_ID: "notary-courtesy",
-        NOTARY_BOTS: JSON.stringify({ [bot]: "hermes-cloud" }), NOTARY_OWNER_TELEGRAM_IDS: String(owner),
+        NOTARY_BOTS: JSON.stringify({ [bot]: "hermes-cloud" }), NOTARY_OWNER_TELEGRAM_IDS: String(owner), NOTARY_YES_WITHOUT_REPLY: "on",
       };
       const pending: Promise<unknown>[] = [];
       const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p); }, passThroughOnException() {} } as unknown as ExecutionContext;
       let nextReply: unknown = { ok: true, result: [] };
-      globalThis.fetch = (async () => new Response(JSON.stringify(nextReply), {
+      const shown = new Map<number, unknown>();
+      globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => telegramCopy(shown, init) ?? new Response(JSON.stringify(nextReply), {
         status: 200, headers: { "content-type": "application/json", "content-length": "1" },
       })) as typeof fetch;
       const call = async (method: string, reply: unknown) => {
         nextReply = reply;
+        const seen = (reply as { result?: { message_id?: number } }).result;
+        if (seen?.message_id) shown.set(seen.message_id, seen);
         const res = await worker.fetch(new Request(`https://notary.example/bot${token}/${method}`, { method: "POST", body: "{}" }), env, ctx);
         await res.text();
         await Promise.all(pending.splice(0));
@@ -643,7 +660,7 @@ it("a stop typed without Reply withdraws his yes from the last ten minutes (Josh
       const db = new DatabaseSync(":memory:");
       const env: NotaryEnv = {
         OPS_DB: makeD1(db), NOTARY_SIGNING_KEY: seed, NOTARY_KEY_ID: "notary-stop",
-        NOTARY_BOTS: JSON.stringify({ [bot]: "hermes-cloud" }), NOTARY_OWNER_TELEGRAM_IDS: String(owner),
+        NOTARY_BOTS: JSON.stringify({ [bot]: "hermes-cloud" }), NOTARY_OWNER_TELEGRAM_IDS: String(owner), NOTARY_YES_WITHOUT_REPLY: "on",
       };
       const pending: Promise<unknown>[] = [];
       const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p); }, passThroughOnException() {} } as unknown as ExecutionContext;

@@ -7,7 +7,7 @@ import { collectHealth } from "./health";
 import { buildEstateHealthSummary } from "./estateHealth";
 import {
   PayloadTooLargeError,
-  assertSafePublicUrl,
+  assertSafeReadUrl,
   checkObjectStoreSendPatientData,
   checkStoreSendPatientData,
   jsonResponse,
@@ -569,7 +569,7 @@ async function executeTool(
       if (typeof args.url !== "string" || !args.url.trim()) {
         throw new Error("url is required");
       }
-      const safeUrl = assertSafePublicUrl(args.url).toString();
+      const safeUrl = assertSafeReadUrl(args.url).toString();
       return await renderMarkdownText(env, safeUrl);
     }
 

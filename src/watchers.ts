@@ -3,7 +3,7 @@ import { ensureOpsSchema } from "./opsDb";
 import { renderMarkdownText } from "./browser";
 import { dispatchTelegramAlert } from "./alertBudget";
 import { sendTelegramAlert } from "./monitor";
-import { assertSafePublicUrl, redactSecrets } from "./security";
+import { assertSafeReadUrl, redactSecrets } from "./security";
 
 const WATCHER_TIMEOUT_MS = 10000;
 const MAX_WATCHER_BYTES = 2 * 1024 * 1024;
@@ -120,7 +120,7 @@ async function fetchWatcherContent(
   env: Env,
   rawUrl: string,
 ): Promise<{ status: number; text: string; via: "fetch" | "browser" }> {
-  const url = assertSafePublicUrl(rawUrl).toString();
+  const url = assertSafeReadUrl(rawUrl).toString();
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => controller.abort(), WATCHER_TIMEOUT_MS);
   let status = 0;
@@ -145,7 +145,7 @@ async function fetchWatcherContent(
         if (!location || hop === 3) {
           throw new Error(location ? "Too many redirects" : `HTTP ${resp.status} missing Location`);
         }
-        currentUrl = assertSafePublicUrl(new URL(location, currentUrl).toString()).toString();
+        currentUrl = assertSafeReadUrl(new URL(location, currentUrl).toString()).toString();
         continue;
       }
       break;
