@@ -791,6 +791,9 @@ export function checkTelegramSource(ev: OwnerEvent, ask: Ask, ownerIds: Set<stri
       ownerOnly([ev.text, ask.question], [ask.target, ask.step])) throw new Declined("estop-josh-only");
 }
 
+// Deletes, spending, keys, clinical and patient matters, guards, stops and messages. Shared with ai-rules channel_approval.py.
+const NEEDS_REPLY_RE = /\b(?:delet|purg|drop|wip(?:e|ing)|eras|destroy|spend|pay(?:s|ment|ing)?\b|buy|purchas|cost|billing|password|secret|token|keys?\b|credential|clinical|patient|guards?\b|filter|estop|emergency|send|email|mail|publish|public\b)/;
+
 /** check_event for Telegram. Returns "low" | "hard_line" or throws Declined. */
 export function checkTelegramEvent(ev: OwnerEvent, ask: Ask, ownerIds: Set<string>, nowMs: number): "low" | "hard_line" {
   checkTelegramSource(ev, ask, ownerIds, nowMs);
@@ -799,23 +802,28 @@ export function checkTelegramEvent(ev: OwnerEvent, ask: Ask, ownerIds: Set<strin
   const hard = hardLineOf(ask);
   if (hard && !HARD_LINES.has(hard)) throw new Declined("unknown-hard-line");
   const directReply = Boolean(ev.replyTo && ev.replyTo === ask.requestId);
-  if (directReply && everydayYes(ev.text, ask)) {
+  const pendingCount = ask.pendingCount ?? 1;
+  // Josh, 31 Dec 2026: "My yes counts without pressing Reply when only one request is waiting ... Hard lines still need
+  // my typed words." An emoji alone says nothing by itself, so it still needs a Reply.
+  // An ask that touches what he keeps for his own words also needs one, even when its agent didn't mark it as a hard line.
+  const linked = directReply || (!hard && !ev.replyTo && pendingCount === 1 && /[a-z]/.test(norm(ev.text))
+    && !NEEDS_REPLY_RE.test(norm(`${ask.target} ${ask.step} ${ask.question}`)));
+  if (linked && everydayYes(ev.text, ask)) {
     if (explicitTargetConflict(ev.text, ask)) throw new Declined("target-mismatch");
     return "low";
   }
-  const text = directReply ? withoutCourtesy(ev.text, ask, Boolean(hard)) : ev.text;
+  const text = linked ? withoutCourtesy(ev.text, ask, Boolean(hard)) : ev.text;
   if (!affirmative(text, `${ask.target} ${ask.step}`)) throw new Declined("not-affirmative");
   if (explicitTargetConflict(text, ask) || recipientConflict(text, ask)) throw new Declined("target-mismatch");
   if (hard && nonAsciiLetters(text)) throw new Declined("hard-line-needs-explicit-words");
   // Only a direct reply proves he saw the question, so only then may its words count as plain approval wording.
   const shown = directReply ? ask : { ...ask, question: "" };
   if (!isPlainApproval(text, shown, Boolean(hard))) throw new Declined(hard ? "hard-line-needs-explicit-words" : "not-affirmative");
-  const pendingCount = ask.pendingCount ?? 1;
   const named = hard ? namesHardLineAction(text, ask) : namesTheAction(text, ask, pendingCount === 1);
   if (hard && !named) throw new Declined("hard-line-needs-explicit-words");
   if (pendingCount > 1 && !directReply && !named) throw new Declined("ambiguous-pending");
-  if (isBareAffirmative(text) && !directReply) throw new Declined("bare-without-reply");
-  if (!directReply && !named) throw new Declined("not-linked-to-request");
+  if (isBareAffirmative(text) && !linked) throw new Declined("bare-without-reply");
+  if (!linked && !named) throw new Declined("not-linked-to-request");
   return hard ? "hard_line" : "low";
 }
 

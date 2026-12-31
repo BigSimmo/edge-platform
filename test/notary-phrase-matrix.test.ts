@@ -87,8 +87,8 @@ it("drives unlinked refusal and direct-reply target-mismatch matrix cases throug
   const intakeIds = new Set([
     "accept-please-merge-pr12-named",
     "accept-yes-restart-named",
-    "refuse-i-approve-unlinked",
-    "refuse-bare-yes-no-reply",
+    "accept-i-approve-only-one-waiting",
+    "accept-bare-yes-only-one-waiting",
     "refuse-two-pending-generic-step",
     "refuse-direct-reply-wrong-pr",
     "refuse-direct-reply-extra-pr",
@@ -178,9 +178,8 @@ it("drives unlinked refusal and direct-reply target-mismatch matrix cases throug
       if (c.reply_to === "req1") msg.reply_to_message = askMsg;
       await call("getUpdates", { ok: true, result: [{ update_id: 500 + i, message: msg }] });
       const rows = db.prepare("SELECT record_json FROM approvals").all() as { record_json: string }[];
-      // Intake binds only direct replies, so a named answer that doesn't reply is refused here though the
-      // shared matrix accepts it at the rules level.
-      if (c.expect === "accept" && c.reply_to === "req1") {
+      // Typed without Reply, an answer binds only to the one ask waiting, and never to a hard line.
+      if (c.expect === "accept" && (c.reply_to === "req1" || c.risk === "low")) {
         assert.equal(rows.length, 1, c.id);
       } else {
         assert.equal(rows.length, 0, c.id);
@@ -393,7 +392,7 @@ it("refuses look-alike targets, extra wording, contrary words, look-alike letter
   }
 });
 
-it("binds only a direct reply, so a deleted, edited or old ask catches no typed answer (review 25 Dec 2026)", async (t) => {
+it("a yes without Reply reaches only a question he was plainly shown last (review 25 Dec, Josh 31 Dec 2026)", async (t) => {
   t.mock.method(Date, "now", () => NOW_MS);
   const owner = Number(MATRIX.synthetic_owner_id);
   const bot = "1111111";
@@ -455,10 +454,12 @@ it("binds only a direct reply, so a deleted, edited or old ask catches no typed 
       await call("getUpdates", { ok: true, result: [{ update_id: 500, message: msg }] });
       return (db.prepare("SELECT record_json FROM approvals").all() as unknown[]).length;
     };
-    // An answer that doesn't reply binds to nothing, however fully it names the ask.
-    assert.equal(await run(2 * 60_000, "yes, restart prod-api", false), 0);
-    assert.equal(await run(2 * 60_000, "yes, restart it", false), 0);
-    assert.equal(await run(23 * 3600_000, "yes, restart prod-api", false), 0);
+    // Without Reply it answers the only ask waiting.
+    assert.equal(await run(2 * 60_000, "yes, restart prod-api", false), 1);
+    assert.equal(await run(2 * 60_000, "yes, restart it", false), 1);
+    assert.equal(await run(23 * 3600_000, "yes, restart prod-api", false), 1);
+    // Not when another ask is waiting, an old message was turned into the ask, or a different question was put since.
+    assert.equal(await run(5 * 60_000, "yes, restart prod-api", false, 2 * 60_000), 0);
     assert.equal(await run(23 * 3600_000, "yes, restart prod-api", false, undefined, 5 * 60_000), 0);
     assert.equal(await run(5 * 60_000, "yes, restart it", false, undefined, undefined, true), 0);
     // Direct replies sign, to fresh, old and edited asks.
@@ -509,8 +510,9 @@ it("a direct reply may carry courtesy around its yes, and nothing else changes (
     "yes go ahead and merge", "ok \u{1F44D}", "\u{1F44D}", "\u{1F44D}\u{1F3FD}", "yes merge PR 12 \u{1F642}", "yes, merge 12", "ok fine",
     "great, go ahead", "yes please, cheers", "yes merge pr-12, ty"]) {
     assert.equal(result(t, pr), "low", t);
-    assert.equal(result(t, pr, ""), "refused", `typed without Reply: ${t}`);
+    assert.equal(result(t, pr, ""), /[a-z]/i.test(t) ? "low" : "refused", `typed without Reply: ${t}`);
   }
+  for (const t of ["yes thanks", "lgtm", "ok fine", "great, go ahead"]) assert.equal(result(t, { ...pr, pendingCount: 2 }, ""), "refused", `two waiting: ${t}`);
   for (const t of ["yes, delete prod-db, thanks", "yes delete prod-db \u{1F44D}"]) assert.equal(result(t, db), "hard_line", t);
   // Courtesy never stands in for the target and operation on a hard line, or hides a no, a condition or another target.
   for (const t of ["\u{1F44D}", "lgtm", "yes, delete it", "yes, ship it", "yes delete prod-db and the backups"]) {

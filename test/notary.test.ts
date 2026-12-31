@@ -224,13 +224,15 @@ it("calls only api.telegram.org for allowlisted bots, rejects unknown bots with 
   } finally { known.restore(); }
 });
 
-it("a plain yes that replies to nothing is never signed (it could belong to anything)", async (t) => {
+it("a plain yes that replies to nothing answers only the one question waiting (Josh, 31 Dec 2026)", async (t) => {
   t.mock.method(Date, "now", () => T0 + 10_000);
   const n = setup();
   try {
+    await n.owner("yes");
+    assert.equal(n.records().length, 0, "nothing was asked");
     await n.ask(ASK);
     await n.owner("yes");
-    assert.equal(n.records().length, 0);
+    assert.equal(n.records().length, 1);
   } finally { n.restore(); }
 });
 
@@ -969,7 +971,8 @@ it("a yes in everyday words counts, and anything unclear does not (same table as
   const wrong = table.cases.filter((c) => read(c.reply, table.asks[c.ask], "req1") !== (c.expect === "yes" ? "low" : "no"));
   assert.deepEqual(wrong, []);
   const merge = table.asks.merge;
-  assert.equal(read("yes to all recommendations", merge), "no", "not a reply to the ask");
+  assert.equal(read("yes to all recommendations", merge), "low", "the only question waiting");
+  assert.equal(read("yes to all recommendations", merge, undefined, 2), "no", "not a reply, and two are waiting");
   assert.equal(read("yes merge it when green", merge, "req1", 2), "low");
   assert.equal(withdraws("yes, sounds good, carry on", merge), false, "a plain yes again takes nothing back");
   for (const said of ["yes merge it when green", "go ahead and ship it, carry on", "ok hold it"]) assert.equal(withdraws(said, merge), true, said);

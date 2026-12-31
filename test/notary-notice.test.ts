@@ -82,21 +82,87 @@ it("an accepted yes, a no, and ordinary chat bring no notice", async () => {
   assert.deepEqual(n.told, []);
 });
 
-it("a yes that is not a reply is explained once, as a reply to it, only while a question is waiting", async () => {
+it("a yes without Reply answers the only question waiting, and he is told which and how to undo it (Josh, 31 Dec 2026)", async () => {
   const n = setup();
   await n.ask();
   const yes = await n.say("yes");
+  assert.equal(n.count(), 1);
   assert.equal(n.told.length, 1);
   assert.deepEqual([n.told[0].chatId, n.told[0].replyTo], [String(OWNER), yes.message.message_id]);
-  assert.match(n.last(), /couldn't accept that message, so it didn't approve anything\. Please reply directly to the question/);
+  assert.match(n.last(), /Taken as your yes to: Restart the docling worker on the VM\?\n\(restart docling-worker\)\n.*"no"/);
   await n.see("getUpdates", [yes]);
   assert.equal(n.told.length, 1, "the same update again says nothing more");
-  await n.say("yes", { message_id: 900, from: { id: Number(BOT) }, chat: { id: OWNER }, text: n.last() });
-  assert.match(n.last(), /not to this message/);
-  n.now += 61 * 60_000;
-  await n.say("yes");
-  assert.equal(n.told.length, 2, "an old question does not turn chat into a refused approval");
-  assert.equal(n.count(), 0);
+  await n.say("no");
+  assert.equal(n.count(), 0, "a no without Reply takes it back");
+});
+
+it("a yes without Reply counts for nothing when it could mean something else", async () => {
+  const SECOND = "Restart the relay on the VM?\nApproval ref: target=relay step=restart";
+  const two = setup();
+  const first = await two.ask();
+  await two.ask(SECOND);
+  const unclear = await two.say("yes");
+  assert.equal(two.count(), 0);
+  assert.match(two.last(), /More than one question is waiting/);
+  await two.say("yes", first);
+  assert.equal(two.count(), 1);
+  await two.see("getUpdates", [unclear]);
+  assert.equal(two.count(), 1, "fetched again later, it doesn't answer whichever question is left");
+
+  // The agent drops one of two questions before it collects his answer.
+  const dropped = setup();
+  await dropped.ask();
+  const gone = await dropped.ask(SECOND);
+  await dropped.see("editMessageText", { ...gone, text: "Never mind.", edit_date: dropped.now / 1000 + 1 });
+  await dropped.say("yes");
+  assert.equal(dropped.count(), 0);
+
+  // The bot has put something else to him since, by a new message or an edit.
+  for (const other of ["Want a summary?", "Reply yes to see the log."]) {
+    const chat = setup();
+    const ask = await chat.ask();
+    chat.now += 5000;
+    await chat.ask(other);
+    await chat.say("yes");
+    assert.equal(chat.count(), 0, other);
+    assert.match(chat.last(), /More than one question is waiting/);
+    await chat.say("yes", ask);
+    assert.equal(chat.count(), 1, "a Reply still counts");
+  }
+  // An old message turned into an ask, which he may not have noticed.
+  const old = setup();
+  const note = await old.ask("Morning.");
+  old.now += 3600_000;
+  await old.see("editMessageText", { ...note, text: ASK, edit_date: old.now / 1000 });
+  await old.say("yes");
+  assert.equal(old.count(), 0);
+
+  // Progress news is not a question; his answer still counts, however long the question has waited.
+  const news = setup();
+  await news.ask();
+  await news.ask("The backup has finished.");
+  news.now += 5 * 3600_000;
+  await news.say("yes, go ahead");
+  assert.equal(news.count(), 1);
+
+  // A reply to another message, a quote, a forward, an emoji alone and a hard line all need his Reply to the question.
+  const strict: [string, string, Msg][] = [
+    [ASK, "yes", { reply_to_message: { message_id: 5, from: { id: Number(BOT) }, chat: { id: OWNER }, text: "Morning." } }],
+    [ASK, "yes", { quote: { text: "x" } }],
+    [ASK, "yes", { external_reply: {} }],
+    [ASK, "yes", { forward_origin: { type: "user" } }],
+    [ASK, "\u{1F44D}", {}],
+    [ASK, "yes?", {}],
+    [ASK, "yes, restart the relay", {}],
+    ["Buy the extra storage purchase?\nApproval ref: target=storage step=purchase", "yes", {}],
+    ["Buy the extra storage purchase?\nApproval ref: target=storage step=purchase", "yes, purchase storage", {}],
+  ];
+  for (const [question, answer, extra] of strict) {
+    const n = setup();
+    await n.ask(question);
+    await n.say(answer, undefined, extra);
+    assert.equal(n.count(), 0, `${question.slice(0, 20)} / ${answer} / ${Object.keys(extra)}`);
+  }
 });
 
 it("each refusal gets its own plain reason and signs nothing", async () => {
@@ -242,7 +308,7 @@ it("he is not warned about one message when another answer to the same question 
   const n = setup();
   const open = await n.ask();
   n.now += 1000;
-  await n.see("getUpdates", [update(n, 801, "yes"), update(n, 802, "yes", open)]);
+  await n.see("getUpdates", [update(n, 801, "yes", open), update(n, 802, "yes", open)]);
   assert.equal(n.count(), 1);
   assert.deepEqual(n.told, []);
   const ask = await n.ask();

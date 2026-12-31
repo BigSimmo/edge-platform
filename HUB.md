@@ -220,7 +220,9 @@ the fixed upstream `api.telegram.org` unchanged. The notary reads the responses:
   more than 10 minutes before the notary sees it, and is a reply to the ask whose attached copy (sender, text, edit
   date) matches what the notary recorded. It is then checked with the `channel_approval` rules (affirmative, no
   negation, hard lines need typed words naming the action) and signed into one record in the `approvals` table,
-  valid from when he said it (1 hour, hard line 30 minutes). A direct reply to an ordinary ask may use everyday words
+  valid from when he said it (1 hour, hard line 30 minutes). A typed yes needs no Reply when
+  only one ask is waiting and the bot has asked nothing else since; hard lines and anything about deletes, spending, keys,
+  patients, guards, stops or messages still need one. A direct reply to an ordinary ask may use everyday words
   ("yes merge it when green"; `test/fixtures/everyday_yes_cases.json` lists what counts). A plain yes that replies to nothing is never signed.
 - Taking it back: editing the yes, or replying "no" to the same ask, deletes the record, marks the ask revoked and
   leaves a tombstone, so the original yes is never signed later even if it is fetched again (as far as the agent lets
