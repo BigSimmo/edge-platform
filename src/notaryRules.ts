@@ -801,12 +801,15 @@ export function needsReply(ask: Pick<Ask, "target" | "step" | "question">): bool
 
 /** "yes, restart it" to an ask to restart and clear the cache names part of the step. Josh, 31 Dec 2026: "a yes to part of a
  * request approves only that part", and a record covers its whole step, so such a yes approves nothing here. */
-export function namesOnlyPart(text: string, step: string): boolean {
+export function namesOnlyPart(text: string, ask: Pick<Ask, "target" | "step">): boolean {
   const said = new Set(norm(text).split(" "));
-  const parts = norm(step).split(SEVERAL_PARTS_RE).map((p) => p.split(" ").filter((w) => !["it", "the", "then"].includes(w)));
-  // Fails closed: once he names any of it he must name every half, by a word the others don't share.
-  const named = parts.filter((p, i) => p.some((w) => said.has(w) && !parts.some((q, j) => j !== i && q.includes(w)))).length;
-  return parts.length > 1 && parts.flat().some((w) => said.has(w)) && named < parts.length;
+  // The step, and what it acts on ("web-and-worker"), alike.
+  return [ask.step, ask.target].some((whole) => {
+    const parts = norm(whole).split(SEVERAL_PARTS_RE).map((p) => p.split(" ").filter((w) => !["it", "the", "then"].includes(w)));
+    // Fails closed: once he names any of it he must name every half, by a word the others don't share.
+    const named = parts.filter((p, i) => p.some((w) => said.has(w) && !parts.some((q, j) => j !== i && q.includes(w)))).length;
+    return parts.length > 1 && parts.flat().some((w) => said.has(w)) && named < parts.length;
+  });
 }
 
 /** check_event for Telegram. Returns "low" | "hard_line" or throws Declined. */
@@ -823,7 +826,7 @@ export function checkTelegramEvent(ev: OwnerEvent, ask: Ask, ownerIds: Set<strin
   // An ask that touches what he keeps for his own words also needs one, even when its agent didn't mark it as a hard line.
   const linked = directReply || (!hard && !ev.replyTo && pendingCount === 1 && /[a-z]/.test(norm(ev.text))
     && !needsReply(ask));
-  if (namesOnlyPart(ev.text, ask.step)) throw new Declined("names-only-part");
+  if (namesOnlyPart(ev.text, ask)) throw new Declined("names-only-part");
   if (linked && everydayYes(ev.text, ask)) {
     if (explicitTargetConflict(ev.text, ask)) throw new Declined("target-mismatch");
     return "low";

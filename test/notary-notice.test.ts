@@ -381,6 +381,34 @@ it("an edit is recorded before it goes out, so an answer can't overtake it, and 
   assert.ok(!codes.some((c) => c.includes("pending")) && codes.includes(`other-message:${note.message_id}`));
   await done.say("yes");
   assert.equal(done.count(), 0);
+  // The reviewer's case (31 Dec): shown before he answered, read after. Telegram's time decides, not ours.
+  const late = async (editDate: number | undefined) => {
+    const n = setup();
+    const earlier = await n.ask("Morning.");
+    n.now += 1000;
+    await n.ask();
+    n.now += 2000;
+    const shownAt = editDate === undefined ? undefined : n.now / 1000 + editDate;
+    let answer: (r: Response) => void = () => undefined;
+    t.mock.method(Date, "now", () => n.now);
+    t.mock.method(globalThis, "fetch", (() => new Promise<Response>((r) => { answer = r; })) as typeof fetch);
+    const pending: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => { pending.push(p); } } as unknown as ExecutionContext;
+    const editing = worker.fetch(new Request(`https://notary.example/bot${BOT}:${TOKEN}/editMessageText`), n.env, ctx);
+    await new Promise((r) => setTimeout(r, 20));
+    n.now += 6000;
+    const yes = { update_id: 900, message: { message_id: earlier.message_id + 2, date: n.now / 1000, chat: { id: OWNER, type: "private" },
+      from: { id: OWNER, is_bot: false }, text: "yes" } };
+    n.now += 5000;
+    answer(json({ ok: true, result: { ...earlier, text: "Shall I show the logs?", ...(shownAt === undefined ? {} : { edit_date: shownAt }) } }));
+    await editing;
+    await Promise.all(pending);
+    await n.see("getUpdates", [yes]);
+    return n.count();
+  };
+  assert.equal(await late(1), 0, "edited before he answered");
+  assert.equal(await late(undefined), 0, "no time given, so the pending record stays");
+  assert.equal(await late(9), 1, "edited after he answered");
   // No record, no edit.
   const down = setup();
   await down.ask();
