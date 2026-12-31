@@ -3,6 +3,7 @@
  * and fails closed on library_off, searched:false, HTML login pages, or a slow Paperclip list.
  * Notes stay content-free: never query text, titles, or result snippets.
  */
+import { readStopGate } from "./estop";
 import { resolveSecret } from "./security";
 import type { Env, ProbeResult } from "./types";
 
@@ -227,6 +228,12 @@ export async function runFunctionalProbes(env: Env): Promise<ProbeResult[]> {
   if (await paperclipReadConfigured(env)) jobs.push(probePaperclipRead(env));
   if (env.PUBLIC_RAG_SEARCH) jobs.push(probePublicRagSearch(env));
   if (env.GATEWAY_READS) jobs.push(probePrivateLibrarySearch(env));
-  const [results, signIns] = await Promise.all([Promise.all(jobs), typeof env.GATEWAY_READS?.connections === "function" ? probeSignIns(env) : []]);
+  const [results, signIns] = await Promise.all([Promise.all(jobs), mayCheckSignIns(env).then((may) => (may ? probeSignIns(env) : []))]);
   return [...results, ...signIns];
+}
+
+/** A check can renew a sign-in and save it, so it waits while the emergency stop is on or can't be read. */
+async function mayCheckSignIns(env: Env): Promise<boolean> {
+  if (typeof env.GATEWAY_READS?.connections !== "function") return false;
+  return readStopGate(env).then((stop) => !stop.stopped && !stop.corrupt, () => false);
 }

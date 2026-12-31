@@ -88,7 +88,8 @@ describe("functional synthetic probes", () => {
   });
 
   it("names the sign-in that dropped, and calls none broken when the check can't run", async () => {
-    const ask = (connections: () => unknown) => runFunctionalProbes({ GATEWAY_READS: { searchLibrary: async () => ({ state: "ok", items: [] }), connections } } as unknown as Env)
+    let recent: string | null = null;
+    const ask = (connections: () => unknown) => runFunctionalProbes({ OAUTH_KV: { get: async () => null }, HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => recent }) }, GATEWAY_READS: { searchLibrary: async () => ({ state: "ok", items: [] }), connections } } as unknown as Env)
       .then((rows) => Object.fromEntries(rows.filter((r) => r.target.startsWith("my-")).map((r) => [r.target, r.error])));
     const ok = { state: "ok" };
     assert.deepEqual(await ask(async () => ({
@@ -102,5 +103,7 @@ describe("functional synthetic probes", () => {
     for (const empty of [null, {}, { state: "unavailable" }, { mail: {}, calendars: {}, todos: { state: "unavailable" } }]) {
       assert.deepEqual(await ask(async () => empty), { "my-sign-ins": "The gateway's answer could not be read" });
     }
+    recent = "just-pressed";
+    assert.deepEqual(await ask(async () => assert.fail("asked during an emergency stop")), {});
   });
 });
