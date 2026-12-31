@@ -66,13 +66,13 @@ describe("the PC being off is a pause", () => {
   });
 
   it("fills in a missing start time and replaces a damaged record", async () => {
-    for (const bad of ['{"off":true,"returns":[]}', "{broken"]) {
+    for (const bad of ['{"off":true,"returns":[]}', "{broken", '{"off":true,"since":1e300,"returns":[1e300]}', `{"off":true,"since":${T0 + 60 * MIN},"returns":[]}`]) {
       const { env, m } = setup();
       m.set("pc-pause:v2", bad);
       assert.equal((await pausedPcTargets(env, probes(off), T0)).length, 3);
-      assert.equal(await pcOffSince(env), T0);
+      assert.equal(await pcOffSince(env, T0), T0);
       await pausedPcTargets(env, probes(off), T0 + 5 * MIN);
-      assert.equal(await pcOffSince(env), T0);
+      assert.equal(await pcOffSince(env, T0 + 5 * MIN), T0);
     }
   });
 
@@ -82,10 +82,10 @@ describe("the PC being off is a pause", () => {
     await pausedPcTargets(env, faulty, T0);
     assert.equal(await pcOffSince(env), null);
     await pausedPcTargets(env, probes(off), T0 + 60 * MIN);
-    assert.equal(await pcOffSince(env), T0 + 60 * MIN);
+    assert.equal(await pcOffSince(env, T0 + 60 * MIN), T0 + 60 * MIN);
     await pausedPcTargets(env, faulty, T0 + 120 * MIN);
     assert.equal(await pcOffSince(env), null);
     await pausedPcTargets(env, probes(off), T0 + 180 * MIN);
-    assert.equal(await pcOffSince(env), T0 + 180 * MIN);
+    assert.equal(await pcOffSince(env, T0 + 180 * MIN), T0 + 180 * MIN);
   });
 });

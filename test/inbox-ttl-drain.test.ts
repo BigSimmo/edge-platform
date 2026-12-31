@@ -192,6 +192,20 @@ describe("Edge Hub 48h inbox TTL drain", () => {
     const report = await f.step(OFF, 30);
     assert.deepEqual([report.pcOff, report.pcOn], [false, true]);
     assert.deepEqual(f.events("pc-link"), ["open"]);
+    // Once that check-in is old the PC counts as off again, from the check-in and not from the first outage.
+    seenMin = 30 + DAY;
+    await f.step(OFF, 31 + DAY);
+    const aged = await f.step(OFF, 90 + DAY);
+    assert.deepEqual([aged.pcOff, aged.pcOn, aged.pcOffSince], [true, false, new Date(f.t0 + seenMin * 60_000).toISOString()]);
+    assert.deepEqual(f.events("pc-off-day"), []);
+    await f.step(OFF, 30 + 2 * DAY);
+    assert.deepEqual(f.events("pc-off-day"), ["open"]);
+  });
+
+  it("an impossible saved time doesn't break the health report", async () => {
+    const f = pcFixture();
+    await f.oauthKv.put("pc-pause:v2", '{"off":true,"since":1e300,"returns":[]}');
+    assert.equal((await f.step(OFF, 0)).pcOffSince, null);
   });
 
   it("an old mail failure doesn't hide stalled mail commands", async () => {

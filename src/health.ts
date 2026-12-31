@@ -460,10 +460,14 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
   const pcRows = pcLinkRows.filter((m) => !["stale", "unknown"].includes(observedMonitorStatus(m, nowMs))).map(sample);
   const answers = pcAnswers(pcRows);
   const unreachable = pcIsOff(pcRows);
-  const offSince = unreachable ? await pcOffSince(env) : null;
+  const quietSince = unreachable ? await pcOffSince(env, nowMs) : null;
   // A PC agent checking in with the Hub well after everything went quiet: the PC is on and only its link is down.
-  const checkedIn = offSince !== null && [...checkins].some(([name, c]) =>
-    name.endsWith("local") && c.fresh && Date.parse(c.lastCheckinAt) - offSince >= PC_CHECKIN_AFTER_MS);
+  const checkinsSince = quietSince === null ? [] : [...checkins]
+    .map(([name, c]) => ({ name, fresh: c.fresh, at: Date.parse(c.lastCheckinAt) }))
+    .filter((c) => c.name.endsWith("local") && c.at - quietSince >= PC_CHECKIN_AFTER_MS && c.at <= nowMs);
+  const checkedIn = checkinsSince.some((c) => c.fresh);
+  // The PC was on at its last check-in, so the day counts from there, also once that check-in is old.
+  const offSince = quietSince === null ? null : Math.max(quietSince, ...checkinsSince.map((c) => c.at));
   const pcOff = unreachable && !checkedIn;
   return {
     ok: problems.length === 0,
