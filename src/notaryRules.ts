@@ -14,23 +14,21 @@ export function recordTtlMs(risk: "low" | "hard_line", ask: Pick<Ask, "hardLine"
   return shortLife(ask) || !typedYes(words, ask, risk === "hard_line") ? (risk === "hard_line" ? HARD_TTL_MS : LOW_TTL_MS) : RECORD_TTL_MS;
 }
 // Josh, 31 Dec 2026 21:41 AWST: "My yes to a PC admin command lasts 24 hours instead of 15 minutes, for the exact command I was
-// shown, without disk and boot commands." The PC refuses disk, boot, encryption and recovery commands by phone itself; this is
-// a second line, matched wide on purpose: a match, or a command that can't be read here, only means the shorter life.
+// shown, without disk and boot commands." An allowed list, because no list of bad words catches every disk or boot command: only
+// starting, restarting or looking at one plainly named service, shown in the PC's own fixed layout. All else keeps the short life.
 const ADMIN_TARGET_RE = /^admin-request:(?:[0-9a-f]{8}:)?[0-9a-f]{64}$/;
-const DISK_OR_BOOT_RE = /disk|partition|volume|format|boot|bcd|bitlocker|managebde|reagent|recover|cipher|vssadmin|wbadmin|shadow|restore|wipe|shred|mkfs|systemreset|physicaldrive|storagepool|encodedcommand|base64/;
-const DISK_SIGN_RE = /\bdd\b|\/dev\/|[\\/]{2}[.?][\\/]|\s[-\/]e(?:nc?)?\s/i;
-// "Stop-Service x" and "-ErrorAction Stop" are ordinary PowerShell, not the emergency stop. What they act on is still read.
-const ORDINARY_STOP_RE = /\bStop-(?:Service|Process|ScheduledTask)\b|-(?:ErrorAction|EA)[ :]+["']?Stop\b/gi;
+const DAY_COMMAND_RE = new RegExp(String.raw`^Run this admin command on the PC\?\n(?:Asked by [A-Za-z0-9 _.-]{1,60}\n)?` +
+  String.raw`(?:(?:Start|Restart|Get)-Service(?: -Name)?|(?:sc|net)\.exe start) ([A-Za-z][A-Za-z0-9_-]{0,60}|"[A-Za-z][A-Za-z0-9_ -]{0,60}"|'[A-Za-z][A-Za-z0-9_ -]{0,60}')(?: -ErrorAction Stop)?` +
+  String.raw`\nTo approve: swipe left on this message to reply, then type yes\.$`);
+const GUARD_NAME_RE = /guard|bitlocker|bde|vss|backup|recover|disk|boot|crypt|tpm/;
 const isAdminRun = (step: string) => /^admin-run(?::|$)/.test(step);
 /** An ask whose yes keeps the short life: all that shortRules names, but for the one exact admin command he was shown. */
 function shortLife(ask: Pick<Ask, "hardLine" | "target" | "step" | "question">): boolean {
   if (!isAdminRun(ask.step)) return shortRules(ask);
-  // The PC's own fixed line, whose "swipe" is no wipe.
-  const command = ask.question.replace("To approve: swipe left on this message to reply, then type", " ").replace(ORDINARY_STOP_RE, " ");
-  const text = norm(`${ask.step} ${command}`).replace(/ /g, "");
-  return !ADMIN_TARGET_RE.test(ask.target) || !ask.question.trim().includes("\n") || ask.hardLine === "unrecoverable-delete"
-    || DISK_OR_BOOT_RE.test(text) || DISK_SIGN_RE.test(command) || STOP_OR_FILTER_RE.test(text)
-    || ["patient-data", "wa-health-send"].includes(hardLineOf(ask) ?? "");
+  const service = DAY_COMMAND_RE.exec(ask.question)?.[1];
+  const name = norm(service).replace(/ /g, "");
+  return ask.step !== "admin-run" || !ADMIN_TARGET_RE.test(ask.target) || !name || Boolean(ask.hardLine || hardLineOf(ask))
+    || STOP_OR_FILTER_RE.test(name) || GUARD_NAME_RE.test(name);
 }
 /** An ask the 24-hour rule leaves out: the emergency stop, the patient filter, emails and commands. */
 function shortRules(ask: Pick<Ask, "hardLine" | "target" | "step" | "question">): boolean {
@@ -868,6 +866,8 @@ export function checkTelegramSource(ev: OwnerEvent, ask: Ask, ownerIds: Set<stri
 
 // Deletes, spending, keys, clinical and patient matters, guards, stops and messages. Shared with ai-rules channel_approval.py.
 const NEEDS_REPLY_RE = /\b(?:delet|purg|drop|wip(?:e|ing)|eras|empt(?:y|ie)|undone|destroy|spend|pay(?:s|ment|ing)?\b|buy|purchas|cost|billing|password|secret|token|keys?\b|credential|clinical|patient|guards?\b|filter|estop|emergency|send|email|mail|publish|public\b)/;
+// What he keeps for his own words, when the agent didn't mark it.
+const KEPT_RE = /\b(?:prun|discard|format|remov|disabl|halt|trash|overwrit|truncat|clear|reset|expir|rent\b|paid\b|pro\b|tier\b|subscri|dos(?:e|es|ing|age)\b|insulin|lithium|medic|drug|prescri|chart\b|snapshot|bitlocker|tpm\b|crypt|disk|partition|boot)/;
 const SEVERAL_PARTS_RE = / (?:and|then|plus) /;
 const spoken = (x: string) => norm(x.replace(/[,;&+|]/g, " and "));
 /** The words of a step that say what is done: "restart-clear-cache" to the worker is restart, clear and cache. */
@@ -891,7 +891,7 @@ export function needsReply(ask: Pick<Ask, "target" | "step" | "question"> & { ha
   const plain = new Set([...PLAIN_ASK_WORDS, plainStep, ...norm(target).split(" ")]);
   if (!NO_REPLY_STEPS.has(plainStep) || !norm(question).split(" ").every((w) => plain.has(w))) return true;
   return SEVERAL_PARTS_RE.test(` ${spoken(step)} | ${spoken(target)} `) || stepWords(ask).length > 1
-    || NEEDS_REPLY_RE.test(norm(whole)) || SENSITIVE_RE.test(`${whole} ${norm(whole)}`.toLowerCase()) || shortRules(marked)
+    || NEEDS_REPLY_RE.test(norm(whole)) || KEPT_RE.test(norm(whole)) || SENSITIVE_RE.test(`${whole} ${norm(whole)}`.toLowerCase()) || shortRules(marked)
     || Boolean(hardLineOf(marked) || hardLineOf({ ...marked, question: `${target} ${question}` }))
     || /[^\x00-\x7f]/.test((whole.match(/\p{L}/gu) ?? []).join(""));   // look-alike letters could hide a word
 }

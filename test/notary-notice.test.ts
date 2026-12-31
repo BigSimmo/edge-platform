@@ -555,7 +555,7 @@ it("a yes that names some of a step's words must name them all", () => {
 it("a yes needs no Reply only for a few everyday steps, asked in words that name nothing else", () => {
   for (const [target, step, question] of [["docling-worker", "restart", "Restart the docling worker on the VM?"], ["BigSimmo/demo-app#12", "merge", "Merge PR 12?"],
     ["demo-api", "deploy", "Shall I deploy demo-api now?"]]) assert.equal(needsReply({ target, step, question }), false, question);
-  for (const [target, step, question] of [["old-images", "prune", "Prune old-images?"], ["draft", "discard", "Discard the draft?"], ["usb", "format", "Format the usb?"],
+  for (const [target, step, question] of [["snapshot-pruner", "install", "Install snapshot-pruner?"], ["insulin-chart", "merge", "Merge it?"], ["bitlocker", "install", "Install bitlocker?"], ["old-images", "prune", "Prune old-images?"], ["draft", "discard", "Discard the draft?"], ["usb", "format", "Format the usb?"],
     ["records", "clear", "Clear the records?"], ["worker", "deploy", "Move the worker to the paid tier?"], ["insulin-table", "update", "Update the insulin-table?"],
     ["worker", "run", "Run the worker?"], ["worker", "fix", "Fix the worker?"], ["worker", "apply", "Apply it to the worker?"], ["worker", "update", "Update the worker?"],
     ["halt-switch", "disable", "Disable halt-switch?"], ["old-backups", "remove", "Remove old-backups?"], ["patient-filter", "deploy", "Deploy patient-filter?"],
