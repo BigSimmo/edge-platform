@@ -25,9 +25,15 @@ export async function handleHubSearch(request: Request, env: Env): Promise<Respo
     return jsonResponse({ error: "json_required" }, 415);
   }
   let query: string;
+  let sourcesAsked: readonly (typeof SOURCES)[number][] = SOURCES;
   try {
     const body = await parseBoundedJsonObject(request, 4096);
     query = normaliseSearchArgs({ query: body?.query }).query;
+    // The library section asks the library alone, so it never waits for mail, Drive or Notion.
+    if (body?.only !== undefined) {
+      if (body.only !== "library") throw new Error("unknown_only");
+      sourcesAsked = ["clinical_rag"];
+    }
   } catch {
     return jsonResponse({ error: "invalid_query" }, 400);
   }
@@ -35,8 +41,8 @@ export async function handleHubSearch(request: Request, env: Env): Promise<Respo
 
   // Owner checked above. hubOwner opens the private library, so no other route may pass it.
   const { adapters, unavailable, notes } = buildCloudSearchAdapters(env, { hubOwner: true });
-  const out = await runSearchEverywhere(env, { query, sources: SOURCES, limit: 20 }, { client: "hub-owner", adapters, unavailable });
-  const sources = Object.fromEntries(SOURCES.map((name) => [name, {
+  const out = await runSearchEverywhere(env, { query, sources: sourcesAsked, limit: 20 }, { client: "hub-owner", adapters, unavailable });
+  const sources = Object.fromEntries(sourcesAsked.map((name) => [name, {
     status: out.sources[name]?.status ?? "unavailable",
     items: out.results.filter(({ source }) => source === name).flatMap((result) => {
       const item = name === "mail_personal"

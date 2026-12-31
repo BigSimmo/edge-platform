@@ -1,4 +1,6 @@
 /** Made-up data only: invented feed address, ids, names and events. */
+import { LIBRARY_STATE_KEY, LIBRARY_STATE_PATH } from "../src/hubLibraryState.ts";
+import { LIBRARY_CORRECTED_KEY } from "../src/libraryHides.ts";
 import { after, afterEach, before, beforeEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
@@ -122,7 +124,7 @@ beforeEach(() => {
 afterEach(() => assert.deepEqual(logged, [], "nothing may be logged"));
 
 describe("hub live reads: who may read", () => {
-  const ALL_PATHS = [LIBRARY_COUNTS_PATH, MY_WEEK_PATH, TODOS_PATH, MAIL_PATH];
+  const ALL_PATHS = [LIBRARY_COUNTS_PATH, LIBRARY_STATE_PATH, MY_WEEK_PATH, TODOS_PATH, MAIL_PATH];
   const ctx = { waitUntil() {}, passThroughOnException() {} } as never;
   const go = (env: Env, path: string, headers: Record<string, string>, method = "GET", host = "hub.joshsimpson.me") =>
     worker.fetch(new Request(`https://${host}${path}`, { method, headers }), env, ctx);
@@ -152,6 +154,41 @@ describe("hub live reads: who may read", () => {
       for (const m of ["POST", "HEAD", "PUT", "DELETE"]) assert.equal(hubHostRouteAllowed(m, path), false);
       assert.equal((await handleHubLiveRead(new Request(`https://hub.joshsimpson.me${path}`, { method: "POST" }), env)).status, 405);
     }
+  });
+});
+
+describe("hub live reads: library build", () => {
+  const at = new Date(NOW - 60_000).toISOString();
+  const record = (over: Record<string, unknown> = {}) => JSON.stringify({
+    v: 1, as_at: at, online: { documents: 12, passages: 340, read_at: at },
+    steps: [{ name: "Read the pages", state: "done", detail: "" }], waiting: [{ name: "Approve batch one", detail: "10 pages" }],
+    lists: { tests: [["1 Jan", "Made-up test", "It ran.", "Passed", ""]] }, ...over,
+  });
+  const state = async (values: Record<string, string>, extra = {}) => (await read(setup(values, extra).env, LIBRARY_STATE_PATH)).body;
+
+  it("shows the stored record, and never signed off without the marker", async () => {
+    const body = await state({ [LIBRARY_STATE_KEY]: record({ signed_off: true, extra: "left out" }) });
+    assert.deepEqual([body.state, body.signed_off, body.online.documents, body.steps[0].state], ["ok", false, 12, "done"]);
+    assert.ok(!("extra" in body));
+    assert.deepEqual(body.lists, { tests: [["1 Jan", "Made-up test", "It ran.", "Passed", ""]] });
+  });
+  it("turns to signed off by itself, only for the index version in use", async () => {
+    const values = { [LIBRARY_STATE_KEY]: record(), [LIBRARY_CORRECTED_KEY]: JSON.stringify({ covers: "none", version: "v9" }) };
+    assert.equal((await state(values, { LIBRARY_INDEX_VERSION: "v9" })).signed_off, true);
+    assert.equal((await state(values, { LIBRARY_INDEX_VERSION: "v8" })).signed_off, false);
+    assert.equal((await state(values)).signed_off, false);
+  });
+  it("refuses the whole record when any part is wrong", async () => {
+    const bad = ["{", "null", record({ v: 2 }), record({ online: { documents: -1, passages: 1, read_at: at } }), record({ as_at: "2099-01-01T00:00:00Z" }), record({ as_at: "yesterday" }),
+      record({ steps: [{ name: "x", state: "finished", detail: "" }] }), record({ waiting: [{ name: "x".repeat(121), detail: "" }] }),
+      record({ lists: { tests: [["too", "short"]] } }), record({ steps: [{ name: "Jane Example UMRN A1234567", state: "now", detail: "" }] }), "x".repeat(70_000)];
+    for (const raw of bad) assert.deepEqual(await state({ [LIBRARY_STATE_KEY]: raw }), { state: "unavailable", signed_off: false }, raw.slice(0, 60));
+    assert.deepEqual(await state({}), { state: "unavailable", signed_off: false });
+  });
+  it("answers when the store hangs", async () => {
+    const { env } = setup({});
+    (env.OAUTH_KV as any).get = () => new Promise(() => {});
+    assert.deepEqual((await read(env, LIBRARY_STATE_PATH)).body, { state: "unavailable", signed_off: false });
   });
 });
 
