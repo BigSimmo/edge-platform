@@ -616,6 +616,7 @@ export function everydayYes(text: string, ask: Pick<Ask, "hardLine" | "target" |
   const whole = new RegExp(`^(?:(?:${e.polite}) )*(?:${begin})` +
     `(?: (?:and (?:then )?)?(?:${begin}|(?:carry on|continue)(?: with ${thing})?)| (?:${e.polite}))*$`);
   let said = text.replace(FRIENDLY_YES_RE, " ").replace(/[\u2018\u2019]/g, "'").replace(/[\u2013\u2014]/g, "-");
+  if (QUOTE_RE.test(text) || /(?<![A-Za-z])'|'(?![A-Za-z])/.test(said)) return false;   // quoted words aren't his own yes; "that's" is fine
   if (realPr && refs.length === 1) {   // the only thing he may name: "PR 12", "#12" or "the PR"
     const { num } = refs[0];
     said = said.replace(new RegExp(`(?<![\\w/#.-])(?:(?:PR )?#${num}|PR ${num}|(?:the|this) PR)(?![\\w/#-]|\\.\\w)`, "gi"), "@");

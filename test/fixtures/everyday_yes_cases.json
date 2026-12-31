@@ -363,6 +363,10 @@
     {"ask": "notplain7", "reply": "go with your recommendation", "expect": "no"},
     {"ask": "notplain7", "reply": "yes to all recommendations", "expect": "no"},
     {"ask": "notplain7", "reply": "yes merge it when green", "expect": "no"},
+    {"ask": "merge", "reply": "'yes merge it when green'", "expect": "no"},
+    {"ask": "merge", "reply": "\u2018yes merge it when green\u2019", "expect": "no"},
+    {"ask": "merge", "reply": "yes 'merge it when green'", "expect": "no"},
+    {"ask": "merge", "reply": "yes, \u2018merge it when green\u2019", "expect": "no"},
     {"ask": "plain0", "reply": "go with your recommendation", "expect": "yes"},
     {"ask": "plain0", "reply": "yes to all recommendations", "expect": "yes"},
     {"ask": "plain0", "reply": "yes merge it when green", "expect": "yes"}
