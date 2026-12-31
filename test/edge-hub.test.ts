@@ -3472,6 +3472,10 @@ describe("Lane C hardening: D1 pruning, inbox TTL, /webhooks/cloudflare, opencla
       // The monitor's own down flag is released the same way.
       assert.equal((await state.updateMonitorResult(failed)).transition, "none");
       assert.equal((await state.updateMonitorResult(failed)).transition, "down_alert");
+      // Running out of time is neither a failure nor a recovery.
+      const late = { ...failed, code: 0, timedOut: true };
+      assert.deepEqual([await state.updateMonitorResult(late)].map((r) => [r.transition, r.row.alerted_down, r.row.consecutive_failures]), [["none", 1, 2]]);
+      assert.deepEqual((await runRepairThenAlert(env, [late], now += 5 * 60_000))?.recovered, 0);
       const back = await state.updateMonitorResult(blip);
       assert.equal(back.transition, "recovered_alert");
       assert.equal(classifyMonitor(back.row, Date.now()), "unknown");

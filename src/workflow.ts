@@ -66,9 +66,9 @@ export class EdgeJobWorkflow extends WorkflowEntrypoint<Env, JobPayload> {
 
       if (payload.notify === true && sent.length === 0) {
         const okCount = results.filter((r) => r.ok).length;
-        const downCount = results.filter((r) => !r.ok && !r.unverified).length;
+        const downCount = results.filter((r) => !r.ok && !r.unverified && !r.timedOut).length;
         const summary = results
-          .map((r) => `${r.target}:${r.ok ? "OK" : r.unverified ? "UNKNOWN" : "DOWN"}(${r.code},${r.latencyMs}ms)`)
+          .map((r) => `${r.target}:${r.ok ? "OK" : r.unverified || r.timedOut ? "UNKNOWN" : "DOWN"}(${r.code},${r.latencyMs}ms)`)
           .join(", ");
         const msg = `Health audit: ${okCount}/${results.length} healthy [${summary}]`;
         if (
