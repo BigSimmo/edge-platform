@@ -6,10 +6,10 @@ import type { Env } from "./types.ts";
  * or tampered file is refused and the old page is shown instead.
  */
 /** Each approved page has its own key, so the one before it stays in place and an older version of the hub still finds its own. */
-export const HUB_V2_PAGE_KEY = "hub:v2:page:3139620c";
+export const HUB_V2_PAGE_KEY = "hub:v2:page:75439d01";
 export const HUB_V2_SWITCH_KEY = "hub:v2:on";
 /** SHA-256 (hex) of the approved page file. Empty means no page is approved, so nothing is served. */
-export const HUB_V2_PAGE_SHA256 = "3139620cae7d2b81bd5b101725d46087c141634b06f7701d5e437d696942436f";
+export const HUB_V2_PAGE_SHA256 = "75439d010970eb3b45b6b12fda35d21c2eaa4201100a8cc7ad7db404ea78043f";
 export const HUB_V2_NONCE_MARK = "__HUB_NONCE__";
 
 export function isHubV2Path(path: string): boolean {
