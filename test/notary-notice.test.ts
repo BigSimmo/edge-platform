@@ -584,14 +584,14 @@ it("leave it is a stop on its own, and not in a longer sentence about something 
 const LIVE_TARGETS = /"NOTARY_YES_WITHOUT_REPLY": "([^"]*)"/.exec(readFileSync(new URL("../notary/wrangler.jsonc", import.meta.url), "utf8"))![1];
 const STEPS = ["merge", "land", "ship", "deploy", "release", "install", "restart"];
 it("with the live setting a yes without Reply reaches only the listed targets, whatever the step", async () => {
-  for (const target of ["hub", "docling-worker", "yarn#12", "BigSimmo/yarn#12"]) {
+  for (const target of ["yarn#12", "BigSimmo/yarn#12"]) {
     const n = setup();
     n.env.NOTARY_YES_WITHOUT_REPLY = LIVE_TARGETS;
     await n.ask(`Deploy ${target}?\nApproval ref: target=${target} step=deploy`);
     await n.say("yes");
     assert.equal(n.count(), 1, target);
   }
-  const kept = ["clozapine-page", "cariprazine", "acuphase", "ramipril", "made-up-medicine", "library-upload", "knowledge-base", "flowcharts", "ocr-pages", "clinical-rag-mcp#12",
+  const kept = ["hub", "edge-hub", "docling-worker", "telegram-bots", "clozapine-page", "cariprazine", "acuphase", "ramipril", "made-up-medicine", "library-upload", "knowledge-base", "flowcharts", "ocr-pages", "clinical-rag-mcp#12",
     "gateway", "medications#3", "psychsift#4", "agent-estate#5", "ai-rules#6", "edge-platform#7", "kill-switch", "pii-detector", "WinDefend", "firewall", "watchdog",
     "dead-man-switch", "sandbox", "notary", "paperclip", "on", "off", "yarn#", "yarn#0", "yarn", "other/yarn#12", "yarn#12x", "hub-notary", "hub/library"];
   for (const target of kept) for (const step of STEPS) assert.equal(plainTarget(LIVE_TARGETS, target), false, `${step} ${target}`);
