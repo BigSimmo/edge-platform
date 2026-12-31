@@ -222,6 +222,8 @@ async function tellRefused(db: D1Database, botId: string, msg: TgMessage, noteId
   } catch { /* the notice is a courtesy: it never affects what is signed or refused */ }
 }
 
+const ALREADY_HANDLED = "answer-already-handled";
+
 /** Before a yes typed without Reply is signed: answer the ask itself, saying his yes was taken for it and how to undo it.
  * Telegram returns its own copy of that ask, so one deleted or changed out of our sight is caught. Null when it stands. */
 async function confirmShown(db: D1Database, botId: string, msg: TgMessage, recId: string, row: AskRow,
@@ -230,7 +232,7 @@ async function confirmShown(db: D1Database, botId: string, msg: TgMessage, recId
   const noteId = `${recId}:taken`;
   const claimed = await db.prepare("INSERT OR IGNORE INTO notary_told (bot_id, note_id, at_ms) VALUES (?, ?, ?)")
     .bind(botId, noteId, nowMs).run();
-  if (!claimed.meta?.changes) return "ask-not-confirmed";   // another copy of this answer is being handled, or was refused
+  if (!claimed.meta?.changes) return ALREADY_HANDLED;   // another copy of this answer is being handled, or was refused and explained
   let sent: TgMessage | void;
   try {
     sent = await tell(String(msg.chat.id), Number(row.message_id),
@@ -570,7 +572,7 @@ async function noteInbound(db: D1Database, env: NotaryEnv, botId: string, agent:
     const differs = await confirmShown(db, botId, msg, recId, bound, tell, nowMs);
     if (differs) {
       await logEvent(db, botId, differs, nowMs);
-      notices.push(() => tellRefused(db, botId, msg, recId, differs, tell, nowMs));
+      if (differs !== ALREADY_HANDLED) notices.push(() => tellRefused(db, botId, msg, recId, differs, tell, nowMs));
       return;
     }
   }
