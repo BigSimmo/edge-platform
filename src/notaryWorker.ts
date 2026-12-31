@@ -183,6 +183,7 @@ const WHY: Record<string, string> = {
   "not-a-reply": "Please reply directly to the question: press and hold it, tap Reply, then type your answer.",
   "several-waiting": "More than one question is waiting, so I can't tell which one you mean. Press and hold the question, tap Reply, then type your answer.",
   "sent-something-since": "I've sent you something else since that question, so I can't tell which one you mean. Press and hold the question, tap Reply, then type your answer.",
+  "answered-too-fast": "That came so soon after the question that I can't tell if it was meant for it. Press and hold the question, tap Reply, then type your answer.",
   "ask-not-confirmed": `I couldn't check the question with Telegram. ${ASK_AGAIN}`,
   "names-only-part": "You named only part of what I asked, and I can't split it. Reply with a plain yes for all of it, or have the agent ask for that part alone.",
   "hard-line-needs-reply": "This one needs a direct reply. Press and hold the question, tap Reply, then name what you are approving.",
@@ -236,7 +237,7 @@ async function confirmShown(db: D1Database, botId: string, msg: TgMessage, recId
   let sent: TgMessage | void;
   try {
     sent = await tell(String(msg.chat.id), Number(row.message_id),
-      "\u2705 Taking your yes as the answer to this question. Not what you meant? Send \"no\" within ten minutes.");
+      "I'm reading your yes as the answer to this question. It counts only if the question hasn't changed since. Not what you meant? Send \"no\" within ten minutes.");
   } catch {
     // Not confirmed, so nothing is signed. A later fetch of the same update may try again.
     await db.prepare("DELETE FROM notary_told WHERE bot_id = ? AND note_id = ?").bind(botId, noteId).run();
@@ -279,9 +280,13 @@ export function hidesText(msg: TgMessage): boolean {
   return !Array.isArray(entities) || entities.some((e) => !VISIBLE_ENTITIES.has(String(e?.type)));
 }
 
-// Anything else the bot sends him after an ask is one more thing his "yes" could mean, whatever its wording.
+// Anything else the bot shows him after an ask is one more thing his "yes" could mean, whatever its wording. A new message
+// shows up in Telegram's own numbering (see bindAsk), so only edits need a record. That record is written before the edit
+// goes out, as "pending", so his answer can never overtake it.
 const otherMessage = (messageId: string | number) => `other-message:${messageId}`;
-const OTHER_SENDS = /^(?:send(?!message$|chataction$)|copy|forward|edit(?!messagetext$))/;
+const EDITS = /^(?:edit|stoppoll$|stopmessage|sendmessagedraft$)/;
+const PENDING_EDIT_MS = 60_000;
+const MIN_ANSWER_MS = 5000;
 const LATE_EDIT_MS = 5 * 60_000;
 
 /** A message the bot sent or edited. An ask is registered or re-read (streamed replies arrive as edits) with its exact
@@ -353,9 +358,17 @@ async function bindAsk(db: D1Database, env: NotaryEnv, botId: string, chatId: st
     if (rows.length > 1) return "several-waiting";
     row = rows[0]?.status === "open" && Number(rows[0].expires_at_ms) > nowMs ? rows[0] : null;
     if (!row) return "not-a-reply";
-    // The streamed drafts of the ask itself are not another message.
+    // Telegram numbers the messages in a chat one after another, whoever sends them and by whatever route. His answer must
+    // come straight after the ask, so nothing sent in between can be missed, recorded here or not.
+    if (Number(msg?.message_id) !== Number(row.message_id) + 1) return "sent-something-since";
+    // A yes this quick may have been on its way to something earlier when the ask appeared.
+    const askedAt = Number(row.asked_at_ms);
+    const answeredAt = Number(msg?.date) * 1000;
+    if (!(answeredAt - askedAt >= MIN_ANSWER_MS)) return "answered-too-fast";
+    // Edits of earlier messages, finished or under way. The streamed drafts of the ask itself don't count.
     const other = await db.prepare(`SELECT 1 AS w FROM notary_events WHERE bot_id = ? AND code LIKE 'other-message:%' AND code <> ?
-      AND at_ms >= ? AND at_ms <= ?`).bind(botId, otherMessage(row.message_id), Number(row.asked_at_ms), Number(msg?.date) * 1000).first("w");
+      AND at_ms >= CASE WHEN code LIKE 'other-message:pending-%' THEN ? ELSE ? END AND at_ms <= ?`)
+      .bind(botId, otherMessage(row.message_id), askedAt - PENDING_EDIT_MS, askedAt, answeredAt + 999).first("w");
     if (other) return "sent-something-since";
   } else {
     row = await db.prepare(`SELECT * FROM notary_asks WHERE bot_id = ? AND chat_id = ? AND message_id = ?
@@ -532,7 +545,7 @@ async function noteInbound(db: D1Database, env: NotaryEnv, botId: string, agent:
   if (typeof bound === "string") {
     if (bound !== "not-a-reply") await logEvent(db, botId, bound, nowMs);
     // Unclear when he said it, so it stays unclear: fetched again later, it can't answer whichever question is left.
-    if ((bound === "several-waiting" || bound === "sent-something-since") && meantYes(String(msg?.text ?? ""))) {
+    if (["several-waiting", "sent-something-since", "answered-too-fast"].includes(bound) && meantYes(String(msg?.text ?? ""))) {
       await db.prepare("INSERT OR IGNORE INTO notary_withdrawn (bot_id, rec_id, at_ms) VALUES (?, ?, ?)").bind(botId, recId, nowMs).run();
     }
     notices.push(async () => {
@@ -628,13 +641,13 @@ async function purgeOld(db: D1Database, nowMs: number): Promise<void> {
 
 const TEXT_ENCODER = new TextEncoder();
 
-/** Read a Bot API JSON response and notarise what it shows. Never throws; one bad item never stops the rest. */
+/** Read a Bot API JSON response and notarise what it shows. Never throws; one bad item never stops the rest. True when all of it was read. */
 export async function notarise(env: NotaryEnv, botId: string, method: string, body: string, nowMs = Date.now(),
-                                tell?: TellOwner): Promise<void> {
+                                tell?: TellOwner): Promise<boolean> {
   const agent = botAgents(env).get(botId);
   const owners = ownerIds(env);
   const m = method.toLowerCase();
-  if (!agent || owners.size === 0 || !env.OPS_DB || !WATCHED.test(m)) return;
+  if (!agent || owners.size === 0 || !env.OPS_DB || !WATCHED.test(m)) return false;
   if (body.length > MAX_PARSE_BYTES || (body.length > Math.floor(MAX_PARSE_BYTES / 3) && TEXT_ENCODER.encode(body).byteLength > MAX_PARSE_BYTES)) {
     try {
       await ensureSchema(env.OPS_DB);
@@ -642,15 +655,15 @@ export async function notarise(env: NotaryEnv, botId: string, method: string, bo
     } catch {
       // Never throw from notarise().
     }
-    return;
+    return false;
   }
   let parsed: any;
   try {
     parsed = JSON.parse(body);
-    if (parsed?.ok !== true) return;
+    if (parsed?.ok !== true) return false;
     await ensureSchema(env.OPS_DB);
   } catch {
-    return;
+    return false;
   }
   const items = m === "getupdates" ? (Array.isArray(parsed.result) ? parsed.result : []) : [parsed.result];
   const editedInBatch = new Set<string>();
@@ -659,17 +672,20 @@ export async function notarise(env: NotaryEnv, botId: string, method: string, bo
     const e = item?.edited_message;
     if (e) editedInBatch.add(`${e?.chat?.id}:${e?.message_id}`);
   }
+  let allRead = true;
   for (const item of items) {
     if (!item || typeof item !== "object") continue;
     try {
       if (m === "getupdates") await noteInbound(env.OPS_DB, env, botId, agent, item, owners, nowMs, editedInBatch, notices, tell);
       else await noteOutbound(env.OPS_DB, env, botId, agent, item, owners, nowMs, m === "editmessagetext");
     } catch {
+      allRead = false;
       await logEvent(env.OPS_DB, botId, "item-error", nowMs).catch(() => undefined);
     }
   }
   await Promise.all(notices.map((notice) => notice().catch(() => undefined)));
   if (m === "getupdates" && Math.random() < 0.01) await purgeOld(env.OPS_DB, nowMs).catch(() => undefined);
+  return allRead;
 }
 
 function notaryError(status: number, description: string): Response {
@@ -809,6 +825,19 @@ export default {
         }));
       }
     }
+    const method = route.isFile ? "" : route.method.toLowerCase();
+    let pendingEdit = "";
+    if (EDITS.test(method) && env.OPS_DB && botAgents(env).has(route.botId)) {
+      pendingEdit = otherMessage(`pending-${crypto.randomUUID()}`);
+      try {
+        await ensureSchema(env.OPS_DB);
+        await logEvent(env.OPS_DB, route.botId, pendingEdit, Date.now());
+      } catch {
+        return notaryError(503, "Service Unavailable");   // an edit nobody recorded could change what his next yes means
+      }
+    }
+    // Only a text edit can be settled: refused by Telegram, or read in full below. Any other edit's record stays.
+    const settleEdit = () => env.OPS_DB.prepare("DELETE FROM notary_events WHERE bot_id = ? AND code = ?").bind(route.botId, pendingEdit).run();
     let response: Response;
     try {
       response = await fetch(upstream.toString(), init);
@@ -823,11 +852,7 @@ export default {
       logBodyTooLarge();
       return notaryError(413, "Payload Too Large");
     }
-    // Photos, polls, copied messages and the like: only the fact that something was sent matters here.
-    if (response.ok && !route.isFile && OTHER_SENDS.test(route.method.toLowerCase()) && botAgents(env).has(route.botId)) {
-      const at = Math.floor(Date.now() / 1000) * 1000;
-      ctx.waitUntil((async () => { await ensureSchema(env.OPS_DB); await logEvent(env.OPS_DB, route.botId, otherMessage(0), at); })().catch(() => undefined));
-    }
+    if (pendingEdit && response.status >= 400 && response.status < 500) ctx.waitUntil(settleEdit().catch(() => undefined));
     const type = (response.headers.get("content-type") || "").toLowerCase();
     if (!watched || !type.includes("application/json") || response.status === 204 || response.status === 304) return response;
     const body = await response.text();
@@ -840,7 +865,10 @@ export default {
       if (!sent.ok) throw new Error("notice not sent");
       return (await sent.json<{ result?: TgMessage }>())?.result;
     };
-    ctx.waitUntil(notarise(env, route.botId, route.method, body, Date.now(), tell));
+    ctx.waitUntil((async () => {
+      const read = await notarise(env, route.botId, route.method, body, Date.now(), tell);
+      if (read && pendingEdit) await settleEdit().catch(() => undefined);
+    })());
     // The body was decoded once; drop length and encoding headers so the client does not decode it again.
     const out = new Headers(response.headers);
     out.delete("content-length");

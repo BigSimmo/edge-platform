@@ -234,6 +234,7 @@ it("a plain yes that replies to nothing answers only the one question waiting (J
     await n.owner("yes");
     assert.equal(n.records().length, 0, "nothing was asked");
     await n.ask(ASK);
+    n.tick(5000);
     await n.owner("yes");
     assert.equal(n.records().length, 1);
   } finally { n.restore(); }

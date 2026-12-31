@@ -794,17 +794,19 @@ export function checkTelegramSource(ev: OwnerEvent, ask: Ask, ownerIds: Set<stri
 
 // Deletes, spending, keys, clinical and patient matters, guards, stops and messages. Shared with ai-rules channel_approval.py.
 const NEEDS_REPLY_RE = /\b(?:delet|purg|drop|wip(?:e|ing)|eras|destroy|spend|pay(?:s|ment|ing)?\b|buy|purchas|cost|billing|password|secret|token|keys?\b|credential|clinical|patient|guards?\b|filter|estop|emergency|send|email|mail|publish|public\b)/;
+const SEVERAL_PARTS_RE = / (?:and|then|plus) /;
 export function needsReply(ask: Pick<Ask, "target" | "step" | "question">): boolean {
-  return NEEDS_REPLY_RE.test(norm(`${ask.target} ${ask.step} ${ask.question}`));
+  return SEVERAL_PARTS_RE.test(` ${norm(ask.step)} | ${norm(ask.target)} `) || NEEDS_REPLY_RE.test(norm(`${ask.target} ${ask.step} ${ask.question}`));
 }
 
 /** "yes, restart it" to an ask to restart and clear the cache names part of the step. Josh, 31 Dec 2026: "a yes to part of a
  * request approves only that part", and a record covers its whole step, so such a yes approves nothing here. */
 export function namesOnlyPart(text: string, step: string): boolean {
   const said = new Set(norm(text).split(" "));
-  const parts = norm(step).split(/ (?:and|then|plus) /).map((p) => p.split(" ").filter((w) => !["it", "the", "then"].includes(w)));
-  const named = parts.filter((p) => p.some((w) => said.has(w))).length;
-  return parts.length > 1 && named > 0 && named < parts.length;
+  const parts = norm(step).split(SEVERAL_PARTS_RE).map((p) => p.split(" ").filter((w) => !["it", "the", "then"].includes(w)));
+  // Fails closed: once he names any of it he must name every half, by a word the others don't share.
+  const named = parts.filter((p, i) => p.some((w) => said.has(w) && !parts.some((q, j) => j !== i && q.includes(w)))).length;
+  return parts.length > 1 && parts.flat().some((w) => said.has(w)) && named < parts.length;
 }
 
 /** check_event for Telegram. Returns "low" | "hard_line" or throws Declined. */

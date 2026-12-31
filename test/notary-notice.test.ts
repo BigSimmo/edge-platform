@@ -58,7 +58,7 @@ function setup() {
       return msg;
     },
     async say(text: string, to?: Msg, extra: Msg = {}) {
-      n.now += 1000;
+      n.now += to ? 1000 : 6000;   // without Reply he takes a few seconds to read the question
       const message = { message_id: ++id, date: n.now / 1000, chat: { id: OWNER, type: "private" }, from: { id: OWNER, is_bot: false }, text,
         ...(to ? { reply_to_message: to } : {}), ...extra };
       const update = { update_id: id, message };
@@ -93,7 +93,7 @@ it("a yes without Reply answers the only question waiting, and he is told which 
   assert.equal(n.count(), 1);
   assert.equal(n.told.length, 1);
   assert.deepEqual([n.told[0].chatId, n.told[0].replyTo], [String(OWNER), ask.message_id]);
-  assert.match(n.last(), /Taking your yes as the answer to this question\. .*"no"/);
+  assert.match(n.last(), /reading your yes as the answer to this question\. .*"no"/);
   await n.see("getUpdates", [yes]);
   assert.equal(n.told.length, 1, "the same update again says nothing more");
   await n.say("no");
@@ -123,17 +123,22 @@ it("a yes without Reply is signed only once Telegram confirms the question still
   assert.equal(offline.count(), 1, "the same answer counts once it can");
 });
 
-it("a yes to part of a two-part step approves nothing, with or without Reply (Josh, 31 Dec 2026)", async () => {
+it("a yes to part of a two-part step approves nothing, and a two-part step always needs a Reply (Josh, 31 Dec 2026)", async () => {
   const both = "Restart the worker and clear its cache?\nApproval ref: target=worker step=restart-and-clear-cache";
   for (const [answer, count] of [["yes restart worker", 0], ["yes clear the cache", 0], ["yes restart and clear cache", 1], ["yes", 1]] as const) {
     for (const replied of [true, false]) {
       const n = setup();
       const ask = await n.ask(both);
       await n.say(answer, replied ? ask : undefined);
-      assert.equal(n.count(), count, `${answer}, Reply ${replied}`);
+      assert.equal(n.count(), replied ? count : 0, `${answer}, Reply ${replied}`);
       if (answer === "yes restart worker") assert.match(n.last(), /only part/);
     }
   }
+  // A word both halves share names neither.
+  const shared = setup();
+  await shared.say("yes restart worker", await shared.ask("Restart it and clear it?\nApproval ref: target=worker step=restart-worker-and-clear-worker-cache"));
+  assert.equal(shared.count(), 0);
+  assert.match(shared.last(), /only part/);
 });
 
 it("a yes without Reply counts for nothing when it could mean something else", async () => {
@@ -297,9 +302,10 @@ it("only the owner in his private chat is told, and a failed notice is tried aga
 
 it("the notice goes straight to Telegram through the same bot and leaves the agent's reply unchanged", async (t) => {
   const n = setup();
-  t.mock.method(Date, "now", () => T0 + 5000);
+  t.mock.method(Date, "now", () => T0 + 7000);
   const ask = await n.ask();
-  const body = JSON.stringify({ ok: true, result: [{ update_id: 1, message: { message_id: 7, date: T0 / 1000 + 1, chat: { id: OWNER, type: "private" }, from: { id: OWNER }, text: "yes" } }] });
+  n.now += 6000;
+  const body = JSON.stringify({ ok: true, result: [{ update_id: 1, message: { message_id: ask.message_id + 1, date: T0 / 1000 + 6, chat: { id: OWNER, type: "private" }, from: { id: OWNER }, text: "yes" } }] });
   const sent: { url: string; body: string }[] = [];
   t.mock.method(globalThis, "fetch", (async (url: RequestInfo | URL, init?: RequestInit) => {
     sent.push({ url: String(url), body: typeof init?.body === "string" ? init.body : "" });
@@ -318,20 +324,68 @@ it("the notice goes straight to Telegram through the same bot and leaves the age
   assert.equal(n.count(), 1);
 });
 
-it("a photo, poll or copied message sent since the question makes a yes without Reply unclear", async (t) => {
-  for (const [method, count] of [["sendPhoto", 0], ["sendPoll", 0], ["copyMessage", 0], ["editMessageCaption", 0], ["sendChatAction", 1], ["getMe", 1]] as const) {
-    const n = setup();
-    await n.ask();
-    n.now += 5000;
+it("a message of any kind since the question, seen here or not, makes a yes without Reply unclear", async () => {
+  const n = setup();
+  const ask = await n.ask();
+  await n.say("yes", undefined, { message_id: ask.message_id + 2 });   // something took the number in between
+  assert.equal(n.count(), 0);
+  assert.match(n.last(), /something else since/);
+  await n.say("yes", ask);
+  assert.equal(n.count(), 1);
+});
+
+it("a yes within five seconds of the question may have been meant for something earlier", async () => {
+  const n = setup();
+  await n.ask();
+  n.now -= 2000;   // so say()'s six seconds leave four
+  await n.say("yes");
+  assert.equal(n.count(), 0);
+  assert.match(n.last(), /so soon after/);
+});
+
+it("an edit is recorded before it goes out, so an answer can't overtake it, and isn't sent if it can't be recorded", async (t) => {
+  const call = async (n: ReturnType<typeof setup>, method: string, reply: Response | Error) => {
     t.mock.method(Date, "now", () => n.now);
-    t.mock.method(globalThis, "fetch", (async () => new Response('{"ok":true,"result":{}}', { headers: { "content-type": "application/json" } })) as typeof fetch);
+    let sent = 0;
+    t.mock.method(globalThis, "fetch", (async () => { sent++; if (reply instanceof Error) throw reply; return reply; }) as typeof fetch);
     const pending: Promise<unknown>[] = [];
     const ctx = { waitUntil: (p: Promise<unknown>) => { pending.push(p); } } as unknown as ExecutionContext;
-    await worker.fetch(new Request(`https://notary.example/bot${BOT}:${TOKEN}/${method}`), n.env, ctx);
+    const res = await worker.fetch(new Request(`https://notary.example/bot${BOT}:${TOKEN}/${method}`), n.env, ctx).catch(() => null);
     await Promise.all(pending);
+    return { sent, status: res?.status };
+  };
+  const json = (body: unknown, status = 200) => Response.json(body, { status });
+  const cases: [string, Response | Error, number][] = [
+    ["editMessageText", new Error("connection lost"), 0],                       // may or may not have reached him
+    ["editMessageText", json({ ok: false }, 500), 0],
+    ["editMessageText", json({ ok: false }, 400), 1],                           // Telegram refused it: nothing changed
+    ["editMessageCaption", json({ ok: true, result: {} }), 0],
+    ["sendMessageDraft", json({ ok: true, result: true }), 0],
+    ["sendChatAction", json({ ok: true, result: true }), 1],
+  ];
+  for (const [method, reply, count] of cases) {
+    const n = setup();
+    await n.ask();
+    n.now += 2000;
+    await call(n, method, reply);
     await n.say("yes");
     assert.equal(n.count(), count, method);
   }
+  // An edit that was read in full leaves only its own, dated record.
+  const done = setup();
+  const note = await done.ask("Morning.");
+  await done.ask();
+  done.now += 2000;
+  await call(done, "editMessageText", json({ ok: true, result: { ...note, text: "Shall I show the logs?", edit_date: done.now / 1000 } }));
+  const codes = (done.db.prepare("SELECT code FROM notary_events").all() as { code: string }[]).map((e) => e.code);
+  assert.ok(!codes.some((c) => c.includes("pending")) && codes.includes(`other-message:${note.message_id}`));
+  await done.say("yes");
+  assert.equal(done.count(), 0);
+  // No record, no edit.
+  const down = setup();
+  await down.ask();
+  down.db.exec("DROP TABLE notary_events");
+  assert.deepEqual(await call(down, "editMessageText", json({ ok: true })), { sent: 0, status: 503 });
 });
 
 it("recognises an intended yes without treating a no or a question as one", () => {

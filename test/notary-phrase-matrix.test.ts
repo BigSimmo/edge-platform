@@ -178,7 +178,7 @@ it("drives unlinked refusal and direct-reply target-mismatch matrix cases throug
         await call("sendMessage", { ok: true, result: ask2 });
       }
       const msg: Record<string, unknown> = {
-        message_id: 50 + i,
+        message_id: 11 + (c.pending_count === 2 ? 1 : 0),   // straight after the last question
         date: Math.floor((NOW_MS - 60_000) / 1000),
         chat: { id: owner, type: "private" },
         from: { id: owner, is_bot: false },
@@ -459,7 +459,7 @@ it("a yes without Reply reaches only a question he was plainly shown last (revie
         } });
       }
       const msg: Record<string, unknown> = {
-        message_id: 50, date: Math.floor((NOW_MS - 60_000) / 1000),
+        message_id: deleted ? 13 : extraAgeMs !== undefined ? 12 : 11, date: Math.floor((NOW_MS - 60_000) / 1000),
         chat: { id: owner, type: "private" }, from: { id: owner, is_bot: false }, text,
       };
       if (linked) msg.reply_to_message = editedAgeMs === undefined ? askMsg : { ...askMsg, edit_date: Math.floor((NOW_MS - editedAgeMs) / 1000) };
