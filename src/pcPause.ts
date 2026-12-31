@@ -1,46 +1,65 @@
 import type { Env, ProbeResult } from "./types";
-import { failuresBeforeAlert, NOTHING_BEHIND, PC_LINK_TARGETS, pcLinkDown } from "./pcLink";
+import { NOTHING_BEHIND, PC_LINK_TARGETS, pcLinkDown, type LinkSample } from "./pcLink";
 
 /**
  * The PC being off is a pause, not a fault (josh, 31 Dec 2026: "Just make this connection to local. With it paused if
  * local if offline"). While it is off, and for a short while after it returns, PC services that don't answer are neither
- * a failure nor a recovery. One still down after that raises its own alert as usual, and so does a service that answers
- * with an error of its own at any time.
+ * a failure nor a recovery. The PC only counts as off when nothing on it answers, and a link that keeps dropping is a
+ * fault, so both of those still alert as usual.
  */
-const KEY = "pc-pause:last-off:v1";
+const KEY = "pc-pause:v2";
 /** Time for the PC's services to start after it comes back. */
 export const PC_RETURN_GRACE_MS = 20 * 60_000;
-/** One KV write every other five-minute cycle is enough. */
-const REFRESH_MS = 9 * 60_000;
+/** This many returns within the window is a link that keeps dropping, not a PC being turned off and on. */
+export const FLAP_RETURNS = 3;
+export const FLAP_WINDOW_MS = 2 * 3600_000;
 /** A PC off for this long is told once, in case it wasn't meant. */
 export const PC_OFF_TELL_MS = 24 * 3600_000;
 const CYCLE_MS = 5 * 60_000;
 
-/** The failing PC services to leave alone this cycle. Unreadable state gives normal alerts, never silence. */
+interface Saved { off: boolean; returns: number[] }
+
+/** Nothing on the PC answers. A service that works, or fails with an error of its own, proves the PC is on. */
+export function pcIsOff(samples: LinkSample[]): boolean {
+  const pc = samples.filter((s) => PC_LINK_TARGETS.has(s.target));
+  return pcLinkDown(pc).length > 0 && !pc.some((s) => s.ok || (s.code != null && !NOTHING_BEHIND.has(s.code)));
+}
+
+async function read(env: Env): Promise<Saved> {
+  const raw = JSON.parse((await env.OAUTH_KV?.get(KEY)) ?? "null") as Partial<Saved> | null;
+  return { off: raw?.off === true, returns: Array.isArray(raw?.returns) ? raw.returns.filter(Number.isFinite) : [] };
+}
+const recent = (returns: number[], nowMs: number) => returns.filter((t) => nowMs - t < FLAP_WINDOW_MS);
+const flapping = (returns: number[], nowMs: number) => recent(returns, nowMs).length >= FLAP_RETURNS;
+const inGrace = (returns: number[], nowMs: number) => !flapping(returns, nowMs) && returns.some((t) => nowMs - t < PC_RETURN_GRACE_MS);
+
+/** The failing PC services to leave alone this cycle. Unreadable state gives normal alerts, never silence for a single fault. */
 export async function pausedPcTargets(env: Env, probes: ProbeResult[], nowMs = Date.now()): Promise<string[]> {
   const quiet = probes.filter((p) => PC_LINK_TARGETS.has(p.target) && !p.ok && NOTHING_BEHIND.has(p.code ?? -1)).map((p) => p.target);
-  if (!quiet.length) return [];
-  const off = pcLinkDown(probes.map((p) => ({ target: p.target, ok: p.ok, code: p.code }))).length > 0;
+  const off = pcIsOff(probes.map((p) => ({ target: p.target, ok: p.ok, code: p.code })));
   try {
-    const last = Number((await env.OAUTH_KV?.get(KEY)) ?? 0);
-    if (off) {
-      if (!(nowMs - last < REFRESH_MS)) await env.OAUTH_KV?.put(KEY, String(nowMs), { expirationTtl: 3600 });
-      return quiet;
-    }
-    return last > 0 && nowMs - last < PC_RETURN_GRACE_MS ? quiet : [];
+    const saved = await read(env);
+    const returns = recent(saved.returns, nowMs);
+    if (saved.off && !off) returns.push(nowMs);
+    // Written only when the PC goes off or comes back.
+    if (saved.off !== off) await env.OAUTH_KV?.put(KEY, JSON.stringify({ off, returns }));
+    if (flapping(returns, nowMs)) return [];
+    return off || inGrace(returns, nowMs) ? quiet : [];
   } catch {
     return off ? quiet : [];
   }
 }
 
-/** The PC was off within the last few minutes, so a PC service that is still down may only be starting. */
+/** The PC came back within the last few minutes, so a PC service that is still down may only be starting. */
 export async function pcJustReturned(env: Env, nowMs = Date.now()): Promise<boolean> {
-  const last = Number((await env.OAUTH_KV?.get(KEY).catch(() => null)) ?? 0);
-  return last > 0 && nowMs - last < PC_RETURN_GRACE_MS;
+  try {
+    return inGrace((await read(env)).returns, nowMs);
+  } catch {
+    return false;
+  }
 }
 
-/** True once every PC service that is down has failed for a whole day of checks. */
-export function pcOffForADay(monitors: Array<{ target: string; consecutive_failures: number }>, down: readonly string[]): boolean {
-  const rows = monitors.filter((m) => down.includes(m.target));
-  return rows.length > 0 && rows.every((m) => m.consecutive_failures >= Math.max(failuresBeforeAlert(m.target), PC_OFF_TELL_MS / CYCLE_MS));
+/** The PC is off now, and at least two of its services have failed for a whole day of checks. */
+export function pcOffForADay(monitors: Array<LinkSample & { failures: number }>): boolean {
+  return pcIsOff(monitors) && pcLinkDown(monitors.filter((m) => m.failures >= PC_OFF_TELL_MS / CYCLE_MS)).length > 0;
 }

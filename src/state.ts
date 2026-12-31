@@ -18,7 +18,6 @@ import type {
 import { matchesClinicalPolicy, redactSecrets, validatePcMailCommand } from "./security";
 import { isRetiredMonitorTarget } from "./monitorStatus";
 import { failuresBeforeAlert } from "./pcLink";
-import { pcLinkDown } from "./pcLink";
 import { buildExpiredInboxAlert, buildLegacyGithubAlertEvent, buildMonitorAlertEvent, buildStalledInboxAlert, INBOX_STALLED_MINUTES, isHealthOnly, type AlertEventInput } from "./alertEvents";
 import { fetchExpectedRulesManifest, RulesManifestRejectedError } from "./rulesCheckin";
 import { readRulesToken } from "./hubRules";
@@ -572,12 +571,11 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
 
   /** Deliverable rows only: paperclip / pc-mail-cmd with zero attempts. Plain `inbox` notices have no consumer. */
   private countStalledDeliverableInboxSync(cutoffIso: string): number {
-    // Mail commands for a PC that is off are paused, not stuck: they go out when it is back.
-    const pcOff = pcLinkDown(this.ctx.storage.sql
-      .exec<{ target: string; last_ok: number; last_code: number | null }>("SELECT target, last_ok, last_code FROM monitor_state")
-      .toArray().map((m) => ({ target: m.target, ok: Boolean(m.last_ok), code: m.last_code }))).length > 0;
+    // Mail commands wait while the PC's mail service is down: they are paused, and that service has its own alert.
+    const mailDown = this.ctx.storage.sql
+      .exec<{ last_ok: number }>("SELECT last_ok FROM monitor_state WHERE target = 'mail-mcp'").toArray().some((m) => !m.last_ok);
     return Number(this.ctx.storage.sql.exec<{ c: number }>(
-      `SELECT COUNT(*) AS c FROM inbox_items WHERE status = 'queued' AND attempts = 0 AND target IN ('paperclip'${pcOff ? "" : ",'pc-mail-cmd'"}) AND created_at < ?`,
+      `SELECT COUNT(*) AS c FROM inbox_items WHERE status = 'queued' AND attempts = 0 AND target IN ('paperclip'${mailDown ? "" : ",'pc-mail-cmd'"}) AND created_at < ?`,
       cutoffIso,
     ).one().c);
   }

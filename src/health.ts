@@ -7,7 +7,7 @@ import { checkPaperclipBackupFreshness } from "./paperclipBackups";
 import { AgentCredits, type CreditsLogLine, type OutOfCredits } from "./agentCredits";
 import { listPaperclipAgents, paperclipRunReader } from "./alertBridge";
 import { failuresBeforeAlert, PC_LINK_TARGETS, pcLinkDown } from "./pcLink";
-import { pcJustReturned, pcOffForADay } from "./pcPause";
+import { pcIsOff, pcJustReturned, pcOffForADay } from "./pcPause";
 import { lastChangeLine } from "./lastChange";
 import { PAPERCLIP_CACHE_MAX_AGE_MS, readPaperclipIssueCache, type PaperclipIssueCache } from "./paperclipIssueCache";
 import { buildStalledInboxAlert, INBOX_STALLED_MINUTES, isHealthOnly, isAlertsToPaperclipEnabled, type AlertEventInput } from "./alertEvents";
@@ -97,7 +97,9 @@ export interface HealthReport {
   monitors: Array<{ target: string; status: string }>;
   /** PC services that are unreachable together: one fault, one alert. */
   pcLinkDown: string[];
-  /** The PC has been off for a whole day. Shorter is a pause and is never an alert. */
+  /** Nothing on the PC answers: it is off, which is a pause. */
+  pcOff: boolean;
+  /** The PC has been off for a whole day. Shorter is never an alert. */
   pcOffForADay: boolean;
   problems: string[];
 }
@@ -444,7 +446,7 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
     if (runtime !== "up") problems.push("Paperclip private heartbeat missing or stale");
   }
 
-  const pcOff = pcLinkDown(summary.monitors.map((m) => ({ target: m.target, ok: Boolean(m.last_ok) || m.consecutive_failures < failuresBeforeAlert(m.target), code: m.last_code })));
+  const pcRows = summary.monitors.map((m) => ({ target: m.target, ok: Boolean(m.last_ok), code: m.last_code, failures: m.consecutive_failures }));
   return {
     ok: problems.length === 0,
     generatedAt: new Date(nowMs).toISOString(),
@@ -460,8 +462,9 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
     inbox: { queued, overLimit, known: summaryRes.ok, stalledWithoutAttempts, stalledDeliverable, expiredTtl: summaryRes.ok ? (summary.inboxExpired ?? null) : null, expiredRecent: summaryRes.ok ? (summary.inboxExpiredRecent ?? 0) : null, deadLetterBacklog },
     monitors,
     // The same bar as the alert for a single monitor.
-    pcLinkDown: pcOff,
-    pcOffForADay: pcOffForADay(summary.monitors, pcOff),
+    pcLinkDown: pcLinkDown(pcRows.map((m) => ({ ...m, ok: m.ok || m.failures < failuresBeforeAlert(m.target) }))),
+    pcOff: pcIsOff(pcRows),
+    pcOffForADay: pcOffForADay(pcRows),
     problems,
   };
 }
@@ -580,7 +583,7 @@ export async function evaluateHealthAlerts(env: Env, report: HealthReport, nowMs
     const pcReturning = await pcJustReturned(env, nowMs);
     for (const { target, status } of report.monitors) {
       if (isRetiredMonitorTarget(target) || !/^[a-z0-9-]{1,60}$/.test(target) || !["down", "up"].includes(status)) continue;
-      if (status === "down" && report.pcLinkDown.includes(target)) continue; // the PC is off, which is a pause
+      if (status === "down" && report.pcLinkDown.includes(target)) continue; // the one PC check below covers it
       if (status === "down" && pcReturning && PC_LINK_TARGETS.has(target)) continue; // still starting; told next time if not
       const change = changes.get(target);
       checks.push({
@@ -591,8 +594,11 @@ export async function evaluateHealthAlerts(env: Env, report: HealthReport, nowMs
       });
     }
     checks.push({
-      key: "monitor:pc-link", bad: report.pcOffForADay, title: "PC has been off for a day",
-      detail: "Work that needs the PC is paused and carries on when it is back. No action if it was turned off on purpose.",
+      key: "monitor:pc-link", bad: report.pcOffForADay || (report.pcLinkDown.length > 0 && !report.pcOff && !pcReturning),
+      title: report.pcOffForADay ? "PC has been off for a day" : "Several PC services are not answering",
+      detail: report.pcOffForADay
+        ? "Work that needs the PC is paused and carries on when it is back. No action if it was turned off on purpose."
+        : `Not answering together while the PC is on: ${report.pcLinkDown.join(", ")}.`,
       recovered: "The PC services are answering again.",
     });
     for (const c of checks) c.key = "cloud-health:" + c.key;

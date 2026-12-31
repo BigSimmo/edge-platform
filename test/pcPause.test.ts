@@ -24,23 +24,36 @@ describe("the PC being off is a pause", () => {
     for (let i = 0; i < 24; i++) {
       assert.deepEqual(await pausedPcTargets(env, probes({ ...off, "paperclip-hub": 530 }), T0 + i * 5 * MIN), ["mail-mcp", "clinical-rag", "zotero-mcp"]);
     }
-    assert.ok(puts() <= 12);
+    assert.equal(puts(), 1);
   });
 
   it("gives services time to start, then lets one that stays down alert", async () => {
     const { env } = setup();
     await pausedPcTargets(env, probes(off), T0);
     const one = probes({ ...off, "mail-mcp": 200, "clinical-rag": 200 });
-    assert.deepEqual(await pausedPcTargets(env, one, T0 + 10 * MIN), ["zotero-mcp"]);
-    assert.equal(await pcJustReturned(env, T0 + 10 * MIN), true);
-    assert.deepEqual(await pausedPcTargets(env, one, T0 + PC_RETURN_GRACE_MS), []);
-    assert.equal(await pcJustReturned(env, T0 + PC_RETURN_GRACE_MS), false);
+    const back = T0 + 10 * MIN;
+    assert.deepEqual(await pausedPcTargets(env, one, back), ["zotero-mcp"]);
+    assert.equal(await pcJustReturned(env, back), true);
+    assert.deepEqual(await pausedPcTargets(env, one, back + PC_RETURN_GRACE_MS), []);
+    assert.equal(await pcJustReturned(env, back + PC_RETURN_GRACE_MS), false);
   });
 
-  it("one service down on a working PC, or a service answering with its own error, still alerts", async () => {
+  it("anything on the PC answering, even with its own error, proves it is on, so faults alert", async () => {
     const { env } = setup();
-    assert.deepEqual(await pausedPcTargets(env, probes({ ...off, "mail-mcp": 200, "clinical-rag": 200 }), T0), []);
-    assert.deepEqual(await pausedPcTargets(env, probes({ ...off, "clinical-rag": 500 }), T0), ["mail-mcp", "zotero-mcp"]);
+    for (const code of [200, 500]) {
+      assert.deepEqual(await pausedPcTargets(env, probes({ ...off, "zotero-mcp": code }), T0), []);
+    }
+  });
+
+  it("a link that keeps dropping stops being a pause", async () => {
+    const { env } = setup();
+    let hidden = 0;
+    for (let i = 0; i < 288; i++) {
+      const down = i % 2 === 0;
+      const p = probes({ "mail-mcp": down ? 530 : 200, "clinical-rag": down ? 530 : 200, "zotero-mcp": 530 });
+      if ((await pausedPcTargets(env, p, T0 + i * 5 * MIN)).includes("zotero-mcp")) hidden++;
+    }
+    assert.ok(hidden <= 6, `hidden for ${hidden} checks`);
   });
 
   it("unreadable state still pauses for an off PC but never hides a single fault", async () => {
@@ -50,10 +63,12 @@ describe("the PC being off is a pause", () => {
     assert.equal(await pcJustReturned(env, T0), false);
   });
 
-  it("is told once only after a whole day", () => {
-    const rows = (n: number) => ["mail-mcp", "clinical-rag"].map((target) => ({ target, consecutive_failures: n }));
-    assert.equal(pcOffForADay(rows(287), ["mail-mcp", "clinical-rag"]), false);
-    assert.equal(pcOffForADay(rows(288), ["mail-mcp", "clinical-rag"]), true);
-    assert.equal(pcOffForADay(rows(999), []), false);
+  it("is told once only after a whole day, even when one service joins late", () => {
+    const rows = (a: number, b: number, c: number, ok = false) => [["mail-mcp", a], ["clinical-rag", b], ["zotero-mcp", c]]
+      .map(([target, failures]) => ({ target: String(target), ok: ok && target === "zotero-mcp", code: ok && target === "zotero-mcp" ? 200 : 530, failures: Number(failures) }));
+    assert.equal(pcOffForADay(rows(287, 287, 287)), false);
+    assert.equal(pcOffForADay(rows(999, 5, 5)), false);
+    assert.equal(pcOffForADay(rows(288, 288, 5)), true);
+    assert.equal(pcOffForADay(rows(999, 999, 0, true)), false);
   });
 });
