@@ -1,5 +1,7 @@
 # Cloud MCP Setup — `josh-edge-hub`
 
+_Last updated: 2026-12-30 by an agent. Last checked: 2027-01-01 by Claude (partly: settings on each agent)._
+
 This guide wires `https://edge.joshsimpson.me/mcp` into **Hermes Cloud** and **OpenClaw Cloud** using `${EDGE_HUB_TOKEN}` without storing any plaintext secrets in config files.
 
 Every caller must also send the `x-edge-client-id` header. The hub uses that header to pick a client profile (`resolveClientProfile` in `src/clientPolicy.ts`). If the header is missing, blank, or not a known profile id, the caller is treated as `anonymous`. That fallback is silent: the request still authenticates with the bearer token, but `tools/list` and `tools/call` use the anonymous allow-list, so tools such as `search_everywhere`, `mail_outlook_search`, and `edge_pc_readonly_cmd` disappear.

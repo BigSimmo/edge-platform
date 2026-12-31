@@ -19,6 +19,7 @@ import { reportedBackupLimitMs } from "./backupList";
 import { settleCheckinMemory } from "./checkinMemory";
 import { isHubV2Path, loadHubV2 } from "./hubV2.ts";
 import { HUB_MAP_PATH } from "./hubMap.ts";
+import { HUB_TRACKERS_PATH } from "./hubTrackers.ts";
 import { buildCapabilityMap } from "./hubCapabilities";
 import { actionsEnabled, handleHubAction } from "./hubActions";
 import { askResponse } from "./hubAsk";
@@ -914,7 +915,7 @@ export async function handleRulesRefreshPost(env: Env): Promise<Response> {
 export function hubHostRouteAllowed(method: string, path: string): boolean {
   if ((path === ALERTS_API_PATH || path === HUB_SETTINGS_PATH) && method === "POST") return true;
   if (path === "/hub-api/search" || path === "/hub-api/action") return method === "POST";
-  if (isLiveReadPath(path) || path === HUB_MAP_PATH) return method === "GET";
+  if (isLiveReadPath(path) || path === HUB_MAP_PATH || path === HUB_TRACKERS_PATH) return method === "GET";
   if (method !== "GET" && method !== "HEAD") return false;
   return (
     path === "/" ||
