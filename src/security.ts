@@ -300,6 +300,24 @@ export function assertSafePublicUrl(rawUrl: string): URL {
   return parsed;
 }
 
+// WA Health's public web pages (josh, 31 Dec 2026). Everything else under health.wa.gov.au stays blocked, its intranet included.
+const WA_HEALTH_PUBLIC_HOSTS = new Set(["www.health.wa.gov.au", "ww2.health.wa.gov.au"]);
+
+export function isWaHealthPublicUrl(url: URL): boolean {
+  return url.protocol === "https:" && url.port === "" && !url.username && !url.password && WA_HEALTH_PUBLIC_HOSTS.has(url.hostname);
+}
+
+/** For callers that only read a page with GET. A caller that sends anything uses assertSafePublicUrl. Check every redirect with it too. */
+export function assertSafeReadUrl(rawUrl: string): URL {
+  try {
+    const url = new URL(rawUrl.trim());
+    if (isWaHealthPublicUrl(url)) return url;
+  } catch {
+    // assertSafePublicUrl gives the reason.
+  }
+  return assertSafePublicUrl(rawUrl);
+}
+
 export interface CorePatientFilterResult {
   blocked: boolean;
   tier: "paperclip_write";
@@ -1176,7 +1194,7 @@ export function validateWorkflowPayload(body: Record<string, unknown>): JobPaylo
       if (typeof raw !== "string" || !raw.trim()) {
         throw new Error("Each URL must be a non-empty string");
       }
-      return assertSafePublicUrl(raw).toString();
+      return assertSafeReadUrl(raw).toString();
     });
     const payload: JobPayload = { kind: "url-research", urls };
     if (typeof body.title === "string" && body.title.trim()) {

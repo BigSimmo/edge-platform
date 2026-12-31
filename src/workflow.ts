@@ -1,7 +1,7 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 import type { Env, JobPayload, ProbeResult } from "./types";
 import {
-  assertSafePublicUrl,
+  assertSafeReadUrl,
   checkStoreSendPatientData,
   redactSecrets,
 } from "./security";
@@ -102,7 +102,7 @@ export class EdgeJobWorkflow extends WorkflowEntrypoint<Env, JobPayload> {
       if (typeof raw !== "string") {
         throw new Error("Each URL must be a string");
       }
-      return assertSafePublicUrl(raw).toString();
+      return assertSafeReadUrl(raw).toString();
     });
 
     const pages: Array<{ url: string; content: string }> = [];

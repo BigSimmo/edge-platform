@@ -1,5 +1,5 @@
 import type { Env } from "./types";
-import { assertSafePublicUrl, jsonResponse, redactSecrets } from "./security";
+import { assertSafeReadUrl, isWaHealthPublicUrl, jsonResponse, redactSecrets } from "./security";
 
 export type BrowserQuickAction = "markdown" | "content" | "screenshot" | "pdf" | "links";
 
@@ -36,18 +36,48 @@ async function readBoundedResponseText(resp: Response, maxBytes: number): Promis
   }
 }
 
+// The browser follows redirects by itself, so for WA Health its own requests to any other health.wa.gov.au address are refused.
+const WA_HEALTH_NOT_PUBLIC =
+  "^(?!https://(?:www|ww2)\\.health\\.wa\\.gov\\.au(?:[/?#]|$))[a-z][a-z0-9+.-]*://(?:[^/?#]*[.@])?health\\.wa\\.gov\\.au\\.?(?::\\d*)?(?:[/?#]|$)";
+const MAX_REDIRECTS = 3;
+
+/** Follow a WA Health page's redirects by hand, checking each address, and return the last one. */
+async function resolveWaHealthRedirects(start: URL): Promise<URL> {
+  const signal = AbortSignal.timeout(BROWSER_TIMEOUT_MS);
+  let url = start;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    const resp = await fetch(url.toString(), { method: "GET", redirect: "manual", signal });
+    await resp.body?.cancel().catch(() => {});
+    const location = resp.status >= 300 && resp.status < 400 ? resp.headers.get("location") : null;
+    if (!location) return url;
+    url = assertSafeReadUrl(new URL(location, url).toString());
+  }
+  throw new Error("Too many redirects");
+}
+
 export async function runBrowserAction(
   env: Env,
   action: BrowserQuickAction,
   rawUrl: string,
   options: Record<string, unknown> = {},
 ): Promise<Response> {
-  const safeUrl = assertSafePublicUrl(rawUrl);
+  const safeUrl = assertSafeReadUrl(rawUrl);
   if (!env.BROWSER || typeof env.BROWSER.quickAction !== "function") {
     return jsonResponse({ error: "browser_binding_unavailable" }, 503);
   }
 
   const payload: Record<string, unknown> = { url: safeUrl.toString() };
+  if (isWaHealthPublicUrl(safeUrl)) {
+    try {
+      payload.url = (await resolveWaHealthRedirects(safeUrl)).toString();
+    } catch (err) {
+      const detail = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 300);
+      return jsonResponse({ error: "browser_action_failed", action, detail }, 502);
+    }
+    // With scripts off, a page's own code can't send the browser somewhere else.
+    payload.setJavaScriptEnabled = false;
+    payload.rejectRequestPattern = [WA_HEALTH_NOT_PUBLIC];
+  }
   if (action === "screenshot" && options.fullPage !== undefined) {
     payload.screenshotOptions = { fullPage: Boolean(options.fullPage) };
   }
@@ -130,7 +160,7 @@ export async function runBrowserAction(
 }
 
 export async function renderMarkdownText(env: Env, rawUrl: string): Promise<string> {
-  const safeUrl = assertSafePublicUrl(rawUrl).toString();
+  const safeUrl = assertSafeReadUrl(rawUrl).toString();
   const resp = await runBrowserAction(env, "markdown", safeUrl);
   if (!resp.ok) {
     const errText = redactSecrets(await resp.text().catch(() => `HTTP ${resp.status}`)).slice(0, 300);
