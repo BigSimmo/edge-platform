@@ -68,6 +68,7 @@ it("a weekly copy is fine for eight days, and two misses come as one message", a
   await Promise.all([f.ran("backup-openclaw", T0 + 217 * HOUR), f.ran("backup-hermes-fixes", T0 + 217 * HOUR)]);
   assert.equal(f.kv.size, 0, "both misses are cleared when the two copies finish together");
   assert.deepEqual(await collectCheckinObservations(f.env, T0 + 216 * HOUR), [], "no second alert from the general check");
+  assert.deepEqual((await collectCheckinObservations(f.env, T0 + 218 * HOUR)).map((o) => o.ok), [true, true], "good copies still close an older incident");
 });
 
 it("a message that fails to send is tried again, and a backup not set up yet is not a miss", async (t) => {
