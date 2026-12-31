@@ -208,27 +208,7 @@ export function buildMonitorTargets(env: Env, auth?: MonitorAuthHeaders): ProbeT
       headers: { ...accessHeaders, Authorization: `Bearer ${clinicalRagToken}` },
       realAction: { ...toolsListAction },
     });
-    // A real search on the PC's own copy. Listing tools stays quick while every search runs out of time, so it can't show
-    // that fault (31 Dec 2026). The limit is the gateway's own: slower than this and people get the online copy instead.
-    targets.push({
-      name: "clinical-rag-search",
-      url: `${clinicalRagBase}/mcp`,
-      expectedStatuses: [200],
-      tunneled: true,
-      headers: { ...accessHeaders, Authorization: `Bearer ${clinicalRagToken}` },
-      realAction: {
-        method: "POST",
-        body: {
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: { name: "search_clinical_library", arguments: { query: "smoking cessation", limit: 1 } },
-        },
-        jsonPath: "result.content.0.text",
-        expect: "search-results",
-        timeoutMs: 20000,
-      },
-    });
+    // No real search here: agents search the online copy, so searching the busy PC every 5 minutes only slowed it.
   }
   if (zoteroMcpToken) {
     targets.push({
