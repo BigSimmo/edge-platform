@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { observedMonitorStatus, paidCheckDue } from "../src/monitorStatus.ts";
 import {
+  heldPaidChecks,
   PAPERCLIP_READ_TIMEOUT_MS,
   probePaperclipRead,
   probePrivateLibrarySearch,
@@ -16,6 +18,39 @@ const paperclipEnv = (over: Partial<Env> = {}): Env =>
     PAPERCLIP_API_KEY: "pc-key",
     ...over,
   }) as Env;
+
+describe("paid library checks", () => {
+  const MIN = 60_000, HOUR = 60 * MIN, now = Date.parse("2027-01-01T00:00:00Z"), target = "clinical-rag-public-search";
+  const row = (ageMs: number, failures = 0, name = target) => ({
+    target: name, url: "binding:X", last_ok: failures ? 0 : 1, last_code: 200, last_latency_ms: 5, consecutive_failures: failures,
+    alerted_down: 0, last_checked_at: new Date(now - ageMs).toISOString(), last_error: failures ? "failed" : null,
+  });
+
+  it("run every four hours, once more after a first failure, then hourly until they recover", () => {
+    const due = (ageMs: number, failures = 0) => paidCheckDue(row(ageMs, failures), now);
+    assert.equal(paidCheckDue(undefined, now), true);
+    assert.deepEqual([5 * MIN, 3 * HOUR + 55 * MIN, 4 * HOUR - 20_000, 4 * HOUR].map((a) => due(a)), [false, false, true, true]);
+    assert.equal(due(5 * MIN, 1), true);
+    assert.deepEqual([5 * MIN, 55 * MIN, HOUR].map((a) => due(a, 2)), [false, false, true]);
+    assert.equal(due(-MIN), true, "a time in the future can't be trusted");
+  });
+
+  it("keep their last result, with its real time, without reading as stale", () => {
+    assert.equal(observedMonitorStatus(row(4 * HOUR + 10 * MIN), now), "up");
+    assert.equal(observedMonitorStatus(row(4 * HOUR + 20 * MIN), now), "stale");
+    assert.equal(observedMonitorStatus(row(HOUR, 2), now), "down");
+    assert.equal(observedMonitorStatus(row(20 * MIN, 0, "paperclip-hub"), now), "stale");
+  });
+
+  it("aren't asked again while held, and only they are held", async () => {
+    let asked = 0;
+    const env = { PUBLIC_RAG_SEARCH: { search: async () => { asked++; return { chunks: [] }; } }, GATEWAY_READS: { searchLibrary: async () => ({ state: "ok", items: [] }) } } as unknown as Env;
+    const held = heldPaidChecks([row(5 * MIN, 2), row(5 * MIN, 1, "clinical-rag-private-search"), row(5 * MIN, 0, "paperclip-hub")], now);
+    assert.deepEqual(held.map((r) => [r.target, r.ok]), [[target, false]]);
+    assert.deepEqual((await runFunctionalProbes(env, held)).map((r) => r.target), ["clinical-rag-private-search"]);
+    assert.equal(asked, 0);
+  });
+});
 
 describe("functional synthetic probes", () => {
   it("fails public RAG when the binding reports library_off or searched:false", async () => {

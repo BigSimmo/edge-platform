@@ -4,8 +4,9 @@
  * Notes stay content-free: never query text, titles, or result snippets.
  */
 import { readStopGate } from "./estop";
+import { PAID_CHECKS, paidCheckDue } from "./monitorStatus";
 import { resolveSecret } from "./security";
-import type { Env, ProbeResult } from "./types";
+import type { Env, MonitorRow, ProbeResult } from "./types";
 
 export const PAPERCLIP_READ_TIMEOUT_MS = 3000;
 export const RAG_SEARCH_TIMEOUT_MS = 8000;
@@ -223,12 +224,21 @@ export async function probeSignIns(env: Env): Promise<ProbeResult[]> {
   })];
 }
 
-export async function runFunctionalProbes(env: Env): Promise<ProbeResult[]> {
+/** The last result of each paid check that isn't due yet, so it still counts without being asked again. */
+export function heldPaidChecks(rows: readonly MonitorRow[], nowMs: number): ProbeResult[] {
+  return rows.filter((r) => PAID_CHECKS.has(r.target) && !paidCheckDue(r, nowMs)).map((r) => ({
+    target: r.target, url: r.url, ok: Boolean(r.last_ok), status: r.last_ok ? "up" : "down",
+    code: r.last_code ?? 0, latencyMs: r.last_latency_ms ?? 0, error: r.last_error,
+  }));
+}
+
+export async function runFunctionalProbes(env: Env, held: readonly ProbeResult[] = []): Promise<ProbeResult[]> {
+  const due = (target: string) => !held.some((r) => r.target === target);
   const jobs: Array<Promise<ProbeResult>> = [];
   // Only probe a capability that is actually configured, so a missing test fixture cannot look like an outage.
   if (await paperclipReadConfigured(env)) jobs.push(probePaperclipRead(env));
-  if (env.PUBLIC_RAG_SEARCH) jobs.push(probePublicRagSearch(env));
-  if (env.GATEWAY_READS) jobs.push(probePrivateLibrarySearch(env));
+  if (env.PUBLIC_RAG_SEARCH && due("clinical-rag-public-search")) jobs.push(probePublicRagSearch(env));
+  if (env.GATEWAY_READS && due("clinical-rag-private-search")) jobs.push(probePrivateLibrarySearch(env));
   const [results, signIns] = await Promise.all([Promise.all(jobs), mayCheckSignIns(env).then((may) => (may ? probeSignIns(env) : []))]);
   return [...results, ...signIns];
 }
