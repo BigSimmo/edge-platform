@@ -2,8 +2,8 @@
  * Finished-task copy check. Hermes Cloud copies finished Paperclip tasks into system-ledger (data/tasks.jsonl) each
  * day through a pull request. This compares the two once a day, so a pull request left open, a failed run and a run
  * that never started all show up the same way: a task finished more than two days ago that is still not in the copy.
- * A day with nothing new to copy has nothing missing, so it stays quiet. The alert is a Paperclip task for
- * hermes-cloud through the alert bridge; nothing goes to Telegram. Only task numbers are read, never titles.
+ * A day with nothing new to copy has nothing missing, so it stays quiet. The alert is a Paperclip task
+ * through the alert bridge; nothing goes to Telegram. Only task numbers are read, never titles.
  */
 import { listDoneTasks } from "./alertBridge";
 import { isAlertsToPaperclipEnabled, type AlertEventInput } from "./alertEvents";
