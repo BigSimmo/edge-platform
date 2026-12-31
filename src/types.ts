@@ -411,6 +411,8 @@ export interface GatewayReads {
   calendars(args: { start: string; days: number }): Promise<unknown>;
   todos(): Promise<unknown>;
   mail(): Promise<unknown>;
+  /** Which of the owner's sign-ins work right now: states only. Absent until the gateway that has it is live. */
+  connections?(): Promise<unknown>;
   /** The private library, by title. For the signed-in owner page alone: an agent's key must never reach it. */
   searchLibrary(args: { query: string }): Promise<unknown>;
   searchMail(args: { query: string }): Promise<unknown>;

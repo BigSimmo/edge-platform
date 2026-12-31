@@ -86,4 +86,25 @@ describe("functional synthetic probes", () => {
       globalThis.fetch = orig;
     }
   });
+
+  it("names the sign-in that dropped, and calls none broken when the check can't run", async () => {
+    let recent: string | null = null;
+    const ask = (connections: () => unknown) => runFunctionalProbes({ OAUTH_KV: { get: async () => null }, HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => recent }) }, GATEWAY_READS: { searchLibrary: async () => ({ state: "ok", items: [] }), connections } } as unknown as Env)
+      .then((rows) => Object.fromEntries(rows.filter((r) => r.target.startsWith("my-")).map((r) => [r.target, r.error])));
+    const ok = { state: "ok" };
+    assert.deepEqual(await ask(async () => ({
+      mail: { personal: ok, stoicable: { state: "sign_in_needed" }, examined_learning: ok },
+      calendars: { personal: ok, stoicable: ok, examined_learning: { state: "unavailable" } }, todos: { state: "unavailable" },
+    })), {
+      "my-sign-ins": null, "my-mail-outlook": null, "my-mail-stoicable": "Needs signing in again", "my-mail-examined-learning": null,
+      "my-calendar-outlook": null, "my-calendar-stoicable": null, "my-calendar-examined-learning": "Did not answer", "my-todoist": "Did not answer",
+    });
+    assert.deepEqual(await ask(async () => { throw new Error("private detail"); }), { "my-sign-ins": "The gateway didn't answer" });
+    for (const empty of [null, {}, { state: "unavailable" }, { mail: {}, calendars: {}, todos: { state: "unavailable" } },
+      { mail: { personal: ok, stoicable: ok, examined_learning: ok }, calendars: { personal: ok, stoicable: ok, examined_learning: ok }, todos: { state: "" } }]) {
+      assert.deepEqual(await ask(async () => empty), { "my-sign-ins": "The gateway's answer could not be read" });
+    }
+    recent = "just-pressed";
+    assert.deepEqual(await ask(async () => assert.fail("asked during an emergency stop")), {});
+  });
 });
