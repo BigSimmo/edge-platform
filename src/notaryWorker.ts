@@ -496,7 +496,7 @@ async function noteInbound(db: D1Database, env: NotaryEnv, botId: string, agent:
     return;
   }
   const { record, expiresMs } = await signedTelegramRecord(key, env.NOTARY_KEY_ID || "notary-1",
-    recId, botId, agent, ev, ask, nowMs, risk, "typed", recordTtlMs(risk, ask));
+    recId, botId, agent, ev, ask, nowMs, risk, "typed", recordTtlMs(risk, ask, ev.text));
   // Claim the ask and store the record together: either both happen or neither does.
   const [, stored] = await db.batch([
     db.prepare(`UPDATE notary_asks SET status = 'used', record_id = ?

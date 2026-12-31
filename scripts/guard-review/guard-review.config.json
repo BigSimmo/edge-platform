@@ -103,8 +103,8 @@
   "topCodeWords": [
     "guard"
   ],
-  "_appYes": "Protected files where the agents App may record a yes from any of Josh's chats for 24 hours, with a link (Josh, 31 Dec 2026 20:23 AWST). Never add an emergency stop or patient filter file.",
-  "appYesPaths": ["scripts/guard-review/guard-review.mjs", "scripts/guard-review/guard-review.config.json", ".github/workflows/guard-review.yml", "src/approvals.ts", "src/notaryRules.ts", "src/notaryWorker.ts"],
+  "_appYes": "Files where the agents App may record an override Josh typed in any of his chats, for 24 hours, with a link (Josh, 31 Dec 2026 20:23 AWST). The App note is taken on trust, so list only files that hold no emergency stop, patient filter, approval or merge-check rules.",
+  "appYesPaths": [],
   "_ownerWords": "Owner rule (Josh, 23 Dec 2026): on these paths every changed file, tests and comment-only edits included, is an owner-words change (a PR of only named tests needs the review alone since 31 Dec 2026). It needs an independent approval of the exact head plus a human OWNER's dated JOSH-WORDS. Words match whole tokens of the plain or camelCase-split path (estopState, notaryWorker); a test named after a listed file counts as that file. Carry-over ends when any owner-words file differs between the approved head and the current one.",
   "ownerWordsPaths": [
     "scripts/guard-review/guard-review.mjs",

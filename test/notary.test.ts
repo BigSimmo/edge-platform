@@ -885,16 +885,19 @@ it("measures MAX_PARSE_BYTES in UTF-8 bytes rather than UTF-16 code units", asyn
 });
 
 it("a yes about the emergency stop or the patient filter keeps its short life; any other lasts 24 hours", async (t) => {
-  const HOUR = 60 * 60_000;
+  const HOUR = 60 * 60_000, YES = "yes, deploy it";
   const ask = (target: string, question = "Go?") => ({ target, step: "deploy", question, hardLine: null });
-  for (const x of ["patient-filter", "patientFilter.ts", "phi-guard", "estop-client", "hardstops", "stop-page", "sensitive-patterns", "PHIFilter", "patientfilter", "paperclip-upload-scan", "mrn-mask", "guard-proxy"]) {
-    assert.equal(recordTtlMs("low", ask(x)), HOUR, x);
-    assert.equal(recordTtlMs("hard_line", ask(x)), HOUR / 2, x);
+  for (const x of ["patient-filter", "patientFilter.ts", "phi-guard", "estop-client", "hardstops", "stop-page", "sensitive-patterns", "PHIFilter", "patientfilter", "paperclip-upload-scan", "mrn-mask", "guard-proxy", "name-mask", "halt-switch", "scrubber", "anonymiser"]) {
+    assert.equal(recordTtlMs("low", ask(x), YES), HOUR, x);
+    assert.equal(recordTtlMs("hard_line", ask(x), YES), HOUR / 2, x);
   }
-  assert.equal(recordTtlMs("low", ask("worker", "Change the emergency stop?")), HOUR);
-  assert.equal(recordTtlMs("hard_line", { ...ask("worker"), hardLine: "patient-data" }), HOUR / 2);
-  assert.equal(recordTtlMs("low", ask("docling-worker")), 24 * HOUR);
-  assert.equal(recordTtlMs("hard_line", ask("backup-bucket")), 24 * HOUR);
+  assert.equal(recordTtlMs("low", ask("worker", "Change the emergency stop?"), YES), HOUR);
+  assert.equal(recordTtlMs("hard_line", { ...ask("worker"), hardLine: "patient-data" }, YES), HOUR / 2);
+  assert.equal(recordTtlMs("low", ask("docling-worker"), YES), 24 * HOUR);
+  assert.equal(recordTtlMs("hard_line", ask("backup-bucket"), YES), 24 * HOUR);
+  // An emoji, an email or a command keeps the earlier limits too.
+  assert.equal(recordTtlMs("low", ask("docling-worker"), "\u{1F44D}"), HOUR);
+  for (const step of ["send-email", "admin-run", `cmd:${"a".repeat(64)}`]) assert.equal(recordTtlMs("hard_line", { ...ask("worker"), step }, YES), HOUR / 2, step);
   t.mock.method(Date, "now", () => T0 + 10_000);
   const n = setup();
   try {

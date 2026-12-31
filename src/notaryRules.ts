@@ -7,11 +7,13 @@ export const HARD_TTL_MS = 30 * 60_000;
 /** A typed yes counts for 24 hours from when he sent it (Josh, 31 Dec 2026 20:23 AWST). Verifiers refuse anything longer. */
 export const RECORD_TTL_MS = 24 * 60 * 60_000;
 // Matched with every space and sign removed, and wide on purpose: a match only means the earlier, shorter life.
-const STOP_OR_FILTER_RE = /stop|filter|phi|patient|mrn|medicare|sensitive|uploadscan|guardproxy|memoryguard|redact|privacy/;
-/** That change excludes the emergency stop and the patient filter: an ask that mentions either keeps the short life. */
-export function recordTtlMs(risk: "low" | "hard_line", ask: Pick<Ask, "hardLine" | "target" | "step" | "question">): number {
+const STOP_OR_FILTER_RE = /stop|halt|brake|filter|mask|scrub|phi|patient|mrn|medicare|sensitive|uploadscan|guardproxy|memoryguard|redact|deidentif|anonymi|privacy/;
+/** That change excludes the emergency stop and the patient filter: an ask that mentions either keeps the short life, as do
+ * emoji, emails and commands. The word check can't recognise every name for those two. */
+export function recordTtlMs(risk: "low" | "hard_line", ask: Pick<Ask, "hardLine" | "target" | "step" | "question">, words: string): number {
   const text = norm(`${ask.target} ${ask.step} ${ask.question}`).replace(/ /g, "");
-  const short = STOP_OR_FILTER_RE.test(text) || ["patient-data", "wa-health-send"].includes(hardLineOf(ask) ?? "");
+  const command = ["send-email", "admin-run"].includes(ask.step) || /^cmd:[0-9a-f]{64}$/.test(ask.step);
+  const short = command || !/[a-z]/.test(norm(words)) || STOP_OR_FILTER_RE.test(text) || ["patient-data", "wa-health-send"].includes(hardLineOf(ask) ?? "");
   return short ? (risk === "hard_line" ? HARD_TTL_MS : LOW_TTL_MS) : RECORD_TTL_MS;
 }
 export const SKEW_MS = 5 * 60_000;
