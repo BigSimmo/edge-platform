@@ -1,9 +1,11 @@
 /**
  * "All jobs" on the hub: one row per scheduled job, saying what it does, when it last ran and how that went.
- * Read-only. Three kinds of evidence, joined from Paperclip issue JOSA-770 and cached in KV:
+ * Read-only. The evidence is joined from Paperclip issue JOSA-770 and cached in KV:
  *  1. The schedule directory documents a daily job writes (agents, projects, windows-m-z).
  *  2. `hub-jobs`, a private catalogue: plain names, purposes, and a dated reading for jobs the directory can't see.
  *     It is kept in Paperclip, never here, because this repository is public.
+ *  3. `hub-jobs-readings`, optional and short: newer dated readings for catalogue jobs, so a weekly update
+ *     needn't rewrite the whole catalogue.
  * Nothing is invented: a run that only started, or that no source has read, never shows as working.
  */
 import type { Env } from "./types";
@@ -19,6 +21,8 @@ const DAY = 24 * HOUR;
 /** The directory is written once a day, so two missed days means its readings are old. */
 export const DIRECTORY_OLD_MS = 50 * HOUR;
 export const CATALOGUE_KEY = "hub-jobs";
+export const READINGS_KEY = "hub-jobs-readings";
+const GUESS_NOTE = "What it does is read from its name, not confirmed";
 const DIRECTORY_KEYS = ["agents", "projects", "windows-m-z"] as const;
 
 /** ok: finished well. nothing: ran but did no work. unknown: no source recorded how it went. never: no run yet. */
@@ -165,12 +169,31 @@ export function parseCatalogue(body: string): { at: number | null; jobs: Catalog
   try { v = JSON.parse(block); } catch { return null; }
   if (!isObj(v) || v.version !== 1 || !Array.isArray(v.jobs)) return null;
   const seen = new Set<string>();
-  const jobs = v.jobs.filter((j): j is Record<string, unknown> => {
-    if (!isObj(j) || typeof j.id !== "string" || !/^[a-z0-9][a-z0-9_-]{2,79}$/.test(j.id) || seen.has(j.id)) return false;
-    seen.add(j.id);
-    return true;
-  }) as unknown as CatalogueJob[];
+  const jobs = v.jobs.flatMap((j): CatalogueJob[] => {
+    if (!isObj(j)) return [];
+    // A Windows task may give only its task name; a purpose guessed from a name says so.
+    const task = typeof j.task === "string" ? j.task : null;
+    const id = typeof j.id === "string" ? j.id : task ? `pc-${task.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`.slice(0, 80) : "";
+    if (!/^[a-z0-9][a-z0-9_-]{2,79}$/.test(id) || seen.has(id)) return [];
+    seen.add(id);
+    return [{ ...(task ? { where: "Your PC" } : {}), ...(j.guess === true ? { note: GUESS_NOTE } : {}), ...j, id } as CatalogueJob];
+  });
   return { at: time(v.checked), jobs };
+}
+
+/** Lays the short readings document over the catalogue. An older reading, or an ID the catalogue lacks, changes nothing. */
+export function withReadings(catalogue: ReturnType<typeof parseCatalogue>, readings: ReturnType<typeof parseCatalogue>): ReturnType<typeof parseCatalogue> {
+  if (!catalogue || !readings) return catalogue;
+  const byId = new Map(readings.jobs.map((j) => [j.id, j]));
+  return {
+    at: catalogue.at,
+    jobs: catalogue.jobs.map((j) => {
+      const r = byId.get(j.id);
+      const at = time(r?.checked) ?? readings.at;
+      if (!r || at === null || at <= (time(j.checked) ?? catalogue.at ?? 0)) return j;
+      return { ...j, last: r.last ?? j.last, result: r.result, off: r.off ?? j.off, note: r.note ?? j.note, checked: new Date(at).toISOString() };
+    }),
+  };
 }
 
 /** One list: every directory row, described by the catalogue, plus catalogue jobs the directory doesn't carry. */
@@ -222,6 +245,7 @@ export async function buildJobs(env: Env, now = Date.now()): Promise<JobsCache> 
       const r = await fetchTarget("paperclip-hub", `${base}/api/issues/${encodeURIComponent(issue)}/documents/${doc}`, {
         method: "GET", redirect: "manual", headers: { authorization: `Bearer ${key}`, accept: "application/json" }, signal: AbortSignal.timeout(20_000),
       }, env);
+      if (r.status === 404 && doc === READINGS_KEY) { await r.body?.cancel?.().catch(() => {}); return null; }
       if (!r.ok) { await r.body?.cancel?.().catch(() => {}); errors.push(`${doc}: HTTP ${r.status}`); return null; }
       const text = await readCappedText(r, MAX_BODY_BYTES);
       const v: unknown = text === null ? null : JSON.parse(text);
@@ -229,15 +253,18 @@ export async function buildJobs(env: Env, now = Date.now()): Promise<JobsCache> 
       return v.body;
     } catch { errors.push(`${doc}: read failed`); return null; }
   };
-  const [catalogueBody, ...bodies] = await Promise.all([read(CATALOGUE_KEY), ...DIRECTORY_KEYS.map(read)]);
+  const [catalogueBody, readingsBody, ...bodies] = await Promise.all([read(CATALOGUE_KEY), read(READINGS_KEY), ...DIRECTORY_KEYS.map(read)]);
   const directories = bodies.flatMap((b, i) => {
     if (b === null) return [];
     const d = parseDirectory(b);
     if (!d.rows.length || d.at === null) { errors.push(`${DIRECTORY_KEYS[i]}: no rows`); return []; }
     return [d];
   });
-  const catalogue = catalogueBody === null ? null : parseCatalogue(catalogueBody);
-  if (catalogueBody !== null && !catalogue) errors.push(`${CATALOGUE_KEY}: unreadable`);
+  const described = catalogueBody === null ? null : parseCatalogue(catalogueBody);
+  if (catalogueBody !== null && !described) errors.push(`${CATALOGUE_KEY}: unreadable`);
+  const readings = readingsBody === null ? null : parseCatalogue(readingsBody);
+  if (readingsBody !== null && !readings) errors.push(`${READINGS_KEY}: unreadable`);
+  const catalogue = withReadings(described, readings);
   return {
     built_at: now,
     directory_at: directories.length ? Math.min(...directories.map((d) => d.at!)) : null,

@@ -1,6 +1,6 @@
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { DIRECTORY_OLD_MS, JOBS_CACHE_KEY, cronWords, jobsForHub, joinJobs, parseCatalogue, parseDirectory, readState, refreshJobsIfDue, scheduleWords, usualGapMs } from "../src/hubJobs.ts";
+import { DIRECTORY_OLD_MS, JOBS_CACHE_KEY, cronWords, jobsForHub, joinJobs, parseCatalogue, parseDirectory, readState, refreshJobsIfDue, scheduleWords, usualGapMs, withReadings } from "../src/hubJobs.ts";
 import { didNothing, withOtherEvidence } from "../src/hub.ts";
 import type { Env } from "../src/types.ts";
 
@@ -89,6 +89,23 @@ describe("job list", () => {
   });
 });
 
+describe("short catalogue rows and later readings", () => {
+  it("fills in a Windows task's id and place, and labels a guess", () => {
+    const [job] = parseCatalogue(catalogue([{ task: "Example_Copy (Daily)", name: "Copy", guess: true }]))!.jobs;
+    assert.deepEqual([job.id, job.where, job.note], ["pc-example-copy-daily", "Your PC", "What it does is read from its name, not confirmed"]);
+  });
+  it("lays only newer readings over known jobs", () => {
+    const base = parseCatalogue(catalogue([{ id: "job-one", name: "One", result: "ok", last: "2026-12-30T00:00:00Z", note: "Kept" }]));
+    const at = (checked: string, jobs: unknown[]) => withReadings(base, parseCatalogue(catalogue(jobs, checked)))!.jobs;
+    const newer = at("2027-01-04T00:00:00Z", [{ id: "job-one", result: "failed", last: "2027-01-03T00:00:00Z" }, { id: "job-two", name: "Stray" }]);
+    assert.equal(newer.length, 1);
+    assert.deepEqual([newer[0].name, newer[0].result, newer[0].last, newer[0].note], ["One", "failed", "2027-01-03T00:00:00Z", "Kept"]);
+    assert.equal(at("2026-12-01T00:00:00Z", [{ id: "job-one", result: "failed" }])[0].result, "ok");
+    assert.equal(at("2027-01-04T00:00:00Z", [{ id: "job-one" }])[0].result, undefined);
+    assert.equal(withReadings(base, null), base);
+  });
+});
+
 describe("job list cache", () => {
   const realFetch = globalThis.fetch;
   afterEach(() => { globalThis.fetch = realFetch; });
@@ -101,6 +118,7 @@ describe("job list cache", () => {
   const serve = (down: string[] = []) => {
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const key = String(input instanceof Request ? input.url : input).split("/").pop()!;
+      if (!(key in docs)) return new Response("none", { status: 404 });
       return down.includes(key) ? new Response("no", { status: 503 }) : Response.json({ key, body: docs[key] });
     }) as typeof fetch;
   };
@@ -112,6 +130,7 @@ describe("job list cache", () => {
     const good = await jobsForHub(e, AT);
     assert.equal(good.known, true);
     assert.equal(good.old, false);
+    assert.equal(good.error, undefined, "a missing readings document is normal");
     assert.equal(good.counts.working + good.counts.attention + good.counts.unknown + good.counts.off, good.items.length);
     serve(["agents"]);
     assert.equal(await refreshJobsIfDue(e, AT + 3_600_000), "kept");
