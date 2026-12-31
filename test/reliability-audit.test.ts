@@ -194,6 +194,9 @@ describe("libraryDaily diagnostics and whitespace normalization", () => {
     assert.ok(await kv.get(LIBRARY_HIDES_KEY));
     assert.ok(await kv.get(LIBRARY_READINGS_KEY));
     const env = {
+      GATEWAY_READS: { searchPublicCanary: async () => ({ state: "ok", items: [
+        { key: "k/1", title: "Made\u00a0Up Guide", metadata: { privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 } },
+      ] }) },
       OPS_DB: db.d1,
       OAUTH_KV: kv,
       HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null }) },

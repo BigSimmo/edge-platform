@@ -67,10 +67,10 @@ const libraryEnv = (searchFn: (p: any) => Promise<unknown>) => {
   const store = kv();
   return {
     rows,
-    env: { OPS_DB: { prepare: (s: string) => stmt(s), batch: async () => [], exec: async () => {} }, OAUTH_KV: withLibraryHides({ ...store, get: async (k: string) => (k === LIBRARY_DAILY_KEY ? { query: "quokka garden", title: "Quokka Guide" } : null) }), HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null }) }, PUBLIC_RAG_SEARCH: { search: searchFn } } as unknown as Env,
+    env: { OPS_DB: { prepare: (s: string) => stmt(s), batch: async () => [], exec: async () => {} }, OAUTH_KV: withLibraryHides({ ...store, get: async (k: string) => (k === LIBRARY_DAILY_KEY ? { query: "quokka garden", title: "Quokka Guide" } : null) }), HUB_STATE: { idFromName: () => "primary", get: () => ({ recentStop: async () => null }) }, PUBLIC_RAG_SEARCH: {}, GATEWAY_READS: { searchPublicCanary: searchFn } } as unknown as Env,
   };
 };
-const hit = { chunks: [{ text: "x", item: { key: "k", metadata: { title: "Quokka Guide", privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 } } }] };
+const hit = { state: "ok", items: [{ key: "k", title: "Quokka Guide", metadata: { title: "Quokka Guide", privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 } }] };
 
 describe("hub search, Needs-you and library: main faults", () => {
   it("a Drive shortcut does not show a file from outside the allowed folder", async () => {
@@ -94,17 +94,19 @@ describe("hub search, Needs-you and library: main faults", () => {
   });
 
   it("the daily library test asks for a live search, not a cached reply", async () => {
-    // Model of the documented default: a repeat of the same question within 48 h is answered from the cache.
-    let cached: unknown, broken = false;
+    // The Gateway contract test asserts cache.enabled=false on the actual index call.
+    let calls = 0, broken = false;
     const t = libraryEnv(async (p) => {
-      if (p.ai_search_options?.cache?.enabled !== false && cached) return cached;
+      calls++;
+      assert.deepEqual(p, { query: "quokka garden" });
       if (broken) throw new Error("index down");
-      return (cached = hit);
+      return hit;
     });
     await runLibraryDaily(t.env, NOW);
     broken = true;
     await runLibraryDaily(t.env, NOW + 24 * 60 * MIN);
     assert.deepEqual(t.rows.map((r) => r.status), ["ok", "fail"]);
+    assert.equal(calls, 3);
   });
 });
 
