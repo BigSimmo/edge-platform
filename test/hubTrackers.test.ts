@@ -31,6 +31,15 @@ describe("tracking lists", () => {
     const got = validateHubTrackers({ v: 1, waits: { checked: "2030-01-01", rows: [["Lamp", "ghp_" + "0123456789abcdefghij" + "0123456789abcdef"]] } });
     assert.ok(!JSON.stringify(got).includes("ghp_"));
   });
+  it("leaves out a link that carries a key or a sign-in", () => {
+    const key = "ghp_" + "0123456789abcdefghij" + "0123456789abcdef";
+    for (const bad of [`https://example.org/?t=${key}`, `https://example.org/${key}`, "https://user:pw@example.org/", "https://user@example.org/", "http://example.org/"]) {
+      const got = validateHubTrackers({ v: 1, dates: { checked: "2030-01-01", rows: [["2030-02-01", "Lamp", "", "Money", bad]] } });
+      assert.equal(got.dates?.rows[0][4], "", bad);
+    }
+    const ok = "https://example.org/a/b.aspx?x=1";
+    assert.equal(validateHubTrackers({ v: 1, dates: { checked: "2030-01-01", rows: [["2030-02-01", "Lamp", "", "Money", ok]] } }).dates?.rows[0][4], ok);
+  });
   it("is GET only on the hub address and refuses a visitor who isn't signed in", async () => {
     for (const m of ["POST", "PUT", "DELETE", "HEAD"]) assert.equal(hubHostRouteAllowed(m, HUB_TRACKERS_PATH), false);
     assert.equal(hubHostRouteAllowed("GET", HUB_TRACKERS_PATH), true);

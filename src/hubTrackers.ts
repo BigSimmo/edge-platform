@@ -26,7 +26,8 @@ const isDay = (v: unknown): v is string => {
 const text = (v: unknown, max: number): string => (typeof v === "string" ? guardText(v.replace(/[\u0000-\u001f\u007f]/g, " ").trim(), HUB_TRACKERS_WITHHELD).slice(0, max) : "");
 const price = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 && v < 1e6 ? v : null);
 const day = (v: unknown): string => (isDay(v) ? v : "");
-const link = (v: unknown): string => (typeof v === "string" && /^https:\/\/[^\s"'<>]{1,300}$/.test(v) ? v : "");
+/** A plain https link with no sign-in part. A link the key check would alter in any way is left out whole. */
+const link = (v: unknown): string => (typeof v === "string" && /^https:\/\/[^\s"'<>@\\]{1,300}$/.test(v) && guardText(v, HUB_TRACKERS_WITHHELD) === v ? v : "");
 
 const READ: Record<"subs" | "webs" | "dates" | "waits", (r: unknown[]) => Cell[] | null> = {
   // name, group, price, cycle, next date, paid through, note, flag
