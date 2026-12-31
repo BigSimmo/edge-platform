@@ -75,6 +75,7 @@ describe("system map", () => {
     const cases: [string, () => Response | Promise<Response>][] = [
       ["upstream_404", () => new Response("secret words", { status: 404 })], ["upstream_302", () => new Response(null, { status: 302, headers: { location: "https://elsewhere.example" } })],
       ["bad_shape", () => Response.json({ no: 1 })], ["read_failed", () => new Response("{")], ["read_failed", () => Promise.reject(new Error("secret words"))],
+      ["patient_check", () => Response.json(map({ zones: [{ side: "Home", zone: "Shed", parts: [part({ name: "Patient: Jane Example", now: "DOB 01/02/1980, admitted with psychosis" })] }] }))],
       ["too_large", () => new Response("x".repeat(HUB_MAP_MAX_BYTES + 1))],
     ];
     for (const [code, r] of cases) {
