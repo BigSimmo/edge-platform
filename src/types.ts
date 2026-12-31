@@ -130,9 +130,9 @@ export interface RealActionCheck {
   body?: unknown;
   /** Dot path into the JSON response, numeric segments index arrays, e.g. `result.tools`. */
   jsonPath: string;
-  /** `non-empty-array` (default for tool lists) or `present` (any non-null value). */
-  expect: "non-empty-array" | "present";
-  /** Bounded to 100..12000 ms (default 8000). */
+  /** `non-empty-array` (default for tool lists), `present` (any non-null value), or `search-results` (an MCP search whose text answer is ok and found something). */
+  expect: "non-empty-array" | "present" | "search-results";
+  /** Bounded to 100..20000 ms (default 8000). */
   timeoutMs?: number;
 }
 

@@ -56,8 +56,8 @@ export class OutageGroups {
   /** The checks that fit a group's cause right now; empty when the cause is gone. */
   private current(id: string): string[] {
     if (id === PC) return pcLinkDown([...this.byTarget.values()].map((p) => ({ target: p.target, ok: p.ok, code: p.code })));
-    const pair = [id, `${id}-tools`].filter((n) => this.isDown(n));
-    return pair.length === 2 ? pair : [];
+    const failing = [id, `${id}-tools`, `${id}-search`].filter((n) => this.isDown(n));
+    return this.isDown(id) && failing.length > 1 ? failing : [];
   }
 
   /** True when a shared message covers this failure. False means send its own message. */
@@ -71,7 +71,7 @@ export class OutageGroups {
       if (!Object.hasOwn(groups, id)) {
         const text = id === PC
           ? `RED: the PC looks off or its link is down. Not answering: ${members.join(", ")}. If you turned it off, no action is needed.`
-          : `RED: ${id} is down (both checks failing).${detail ? ` ${detail}` : ""}`;
+          : `RED: ${id} is down (${members.length === 2 ? "both" : members.length} checks failing).${detail ? ` ${detail}` : ""}`;
         if (!(await send(text))) return false;
         this.begun.add(id);
         // The PC message now speaks for a service that already had its own group.
