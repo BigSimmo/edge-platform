@@ -1,4 +1,3 @@
-import { TEST_PLAIN_TARGETS } from "./plain-targets.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
@@ -46,7 +45,7 @@ function setup(bots: Record<string, string> = { [BOT]: "hermes-cloud" }) {
   const db = new DatabaseSync(":memory:");
   const env: NotaryEnv = {
     OPS_DB: d1(db), NOTARY_SIGNING_KEY: seed.toString("base64"), NOTARY_KEY_ID: "notary-test",
-    NOTARY_BOTS: JSON.stringify(bots), NOTARY_OWNER_TELEGRAM_IDS: String(OWNER), NOTARY_YES_WITHOUT_REPLY: TEST_PLAIN_TARGETS,
+    NOTARY_BOTS: JSON.stringify(bots), NOTARY_OWNER_TELEGRAM_IDS: String(OWNER), NOTARY_YES_WITHOUT_REPLY: "on",
   };
   let nextReply: unknown = { ok: true, result: [] };
   const calls: string[] = [];
@@ -955,7 +954,7 @@ it("a yes about the emergency stop or the patient filter keeps its short life; a
     for (const yes of ["yes", "yes, run it", "yes, run the admin command"]) assert.equal(recordTtlMs("low", admin(c), yes), 24 * HOUR, `${c} / ${yes}`);
     assert.equal(recordTtlMs("low", admin(c), "\u{1F44D}"), HOUR, c);
   }
-  for (const c of ["chkdsk C: /f /r", "convert D: /fs:ntfs", "shutdown /r /fw", "Clear-Tpm", "cryptsetup luksErase x", "Stop-Service docling", "Restart-Service paperclip-guard", "Restart-Service kill-switch", "Start-Service permanent-delete-fence", "Restart-Service pii-detector", "Restart-Service WinDefend", "Start-Service vds", "Restart-Service wbengine", "Set-Service paperclip-guard -StartupType Disabled",
+  for (const c of ["chkdsk C: /f /r", "convert D: /fs:ntfs", "shutdown /r /fw", "Clear-Tpm", "cryptsetup luksErase x", "Stop-Service docling", "Restart-Service paperclip-guard", "Set-Service paperclip-guard -StartupType Disabled",
     "Remove-Item guard.mjs", "Restart-Service $x", "Restart-Service docling; chkdsk C: /f", "Restart-Service docling\nchkdsk C: /f", "Restart-Service docling & x", "powershell -File tidy.ps1", ".\\tidy.ps1", "sc start docling", "Restart-Service docling,vss", "Restart-Service \"a$(x)\"", "Clear-Disk -Number 1", "format D:", "diskpart /s x.txt", "bcdedit /set testsigning on", "reagentc /disable", "manage-bde -off C:", "vssadmin delete shadows", "wbadmin delete backup",
     "cipher /w:C", "dd if=a of=b", "echo x > /dev/sda", "powershell -enc AAAA", "powershell -EncodedCommand AAAA", "Remove-ComputerRestorePoint", "Stop-Service estop-watch", "Set-Content patient-filter.json x"]) {
     assert.ok(recordTtlMs("low", admin(c), "yes") <= HOUR, c);

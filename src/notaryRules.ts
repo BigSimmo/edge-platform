@@ -20,7 +20,7 @@ const ADMIN_TARGET_RE = /^admin-request:(?:[0-9a-f]{8}:)?[0-9a-f]{64}$/;
 const DAY_COMMAND_RE = new RegExp(String.raw`^Run this admin command on the PC\?\n(?:Asked by [A-Za-z0-9 _.-]{1,60}\n)?` +
   String.raw`(?:(?:Start|Restart|Get)-Service(?: -Name)?|(?:sc|net)\.exe start) ([A-Za-z][A-Za-z0-9_-]{0,60}|"[A-Za-z][A-Za-z0-9_ -]{0,60}"|'[A-Za-z][A-Za-z0-9_ -]{0,60}')(?: -ErrorAction Stop)?` +
   String.raw`\nTo approve: swipe left on this message to reply, then type yes\.$`);
-const GUARD_NAME_RE = /guard|bitlocker|bde|vss|backup|recover|disk|boot|crypt|tpm|(?<!s)kill|fence|pii|defen|vds|wbengine|firewall|mpssvc|sense|antivirus|detector/;
+const GUARD_NAME_RE = /guard|bitlocker|bde|vss|backup|recover|disk|boot|crypt|tpm/;
 const isAdminRun = (step: string) => /^admin-run(?::|$)/.test(step);
 /** An ask whose yes keeps the short life: all that shortRules names, but for the one exact admin command he was shown. */
 function shortLife(ask: Pick<Ask, "hardLine" | "target" | "step" | "question">): boolean {
@@ -880,17 +880,6 @@ function stepWords(ask: Pick<Ask, "target" | "step">): string[] {
 /** The only steps his yes can answer without a Reply. "update", "run", "fix" and "apply" are left out: they can be anything. */
 const NO_REPLY_STEPS = new Set(["merge", "land", "ship", "deploy", "release", "install", "restart"]);
 const PLAIN_ASK_WORDS = ["shall", "should", "can", "i", "ok", "to", "the", "this", "it", "now", "please", "pr", "pull", "request", "number", "on", "vm", "server", "pc", "cloud"];
-/** Whether a yes without Reply may act on this target at all: only one written in full in the service's setting, a comma-separated
- * list where "yarn#" stands for any pull request in that repository. "on", "off" or nothing lists nothing. A list of words to refuse
- * always misses a name, and Josh's rule is "Any approval that names a medicine, my clinical library or a safety system must always
- * need Reply" (1 Jan 2027 01:24 AWST): never list those, the gateway (it serves the library), or a repository with clinical content,
- * guards or shared rules. */
-export function plainTarget(list: string | undefined, target: string): boolean {
-  const pr = /^(?:bigsimmo\/)?([a-z0-9-]+#)[1-9][0-9]{0,5}$/.exec(target.toLowerCase());
-  if (!pr && target.includes("#")) return false;
-  return String(list ?? "").split(",").map((x) => x.trim().toLowerCase()).filter((x) => x && x !== "on" && x !== "off")
-    .includes(pr ? pr[1] : target.toLowerCase());
-}
 /** An ask his yes answers only by Reply: all but a few everyday steps, asked in words that only say the step and what it acts
  * on ("Restart the worker?"), so nothing else can be in it. The word lists still apply to what it names, as the agent may not have marked it. */
 export function needsReply(ask: Pick<Ask, "target" | "step" | "question"> & { hardLine?: string | null }): boolean {

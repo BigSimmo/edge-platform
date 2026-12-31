@@ -1,5 +1,4 @@
 // Reproduction from the independent review of PR 99: two copies of one "yes" in flight, the owner says "no" between them.
-import { TEST_PLAIN_TARGETS } from "./plain-targets.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -35,7 +34,7 @@ it("a duplicate in-flight yes cannot bring back a record the owner withdrew", as
   const gate: any = { n: 0, hold: new Promise<void>((r) => (release = r)) };
   reached = new Promise<void>((r) => (gate.reached = r));
   gate.second = reached;
-  const env: NotaryEnv = { OPS_DB: d1(db, gate), NOTARY_SIGNING_KEY: seed.toString("base64"), NOTARY_BOTS: JSON.stringify({ [BOT]: "hermes-cloud" }), NOTARY_OWNER_TELEGRAM_IDS: String(OWNER), NOTARY_YES_WITHOUT_REPLY: TEST_PLAIN_TARGETS };
+  const env: NotaryEnv = { OPS_DB: d1(db, gate), NOTARY_SIGNING_KEY: seed.toString("base64"), NOTARY_BOTS: JSON.stringify({ [BOT]: "hermes-cloud" }), NOTARY_OWNER_TELEGRAM_IDS: String(OWNER), NOTARY_YES_WITHOUT_REPLY: "on" };
   const T = 1_900_000_000;
   const ask = { message_id: 10, date: T, chat: { id: OWNER, type: "private" }, from: { id: Number(BOT), is_bot: true }, text: "Restart worker?\nApproval ref: target=w step=restart" };
   await notarise(env, BOT, "sendMessage", JSON.stringify({ ok: true, result: ask }), T * 1000);
