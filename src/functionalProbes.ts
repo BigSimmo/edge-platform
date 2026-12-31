@@ -191,6 +191,12 @@ const SIGN_INS = [
 const SIGN_IN_URL = "binding:GATEWAY_READS.connections";
 export const SIGN_IN_TIMEOUT_MS = 12_000;
 
+function signInState(body: unknown, kind: string, account: string | null): unknown {
+  const group = isObj(body) ? body[kind] : null;
+  const source = account ? (isObj(group) ? group[account] : null) : group;
+  return isObj(source) ? source.state : null;
+}
+
 /**
  * Do the owner's mailboxes, calendars and Todoist still answer? The gateway makes one small read from each and returns
  * states only, never a subject or a title. The WA Health mailbox is on the PC and is watched with the PC's own services.
@@ -200,7 +206,8 @@ export async function probeSignIns(env: Env): Promise<ProbeResult[]> {
   let body: unknown = null, failed: string | null = null;
   try {
     body = await withTimeout(Promise.resolve(env.GATEWAY_READS!.connections!()), SIGN_IN_TIMEOUT_MS);
-    if (!isObj(body)) failed = "The gateway's answer could not be read";
+    // An answer without a state for every sign-in says nothing about any of them.
+    if (SIGN_INS.some(([kind, account]) => typeof signInState(body, kind, account) !== "string")) failed = "The gateway's answer could not be read";
   } catch (err) {
     failed = err instanceof Error && /timed out/i.test(err.message) ? "The gateway didn't answer in time" : "The gateway didn't answer";
   }
@@ -208,9 +215,7 @@ export async function probeSignIns(env: Env): Promise<ProbeResult[]> {
   const check = result("my-sign-ins", SIGN_IN_URL, failed === null, started, failed);
   if (failed) return [check];
   return [check, ...SIGN_INS.map(([kind, account, target]) => {
-    const group = isObj(body) ? body[kind] : null;
-    const source = account && isObj(group) ? group[account] : account ? null : group;
-    const state = isObj(source) ? source.state : null;
+    const state = signInState(body, kind, account);
     const error = state === "ok" ? null : state === "sign_in_needed" ? "Needs signing in again" : "Did not answer";
     return result(target, SIGN_IN_URL, error === null, started, error);
   })];
