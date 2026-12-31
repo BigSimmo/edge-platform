@@ -19,19 +19,19 @@ type Json = Record<string, unknown>;
 const isRecord = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
 const isCount = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
 
-function words(v: unknown, max: number, canBeEmpty = false): string {
+function stateWords(v: unknown, max: number, canBeEmpty = false): string {
   if (typeof v !== "string" || v.length > max || (!canBeEmpty && !v.trim())) throw new Error("bad_text");
   return v;
 }
 
-function time(v: unknown, nowMs: number): string {
+function stateTime(v: unknown, nowMs: number): string {
   const ms = typeof v === "string" && /^\d{4}-\d\d-\d\dT.*(Z|[+-]\d\d:\d\d)$/.test(v) ? Date.parse(v) : NaN;
   // A few minutes ahead is clock drift. More is a mistake, and would look fresh for ever.
   if (!Number.isFinite(ms) || ms > nowMs + 5 * 60_000) throw new Error("bad_time");
   return new Date(ms).toISOString();
 }
 
-function rows(v: unknown, max: number): Json[] {
+function stateRows(v: unknown, max: number): Json[] {
   if (!Array.isArray(v) || v.length > max || !v.every(isRecord)) throw new Error("bad_rows");
   return v;
 }
@@ -43,20 +43,20 @@ export function readLibraryState(raw: string, nowMs: number) {
   const lists = v.lists === undefined ? {} : v.lists;
   if (!isRecord(lists)) throw new Error("bad_lists");
   const out = {
-    as_at: time(v.as_at, nowMs),
-    online: { documents: v.online.documents, passages: v.online.passages, read_at: time(v.online.read_at, nowMs) },
-    steps: rows(v.steps, 20).map((s) => {
+    as_at: stateTime(v.as_at, nowMs),
+    online: { documents: v.online.documents, passages: v.online.passages, read_at: stateTime(v.online.read_at, nowMs) },
+    steps: stateRows(v.steps, 20).map((s) => {
       if (!STEP_STATES.includes(s.state as string)) throw new Error("bad_step");
-      return { name: words(s.name, 80), state: s.state as string, detail: words(s.detail, 300, true) };
+      return { name: stateWords(s.name, 80), state: s.state as string, detail: stateWords(s.detail, 300, true) };
     }),
-    waiting: rows(v.waiting, 20).map((w) => ({ name: words(w.name, 120), detail: words(w.detail, 300, true) })),
+    waiting: stateRows(v.waiting, 20).map((w) => ({ name: stateWords(w.name, 120), detail: stateWords(w.detail, 300, true) })),
     lists: Object.fromEntries(Object.entries(LISTS).flatMap(([name, cells]) => {
       const list = lists[name];
       if (list === undefined) return [];
       if (!Array.isArray(list) || list.length > 60) throw new Error("bad_list");
       return [[name, list.map((row) => {
         if (!Array.isArray(row) || row.length !== cells) throw new Error("bad_list_row");
-        return row.map((cell) => words(cell, 400, true));
+        return row.map((cell) => stateWords(cell, 400, true));
       })]];
     })),
   };
