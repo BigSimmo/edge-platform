@@ -1,6 +1,9 @@
 name: pr-gate
-# Keeps the PR labels up to date. The rules, script and on/off list live once, in BigSimmo/agent-estate (docs/pr-labels.md).
-# It never checks out or runs code from a PR.
+# The one PR check: who must approve (the `guard-review` status), then the PR labels and the `pr-gate` status. The rules and
+# script live once, in BigSimmo/agent-estate (docs/guard-review.md, docs/pr-labels.md); this repository keeps only its list
+# of protected files. It never checks out or runs code from a PR.
+# No concurrency here on purpose: the shared workflow queues runs per PR, and cancelling one from here could leave a
+# required status stuck on "pending".
 on:
   workflow_run:
     workflows: ["PR gate ping"]
@@ -10,14 +13,6 @@ on:
   schedule:
     - cron: '7,37 * * * *'
 permissions: {}
-concurrency:
-  # Prefer the PR number from either event. Issue numbers and branch names must
-  # not share that namespace: a comment on issue 12 must not cancel PR 12, and a
-  # fork branch name is not unique. workflow_run.pull_requests is often empty,
-  # and this workflow runs on phaseA-estop, so a missing PR number uses the run
-  # id rather than github.ref or head_branch.
-  group: pr-gate-${{ (github.event_name == 'issue_comment' && github.event.issue.pull_request && format('pr-{0}', github.event.issue.number)) || (github.event_name == 'workflow_run' && github.event.workflow_run.pull_requests[0].number && format('pr-{0}', github.event.workflow_run.pull_requests[0].number)) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: true
 jobs:
   gate:
     permissions:
@@ -26,4 +21,7 @@ jobs:
       statuses: write
       issues: write
       pull-requests: write
-    uses: BigSimmo/agent-estate/.github/workflows/pr-gate.yml@488731bf583608cadeb193c430f73c398131c8ff # review-base
+    # The branch, not a fixed commit: a frozen copy is how the two repositories' rules drifted apart.
+    uses: BigSimmo/agent-estate/.github/workflows/pr-gate.yml@review-base
+    with:
+      review_config: scripts/guard-review/guard-review.config.json
