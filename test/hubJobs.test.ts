@@ -143,6 +143,24 @@ describe("job list cache", () => {
     assert.equal(kept.old, true);
     assert.match(kept.error ?? "", /agents: HTTP 503/);
   });
+  it("ages old good readings and doesn't count an unfinished run as working", async () => {
+    const store = kv(), e = env(store);
+    const job = (id: string, result: string, when: string, last: number) => ({ id, name: id, what: null, where: "Your PC", when, last_run: new Date(last).toISOString(), result, checked: new Date(AT).toISOString(), late: false, off: false, note: null });
+    await store.put(JOBS_CACHE_KEY, JSON.stringify({ built_at: AT, directory_at: AT, catalogue_at: AT, errors: [], items: [
+      job("daily", "ok", "Every day, 7 am", AT), job("weekly", "ok", "Mondays, 7 am", AT - 3 * 86_400_000), job("service", "running", "Always on", AT), job("timed", "running", "Every day, 7 am", AT),
+    ] }));
+    assert.deepEqual((await jobsForHub(e, AT)).counts, { working: 3, attention: 0, unknown: 1, off: 0 });
+    const later = await jobsForHub(e, AT + 5 * 86_400_000);
+    assert.deepEqual(later.items.map((j) => j.result), ["unknown", "ok", "unknown", "unknown"]);
+    assert.match(later.items[0].note ?? "", /Nothing has read it since/);
+  });
+  it("lets a newer catalogue switch a listed job off without giving a result", () => {
+    const rows = [{ at: AT, rows: parseDirectory(agents).rows }];
+    const id = "a".repeat(16);
+    const off = (checked: string) => joinJobs(rows, parseCatalogue(catalogue([{ id, off: true }], checked))).find((j) => j.id === id)!.off;
+    assert.equal(off("2026-12-31T16:00:00Z"), true);
+    assert.equal(off("2026-12-30T16:00:00Z"), false);
+  });
   it("is honest with nothing cached and skips without settings", async () => {
     const store = kv();
     assert.equal((await jobsForHub(env(store), AT)).known, false);

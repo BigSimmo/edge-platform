@@ -223,7 +223,9 @@ export function joinJobs(directories: { at: number | null; rows: DirectoryRow[] 
     const checked = useOwn ? ownAt : at;
     const last = useOwn ? time(c?.last) ?? row?.last ?? null : row!.last;
     const when = clean(c?.when, 60) ?? (row ? scheduleWords(row.schedule) : null);
-    const off = useOwn && typeof c?.off === "boolean" ? c.off : row?.off ?? c?.off === true;
+    // Switching a job off or on is a dated reading too, even when the catalogue gives no result with it.
+    const ownNewer = useOwn || (ownAt !== null && at !== null && ownAt > at);
+    const off = ownNewer && typeof c?.off === "boolean" ? c.off : row?.off ?? c?.off === true;
     const gap = usualGapMs(when);
     out.push({
       id: c?.id ?? row!.id,
@@ -312,21 +314,30 @@ export interface JobsView {
   error?: string;
 }
 
+/** A good reading stops being proof once the job should have run twice since and nobody has looked again. */
+function aged(j: HubJob, now: number): HubJob {
+  if (j.off || (j.result !== "ok" && j.result !== "running")) return j;
+  const checked = time(j.checked) ?? 0, gap = usualGapMs(j.when) ?? 0;
+  if (now - checked <= DIRECTORY_OLD_MS || now - (time(j.last_run) ?? checked) <= gap * 2 + HOUR) return j;
+  return { ...j, result: "unknown", note: j.note ? `${j.note}. Nothing has read it since` : "Nothing has read it since" };
+}
+
 export async function jobsForHub(env: Env, now = Date.now()): Promise<JobsView> {
   const c = await readCache(env);
   const counts = { working: 0, attention: 0, unknown: 0, off: 0 };
   if (!c || !c.items.length) return { known: false, as_of: null, old: false, items: [], counts, error: c?.errors[0] ?? "no list read yet" };
-  for (const j of c.items) {
+  const items = c.items.map((j) => aged(j, now));
+  for (const j of items) {
     if (j.off) counts.off++;
     else if (j.result === "failed" || j.result === "nothing" || j.late) counts.attention++;
-    else if (j.result === "ok" || j.result === "running") counts.working++;
+    else if (j.result === "ok" || (j.result === "running" && j.when === "Always on")) counts.working++; // a timed run still going isn't a good run yet
     else counts.unknown++;
   }
   return {
     known: true,
     as_of: c.directory_at === null ? null : new Date(c.directory_at).toISOString(),
     old: c.directory_at === null || now - c.directory_at > DIRECTORY_OLD_MS,
-    items: c.items,
+    items,
     counts,
     ...(c.errors.length ? { error: c.errors[0] } : {}),
   };
