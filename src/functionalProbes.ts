@@ -191,6 +191,7 @@ const SIGN_INS = [
 ] as const;
 const SIGN_IN_URL = "binding:GATEWAY_READS.connections";
 export const SIGN_IN_TIMEOUT_MS = 12_000;
+const SIGN_IN_STATES = ["ok", "sign_in_needed", "unavailable"];
 
 function signInState(body: unknown, kind: string, account: string | null): unknown {
   const group = isObj(body) ? body[kind] : null;
@@ -208,7 +209,7 @@ export async function probeSignIns(env: Env): Promise<ProbeResult[]> {
   try {
     body = await withTimeout(Promise.resolve(env.GATEWAY_READS!.connections!()), SIGN_IN_TIMEOUT_MS);
     // An answer without a state for every sign-in says nothing about any of them.
-    if (SIGN_INS.some(([kind, account]) => typeof signInState(body, kind, account) !== "string")) failed = "The gateway's answer could not be read";
+    if (SIGN_INS.some(([kind, account]) => !SIGN_IN_STATES.includes(signInState(body, kind, account) as string))) failed = "The gateway's answer could not be read";
   } catch (err) {
     failed = err instanceof Error && /timed out/i.test(err.message) ? "The gateway didn't answer in time" : "The gateway didn't answer";
   }
