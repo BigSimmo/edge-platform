@@ -9,7 +9,8 @@ import { noticeBlocked, redactSecrets } from "./security";
  * fixed template over validated identifiers: inbox/body text is never copied through.
  */
 
-export const ASSIGNEE_AGENT_NAME = "hermes-cloud";
+/** Who gets new alert tasks, in order. josh, 31 Dec 2026: keep jobs off Hermes Cloud; it is only the fallback. */
+export const ASSIGNEE_AGENT_NAMES: readonly string[] = ["openclaw-cloud", "hermes-cloud"];
 export const INBOX_STALLED_MINUTES = 30;
 const DEFAULT_GITHUB_OWNERS = ["bigsimmo"];
 const MAIN_BRANCHES = new Set(["main", "master"]);

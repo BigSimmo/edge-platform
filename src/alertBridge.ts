@@ -8,7 +8,7 @@ import { dispatchTelegramAlert } from "./alertBudget";
 import { hasProtectedWording } from "./alertSettings";
 import { shouldHold } from "./quietHours";
 import {
-  ASSIGNEE_AGENT_NAME, isHealthOnly, cleanText, isAlertsToPaperclipEnabled, upstreamErrorCode,
+  ASSIGNEE_AGENT_NAMES, isHealthOnly, cleanText, isAlertsToPaperclipEnabled, upstreamErrorCode,
 } from "./alertEvents";
 import type { AlertEventInput } from "./alertEvents";
 
@@ -247,8 +247,10 @@ async function buildCtx(env: Env): Promise<PaperclipCtx | { error: string }> {
   const ctx: PaperclipCtx = { baseUrl: env.PAPERCLIP_PUBLIC_URL.replace(/\/+$/, ""), companyId, apiKey, env };
   const agents = await listPaperclipAgents(env);
   if (agents.ok) {
-    const target = agents.agents.find((a) => String(a.name || "").toLowerCase() === ASSIGNEE_AGENT_NAME);
-    if (target && typeof target.id === "string") ctx.assigneeAgentId = target.id;
+    for (const name of ASSIGNEE_AGENT_NAMES) {
+      const target = agents.agents.find((a) => String(a.name || "").toLowerCase() === name);
+      if (target && typeof target.id === "string") { ctx.assigneeAgentId = target.id; break; }
+    }
   }
   if (isHealthOnly(env) && !ctx.assigneeAgentId) return { error: "cloud_route_unavailable" };
   return ctx;
