@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { AgentCredits, creditsNotice, parseReset, type RunReader } from "../src/agentCredits.ts";
+import { AgentCredits, creditsNotice, parseAllowanceCard, parseReset, type RunReader } from "../src/agentCredits.ts";
 import { answerOf } from "../src/agentAnswers.ts";
 import { collectHealth, evaluateHealthAlerts, renderHealthHtml } from "../src/health.ts";
 import type { Env } from "../src/types.ts";
@@ -126,7 +126,7 @@ describe("remembering and logging it", () => {
 });
 
 describe("health check", () => {
-  function setup(runs: Run[], runsStatus = 200) {
+  function setup(runs: Run[], runsStatus = 200, card?: { body: string; at: number; authorAgentId?: string }) {
     const events: Array<{ op: string; sourceKey: string }> = [];
     const calls: string[] = [];
     const agents = [{ id: "a1", name: "claude-cli", status: "error", lastHeartbeatAt: new Date(FAILED_AT).toISOString() }];
@@ -138,6 +138,7 @@ describe("health check", () => {
       PAPERCLIP_SERVICE: { fetch: async (u: string) => {
         const path = new URL(u).pathname; calls.push(path);
         if (path.endsWith("/agents")) return Response.json(agents);
+        if (path.endsWith("/comments")) return card ? Response.json([{ id: `c${card.at}`, createdAt: new Date(card.at).toISOString(), ...card }]) : new Response("no", { status: 404 });
         if (runsStatus !== 200) return new Response("no", { status: runsStatus });
         if (path.endsWith("/heartbeat-runs")) return Response.json(await reader(runs).list(""));
         return Response.json(await reader(runs).get(path.split("/").pop()!));
@@ -166,6 +167,55 @@ describe("health check", () => {
     await f.check(RESET + 25 * H);
     await f.check(RESET + 26 * H);
     assert.ok(f.agentEvents().includes("open cloud-health:health:agent:claude-cli"), f.agentEvents().join());
+  });
+
+  const cardOf = (state: string, at = FAILED_AT) => ({ at, body: `## Agent allowance update\n\n- codex - No verified reading\n- claude-cli - ${state}` });
+
+  it("follows Paperclip's allowance card, whatever the run itself said", async () => {
+    const card = cardOf("Out of credits - expected reset 24 Dec, 08:00 AWST");
+    const f = setup([out("r1", FAILED_AT, "TypeError: boom")], 200, card);
+    const r = await f.check(FAILED_AT + H);
+    assert.deepEqual([r.agents.outOfCredits, r.agents.inError], [["claude-cli"], 0]);
+    assert.equal(r.agents.items[0]!.outOfCredits?.until, new Date(RESET).toISOString());
+    // An idle parked agent is marked too, and a fresh card clears it.
+    f.agents[0]!.status = "idle";
+    assert.deepEqual((await f.check(FAILED_AT + 2 * H)).agents.outOfCredits, ["claude-cli"]);
+    Object.assign(card, cardOf("Available", FAILED_AT + 3 * H));
+    assert.deepEqual((await f.check(FAILED_AT + 3 * H)).agents.outOfCredits, []);
+  });
+
+  it("keeps a real fault red when the card says the agent is fine or has no reading, or an agent wrote it", async () => {
+    for (const card of [cardOf("Available"), cardOf("No verified reading"), cardOf("Unavailable"), { ...cardOf("Out of credits"), authorAgentId: "a9" }]) {
+      const r = await setup([out("r1", FAILED_AT, "TypeError: boom")], 200, card).check(FAILED_AT + H);
+      assert.deepEqual([r.agents.outOfCredits, r.agents.inError], [[], 1], card.body);
+    }
+  });
+
+  it("ignores an older limit once the card says available, but not a newer one", async () => {
+    const run = [out("r1", FAILED_AT)];
+    assert.deepEqual((await setup(run, 200, cardOf("Available", FAILED_AT + H)).check(FAILED_AT + 2 * H)).agents.outOfCredits, []);
+    assert.deepEqual((await setup(run, 200, cardOf("Available", FAILED_AT - H)).check(FAILED_AT + 2 * H)).agents.outOfCredits, ["claude-cli"]);
+  });
+
+  it("says where the tasks go only when Paperclip is moving them, and reads a new year's date", async () => {
+    const at = Date.parse("2026-12-31T11:22:42Z");
+    const comments = [{ id: "c1", createdAt: new Date(at).toISOString(), body: "## Agent allowance update\n\n- antigravity - Plan limit reached - expected reset 4 Jan, 08:00 AWST\n- grokbot - Out of credits" }];
+    const card = parseAllowanceCard(comments)!;
+    assert.equal(card.out.get("antigravity")!.until, Date.parse("2027-01-04T00:00:00Z"));
+    assert.equal(card.out.get("grokbot")!.until, null);
+    const past = parseAllowanceCard([{ ...comments[0]!, body: comments[0]!.body.replace("4 Jan", "29 Dec") }])!;
+    assert.equal(past.out.get("antigravity")!.until, null, "an expired date never rolls into next year");
+    const c = await AgentCredits.load({ OAUTH_KV: kv() } as unknown as Env);
+    const runs = { ...reader([out("r1", at - H)]), allowance: async () => comments };
+    await c.readCard(runs);
+    assert.ok(c.needsLook("grok-bot", true) && !c.needsLook("codex", false));
+    await c.refresh("grokbot", "g", runs, at);
+    await c.refresh("codex", "x", runs, at);
+    assert.deepEqual(c.current(at + H, () => null).map((x) => [x.agent, x.covered_by]), [["grokbot", "other agents"], ["codex", undefined]]);
+    // A moment when the card can't be read changes nothing.
+    await c.readCard(reader(null));
+    await c.refresh("grokbot", "g", reader([out("r2", at - H, "TypeError: boom")]), at);
+    assert.equal(c.tracked("grokbot"), true);
   });
 
   it("still alerts for a real fault, and when Paperclip won't show the runs", async () => {

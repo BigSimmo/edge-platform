@@ -8,17 +8,20 @@ const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
 
 const env = { PAPERCLIP_PUBLIC_URL: "https://paperclip.example.test", OPENCLAW_PUBLIC_URL: "https://openclaw.example.test" } as unknown as Env;
-const find = (auth: Parameters<typeof buildMonitorTargets>[1]) =>
-  buildMonitorTargets(env, auth).find((t) => t.name === "clinical-rag-search");
+/** The check as it ran until 31 Dec 2026. It is no longer scheduled; the timeout rule it proved still stands. */
+const target = {
+  name: "clinical-rag-search", url: "https://rag.example.test/mcp", expectedStatuses: [200],
+  realAction: { method: "POST", body: { params: { name: "search_clinical_library" } }, jsonPath: "result.content.0.text", expect: "search-results", timeoutMs: 20000 },
+} as unknown as ProbeTarget;
 
 describe("PC library search check", () => {
-  it("is only there once the library's own token is set, and waits as long as the gateway does", () => {
-    assert.equal(find({}), undefined);
-    assert.equal(find({ clinicalRagToken: "rag" })?.realAction?.timeoutMs, 20000);
+  it("never searches the PC, but still checks its library answers", () => {
+    const names = buildMonitorTargets(env, { clinicalRagToken: "rag" }).map((t) => t.name);
+    assert.ok(names.includes("clinical-rag-tools"));
+    assert.ok(!names.includes("clinical-rag-search"));
   });
 
   it("does a real search and goes down when it errors or finds nothing; running out of time is only not confirmed", async () => {
-    const target = find({ clinicalRagToken: "rag" }) as ProbeTarget;
     let payload: unknown = { ok: true, results: [{ doc_id: "x" }] };
     let sent: { params?: { name?: string } } = {};
     globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {

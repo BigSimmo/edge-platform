@@ -341,7 +341,7 @@ describe("JOSA-653 health", () => {
     assert.equal(b1.created, 1);
     assert.equal(b2.created, 0);
     assert.equal(calls.filter((c) => c.path.endsWith("/issues") && c.method === "POST").length, 1);
-    assert.equal(calls.filter((c) => c.path.endsWith("/comments")).length, 0);
+    assert.equal(calls.filter((c) => c.path.endsWith("/comments") && c.method === "POST").length, 0);
   });
 
   it("reports a fresh but undersized encrypted backup as unhealthy without calling it stale", async () => {
