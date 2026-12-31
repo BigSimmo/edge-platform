@@ -29,11 +29,12 @@ import { ensureOpsSchema } from "./opsDb";
 import { getHubState } from "./state";
 import { listOpenIncidents } from "./incidents";
 import { monitorMaxAgeMs, observedMonitorStatus } from "./monitorStatus";
+import { agentRoster } from "./agentRoster";
 import { agentWorkView, readAgentAnswers, withAnswer } from "./agentAnswers";
 import { AgentCredits } from "./agentCredits";
 import { oldestWaitingWork, readQueueBacklog } from "./health";
 import { buildMonitorTargets } from "./monitor";
-import { readStopGate } from "./estop";
+import { readAgentStops, readStopGate } from "./estop";
 import { listNewestBackupsPerKind } from "./backups";
 import { readPaperclipBackupObservation } from "./paperclipBackups";
 import { readPaperclipIssueCache } from "./paperclipIssueCache";
@@ -912,8 +913,9 @@ export async function handleHubRoute(request: Request, env: Env, url: URL, auth:
   if (url.pathname === "/hub-api/summary") {
     const nowMs = Date.now();
     const owner = url.hostname === HUB_HOST && auth.via === "access" && auth.person === true && Boolean(env.HUB_ACCESS_AUD?.trim());
-    const [summary, watch, talkers] = await Promise.all([
+    const [summary, watch, talkers, answers, stops] = await Promise.all([
       buildHubSummary(env, nowMs, owner), safe(() => readSwitchboardWatch(env, nowMs)), safe(() => readSwitchboardAgents(env, nowMs)),
+      readAgentAnswers(env, nowMs), safe(() => readAgentStops(env)),
     ]);
     const { needs_you_all: _needsYouAll, ...publicSummary } = summary;
     return jsonResponse({
@@ -922,6 +924,11 @@ export async function handleHubRoute(request: Request, env: Env, url: URL, auth:
         expectRunning: isSwitchboardExpectedRunning(env.SWITCHBOARD_EXPECT_RUNNING),
       }),
       switchboard_agents: { known: talkers.error === undefined, report: talkers.value },
+      agent_roster: agentRoster({
+        agents: registry.agents, answers, out: summary.credits.out, talk: talkers.value,
+        checkins: summary.tiles.agents.items, monitors: summary.tiles.monitors.items,
+        stopped: (stops.value?.agents ?? []).map((a) => a.agent), nowMs,
+      }),
     }, 200, { "cache-control": "no-store" });
   }
   if (url.pathname === "/hub-api/v3") return jsonResponse(await buildHubV3(env));

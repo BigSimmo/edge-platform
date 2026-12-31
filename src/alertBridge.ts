@@ -206,6 +206,12 @@ export async function paperclipRunReader(env: Env): Promise<RunReader> {
       const v = await read(`/api/issues/${ALLOWANCE_TASK}/comments?order=desc&limit=10`);
       return Array.isArray(v) ? v.filter((c) => !!c && typeof c === "object") : null;
     },
+    async activeAt(agentId) {
+      const v = await read(`/api/companies/${encodeURIComponent(companyId)}/activity?agentId=${encodeURIComponent(agentId)}&limit=1`);
+      const at = (Array.isArray(v) ? v : []).filter((r) => r && r.actorType === "agent" && r.actorId === agentId)
+        .map((r) => Date.parse(r.createdAt)).filter(Number.isFinite);
+      return at.length ? new Date(Math.max(...at)).toISOString() : null;
+    },
   };
 }
 

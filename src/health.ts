@@ -59,6 +59,8 @@ export interface AgentHealth {
   /** Status alone is recognised healthy (heartbeat ignored). Used for the error timer. */
   statusHealthy: boolean;
   lastHeartbeatAt: string | null;
+  /** Newest thing it did in Paperclip. Read only when it has no recent run. Display only. */
+  activeAt?: string | null;
   heartbeatAgeHours: number | null;
   /** Most recent direct Hub check-in timestamp for this agent, when OPS_DB has one. */
   lastCheckinAt?: string | null;
@@ -371,6 +373,9 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
           ? `agent ${name} no heartbeat for ${Math.floor(heartbeatAgeMs / 3_600_000)}h`
           : `agent ${name} no heartbeat on record`) + context);
       }
+      // Claude Duet works through Paperclip without ever running there, so its own activity is the only sign of it.
+      const activeAt = runs?.activeAt && typeof a.id === "string" && !PARKED_STATUSES.has(status) && (heartbeatAgeMs === null || heartbeatAgeMs > 24 * 3_600_000)
+        ? await runs.activeAt(a.id).catch(() => null) : null;
       let errorForMs: number | null = null;
       let healthyForMs: number | null = null;
       try {
@@ -380,7 +385,7 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
         problems.push(`agent timer unavailable (health_timer_unavailable)`);
       }
       items.push({
-        name, status, error, confirmedHealthy, statusHealthy, lastHeartbeatAt, heartbeatAgeHours, lastCheckinAt, checkinFresh, silent, asleep, parked, outOfCredits, quietNoWork, workWaitingSince, silentAfterHours, idleInteractive,
+        name, status, error, confirmedHealthy, statusHealthy, lastHeartbeatAt, activeAt, heartbeatAgeHours, lastCheckinAt, checkinFresh, silent, asleep, parked, outOfCredits, quietNoWork, workWaitingSince, silentAfterHours, idleInteractive,
         healthyForMs, heartbeatStale,
         errorForMinutes: errorForMs === null ? null : Math.floor(errorForMs / 60000), errorForMs,
       });
