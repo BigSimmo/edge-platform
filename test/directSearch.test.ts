@@ -362,7 +362,7 @@ describe("search_everywhere with the PC off: the gateway stands in", () => {
     const asked: string[] = [];
     return { asked, reads: {
       searchMail: async () => { asked.push("mail"); return { state: "ok", workMailExcluded: true, partial: false, items: [{ subject: "Lithium newsletter", date: "2026-12-20" }, { subject: "FW: WA Health lithium", date: "2026-12-20" }] }; },
-      calendars: async ({ start }: { start: string }) => { asked.push(`calendar ${start}`); return { sources: { personal: { state: "ok" }, work: { state: "off" } }, events: [event("Lithium talk"), event("Dentist"), event("Private", { held: true }), event("Lithium round", { source: "work" })] }; },
+      calendars: async ({ start }: { start: string }) => { asked.push(`calendar ${start}`); return { mainOnly: true, sources: { personal: { state: "ok" }, work: { state: "off" } }, events: [event("Lithium talk"), event("Dentist"), event("Private", { held: true }), event("Lithium round", { source: "work" }), event("Lithium day", { calendar: "WA Health" })] }; },
       searchDrive: async () => { asked.push("drive"); return { state: "ok", items: [
         { id: "f1", name: "Lithium notes", path: "AI-Agent-Storage/Lithium notes", modifiedTime: "2026-12-20T00:00:00Z", link: "https://docs.google.com/document/d/f1" },
         { id: "f2", name: "Lithium page", path: "Clinical-OCR-batch1/Lithium page", modifiedTime: "2026-12-20T00:00:00Z" },
@@ -411,6 +411,16 @@ describe("search_everywhere with the PC off: the gateway stands in", () => {
     const env = makeEnv({ DRIVE_SEARCH_SA_KEY: "", GATEWAY_READS: reads });
     await search(env, { pc: async () => { await setGlobalEstop(env, { setBy: "test", source: "cli" }); return off(); } }, { query: "lithium", sources: cloud });
     assert.deepEqual(asked, []);
+  });
+
+  it("the PC's own 502, a gateway that can't limit calendars, and rows lost to the dates are never read as none", async () => {
+    const first = gateway();
+    await search(makeEnv({ GATEWAY_READS: first.reads }), { pc: () => Response.json({ error: "refused" }, { status: 502 }) }, { query: "lithium", sources: ["mail_personal", "calendar_personal"] });
+    assert.deepEqual(first.asked, []);
+    const { reads } = gateway({ calendars: async () => ({ sources: { personal: { state: "ok" } }, events: [event("Lithium talk")] }) });
+    const { out } = await search(makeEnv({ GATEWAY_READS: reads }), { pc: off }, { query: "lithium", sources: ["mail_personal", "calendar_personal"], until: "2026-06-01" });
+    for (const s of ["mail_personal", "calendar_personal"]) assert.equal(out.sources[s].status, "unavailable", s);
+    assert.deepEqual(out.results, []);
   });
 
   it("with the PC on, the gateway is not asked", async () => {
