@@ -179,6 +179,9 @@ export async function listPaperclipAgents(env: Env, nowMs = Date.now()): Promise
 }
 
 /** Reads an agent's recent runs, and one run in full (the list leaves out what the run printed). */
+/** The Paperclip task "Paperclip agent allowance status", where Paperclip posts which agents are out of usage. */
+const ALLOWANCE_TASK = "284fe980-b219-4110-8b96-1b3e38fd27ce";
+
 export async function paperclipRunReader(env: Env): Promise<RunReader> {
   const companyId = (env.PAPERCLIP_COMPANY_ID || "").trim();
   const apiKey = isHealthOnly(env) && !env.PAPERCLIP_SERVICE ? "" : await resolveApiKey(env);
@@ -198,6 +201,10 @@ export async function paperclipRunReader(env: Env): Promise<RunReader> {
     async get(runId) {
       const v = await read(`/api/heartbeat-runs/${encodeURIComponent(runId)}`) as Record<string, unknown> | null;
       return v && v.id === runId ? v : null;
+    },
+    async allowance() {
+      const v = await read(`/api/issues/${ALLOWANCE_TASK}/comments?order=desc&limit=10`);
+      return Array.isArray(v) ? v.filter((c) => !!c && typeof c === "object") : null;
     },
   };
 }

@@ -1,3 +1,4 @@
+import { reportedBackupLimitMs } from "./backupList";
 import type { Env, ProbeResult } from "./types";
 import { recoveredWords, sendTelegramAlert } from "./monitor";
 import { cleanText, isAlertsToPaperclipEnabled, isHealthOnly, type AlertEventInput } from "./alertEvents";
@@ -419,6 +420,8 @@ export async function collectCheckinObservations(env: Env, nowMs: number, probes
     .filter((c) => c.kind === "connection" || c.kind === "service" || (c.kind === "source" && c.agent === RULES_SOURCE_ID))
     // Suppress stale alerts for PC-hosted check-ins when no PC tunnel target is up (PC asleep/offline); active fails still alert.
     .filter((c) => !(c.observed === "stale" && hostGroup(c.host) === "PC" && !pcLinkUp))
+    // Missed backups have their own single alert (backupReports.ts). A good one still closes any older incident.
+    .filter((c) => c.observed === "ok" || reportedBackupLimitMs(c.agent) === null)
     .map((c) => ({ key: checkinIncidentKey(c.agent), ok: c.observed === "ok" || c.observed === "warn" }))
     .concat(pc);
 }
@@ -535,7 +538,7 @@ export async function runRepairThenAlert(
     const estop = await readStopGate(env, nowMs);
     const observations = [
       ...probes
-        .filter((p) => !tooSoon.has(p.target) && !isRetiredMonitorTarget(p.target))
+        .filter((p) => !tooSoon.has(p.target) && !p.timedOut && !isRetiredMonitorTarget(p.target))
         // Reachable but unverified never opens an outage, and ends one that is open, so the next outage still alerts.
         .map((p) => ({ key: monitorIncidentKey(p.target), ok: p.ok || p.unverified === true })),
       ...(await collectCheckinObservations(env, nowMs, probes)),

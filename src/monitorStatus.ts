@@ -28,6 +28,8 @@ export const MONITOR_MAX_AGE_MS = 3 * 5 * 60_000;
 export const RETIRED_MONITOR_TARGETS: ReadonlySet<string> = new Set([
   "crosswalk-relay",
   "openclaw-crosswalk-relay",
+  // Agents have used the online library since 31 Dec 2026, so the PC copy's search is no longer tested.
+  "clinical-rag-search",
 ]);
 
 export function isRetiredMonitorTarget(target?: string): boolean {

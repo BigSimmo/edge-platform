@@ -1,3 +1,4 @@
+import { OPENCLAW_GOOD_NOTE, OPENCLAW_LAST_GOOD_KEY } from "./checkinMemory";
 import type { Env, InboxItem, PcMailCommand, ProbeResult, ProbeStatus, ProbeTarget, RealActionCheck } from "./types";
 import { matchesClinicalPolicy, redactSecrets, resolveSecret, validatePcMailCommand } from "./security";
 import { getHubState } from "./state";
@@ -76,18 +77,29 @@ export function openClawTarget(url: string): ProbeTarget {
   };
 }
 
+/** A busy PC can miss several of its 15-minute checks in a row. */
+const OPENCLAW_GOOD_FOR_MS = 2 * 3600_000;
+
 // The hosted dashboard serves HTML, including on its health paths. Only supplement that
 // ambiguous response with a recent native health RPC observation from the PC collector.
 // Never override a failed HTTP or JSON check. Server receipt times are UTC.
+// The PC keeps only its newest result, and "could not be verified" (warn) says nothing about OpenClaw, so the last good
+// one is remembered as it arrives (checkinMemory.ts) and forgotten when OpenClaw fails.
 async function recentOpenClawHealth(env: Env): Promise<boolean> {
   try {
     const row = await env.OPS_DB?.prepare(
-      "SELECT last_seen_at FROM agent_checkins WHERE agent = ? AND host = ? AND kind = ? AND lane = ? AND status = ? AND interval_min = ? AND note = ?",
-    ).bind("openclaw-gateway", "windows-pc", "connection", "system", "ok", 15,
-      "Signed hosted OpenClaw Gateway health RPC passed.").first<{ last_seen_at: string }>();
+      "SELECT status, last_seen_at, note FROM agent_checkins WHERE agent = ? AND host = ? AND kind = ? AND lane = ? AND interval_min = ?",
+    ).bind("openclaw-gateway", "windows-pc", "connection", "system", 15)
+      .first<{ status: string; last_seen_at: string; note: string | null }>();
     if (!row) return false;
-    const age = Date.now() - Date.parse(row.last_seen_at);
-    return age >= 0 && age < 30 * 60_000;
+    const recent = (at: string | null) => {
+      const age = Date.now() - Date.parse(at ?? "");
+      return age >= 0 && age < OPENCLAW_GOOD_FOR_MS;
+    };
+    if (row.status === "ok" && row.note === OPENCLAW_GOOD_NOTE) {
+      return recent(row.last_seen_at);
+    }
+    return row.status === "warn" && recent(await env.OAUTH_KV?.get(OPENCLAW_LAST_GOOD_KEY) ?? null);
   } catch {
     return false;
   }
@@ -196,27 +208,7 @@ export function buildMonitorTargets(env: Env, auth?: MonitorAuthHeaders): ProbeT
       headers: { ...accessHeaders, Authorization: `Bearer ${clinicalRagToken}` },
       realAction: { ...toolsListAction },
     });
-    // A real search on the PC's own copy. Listing tools stays quick while every search runs out of time, so it can't show
-    // that fault (31 Dec 2026). The limit is the gateway's own: slower than this and people get the online copy instead.
-    targets.push({
-      name: "clinical-rag-search",
-      url: `${clinicalRagBase}/mcp`,
-      expectedStatuses: [200],
-      tunneled: true,
-      headers: { ...accessHeaders, Authorization: `Bearer ${clinicalRagToken}` },
-      realAction: {
-        method: "POST",
-        body: {
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: { name: "search_clinical_library", arguments: { query: "smoking cessation", limit: 1 } },
-        },
-        jsonPath: "result.content.0.text",
-        expect: "search-results",
-        timeoutMs: 20000,
-      },
-    });
+    // No real search here: agents search the online copy, so searching the busy PC every 5 minutes only slowed it.
   }
   if (zoteroMcpToken) {
     targets.push({
@@ -361,12 +353,14 @@ async function probeRealAction(target: ProbeTarget, check: RealActionCheck, env?
   const timeoutMs = Math.min(20000, Math.max(100, check.timeoutMs ?? REAL_ACTION_DEFAULT_TIMEOUT_MS));
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timedOutError = `Real action: timed out after ${timeoutMs}ms`;
   const result = (ok: boolean, code: number, error: string | null): ProbeResult => {
     const unknownCode = target.tunneled && TUNNEL_UPSTREAM_UNKNOWN_CODES.has(code);
-    // A search that runs out of time is the fault this check looks for, not an unclear reading.
-    const tooSlow = check.expect === "search-results" && controller.signal.aborted;
-    const status: ProbeStatus = ok ? "up" : unknownCode && !tooSlow ? "unknown" : "down";
-    return { target: target.name, url: target.url, ok, status, code, latencyMs: Date.now() - started, error };
+    // The PC copy of the library is an extra: agents search the online one. A search that only runs out of time means a
+    // busy PC, so it shows as not confirmed and counts as neither a failure nor a recovery. An error, or an empty answer, is still a fault.
+    const tooSlow = !ok && check.expect === "search-results" && controller.signal.aborted;
+    const status: ProbeStatus = ok ? "up" : unknownCode || tooSlow ? "unknown" : "down";
+    return { target: target.name, url: target.url, ok, status, ...(tooSlow ? { timedOut: true } : {}), code, latencyMs: Date.now() - started, error: tooSlow ? timedOutError : error };
   };
   try {
     const post = check.method === "POST";
@@ -415,7 +409,7 @@ async function probeRealAction(target: ProbeTarget, check: RealActionCheck, env?
   } catch (err) {
     // Fixed reasons only: an error message could echo request or response text.
     const aborted = controller.signal.aborted || (err instanceof Error && err.name === "AbortError");
-    return result(false, 0, aborted ? `Real action: timed out after ${timeoutMs}ms` : "Real action: request failed");
+    return result(false, 0, aborted ? timedOutError : "Real action: request failed");
   } finally {
     clearTimeout(timer);
   }
@@ -860,14 +854,15 @@ export async function drainExpiredInboxItems(
 
 const MOSTLY_FAILING_WINDOW_MS = 2 * 3_600_000;
 
-/** Of these targets, all failing now, those that failed at least 6 of their last 12 checks, this one included. */
+/** Of these targets, all failing now, those that failed at least 6 of their last 12 checks, this one included. Library searches that only ran out of time don't count. */
 async function mostlyFailing(env: Env, targets: ReadonlySet<string>): Promise<string[]> {
   try {
     const db = targets.size ? await ensureOpsSchema(env) : null;
     if (!db) return [];
     const names = [...targets];
     const { results } = await db
-      .prepare(`SELECT target, ok FROM monitor_history WHERE checked_at >= ? AND target IN (${names.map(() => "?").join(",")}) ORDER BY checked_at DESC, id DESC`)
+      .prepare(`SELECT target, ok FROM monitor_history WHERE checked_at >= ? AND target IN (${names.map(() => "?").join(",")})
+        AND NOT (target = 'clinical-rag-search' AND COALESCE(error, '') LIKE 'Real action: timed out%') ORDER BY checked_at DESC, id DESC`)
       .bind(new Date(Date.now() - MOSTLY_FAILING_WINDOW_MS).toISOString(), ...names)
       .all<{ target: string; ok: number }>();
     return names.filter((t) => (results ?? []).filter((r) => r.target === t).slice(0, 11).filter((r) => !r.ok).length >= 5);

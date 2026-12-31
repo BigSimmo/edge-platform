@@ -16,7 +16,7 @@ import type {
   WebhookEventRecord,
 } from "./types";
 import { matchesClinicalPolicy, redactSecrets, validatePcMailCommand } from "./security";
-import { isRetiredMonitorTarget } from "./monitorStatus";
+import { isRetiredMonitorTarget, observedMonitorStatus } from "./monitorStatus";
 import { failuresBeforeAlert } from "./pcLink";
 import { buildExpiredInboxAlert, buildLegacyGithubAlertEvent, buildMonitorAlertEvent, buildStalledInboxAlert, INBOX_STALLED_MINUTES, isHealthOnly, type AlertEventInput } from "./alertEvents";
 import { fetchExpectedRulesManifest, RulesManifestRejectedError } from "./rulesCheckin";
@@ -572,8 +572,11 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
   /** Deliverable rows only: paperclip / pc-mail-cmd with zero attempts. Plain `inbox` notices have no consumer. */
   private countStalledDeliverableInboxSync(cutoffIso: string): number {
     // Mail commands wait while the PC's mail service is down: they are paused, and that service has its own alert.
+    // Only a current check counts: an old failure would hide stalled commands for good.
     const mailDown = this.ctx.storage.sql
-      .exec<{ last_ok: number }>("SELECT last_ok FROM monitor_state WHERE target = 'mail-mcp'").toArray().some((m) => !m.last_ok);
+      .exec<{ last_ok: number; consecutive_failures: number; last_checked_at: string }>(
+        "SELECT last_ok, consecutive_failures, last_checked_at FROM monitor_state WHERE target = 'mail-mcp'",
+      ).toArray().some((m) => ["down", "degraded"].includes(observedMonitorStatus(m, Date.now())));
     return Number(this.ctx.storage.sql.exec<{ c: number }>(
       `SELECT COUNT(*) AS c FROM inbox_items WHERE status = 'queued' AND attempts = 0 AND target IN ('paperclip'${mailDown ? "" : ",'pc-mail-cmd'"}) AND created_at < ?`,
       cutoffIso,
@@ -1014,12 +1017,12 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
       .toArray()[0] as unknown as MonitorRow | undefined;
 
     const unverified = res.unverified === true;
-    let consecutiveFailures = res.ok || unverified ? 0 : (existing?.consecutive_failures ?? 0) + 1;
+    let consecutiveFailures = res.ok || unverified ? 0 : (existing?.consecutive_failures ?? 0) + (res.timedOut ? 0 : 1);
     let alertedDown = existing?.alerted_down ?? 0;
     let transition: "down_alert" | "recovered_alert" | "none" = "none";
 
     const retired = isRetiredMonitorTarget(res.target);
-    if (opts.lookOnly || retired) {
+    if (opts.lookOnly || retired || res.timedOut) {
       // leave the change unclaimed (and retired targets never emit alert transitions)
       if (retired) alertedDown = 0;
     } else if (!res.ok && !unverified && consecutiveFailures >= failuresBeforeAlert(res.target) && alertedDown === 0) {

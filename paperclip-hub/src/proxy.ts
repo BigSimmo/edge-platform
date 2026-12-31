@@ -4,12 +4,61 @@ import { tryQueuePaperclipFallback, type FallbackBindings } from "./fallback.ts"
 export const UPSTREAM_ORIGIN = "https://paperclip.joshsimpson.me";
 export const RETRY_DELAY_MS = 250;
 export const NON_SSE_TIMEOUT_MS = 20000;
+// Paperclip can save an issue write before it answers. Give it longer, and never queue or repeat it.
+export const ISSUE_WRITE_TIMEOUT_MS = 45000;
 export const MAX_FALLBACK_BODY_BYTES = 64 * 1024;
 export const HEALTH_CACHE_TTL_MS = 5000;
 export const MAX_HEALTH_CACHE_BYTES = 16 * 1024;
 
 const OFFLINE_STATUS_CODES = new Set([502, 503, 522, 524, 530]);
 const ISSUE_CREATE_PATH_RE = /^\/api\/companies\/[^/]+\/issues\/?$/;
+
+const ISSUE_COMMENT_PATH_RE = /^\/api\/issues\/[^/]+\/comments\/?$/i;
+const ISSUE_PATH_RE = /^\/api\/issues\/[^/]+\/?$/i;
+
+// Only these paths reach Paperclip through this address.
+const ALLOWED_PATH_PREFIXES = ["/api/", "/mcp/", "/.well-known/", "/oauth/"];
+const ALLOWED_EXACT_PATHS = new Set(["/api", "/mcp", "/oauth"]);
+// Pages a browser opens belong to Paperclip's own address.
+const UI_REDIRECT_PATH_RE = /^\/(?:JOSA(?:\/|$)|apps(?:\/|$)|auth(?:\/|$))/;
+const OAUTH_BROWSER_CALLBACK_PATH_RE = /^\/api\/tools\/oauth\/callback\/?$/;
+const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
+
+function isAllowedPaperclipPath(pathname: string): boolean {
+  return ALLOWED_EXACT_PATHS.has(pathname) || ALLOWED_PATH_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+}
+
+function buildUiRedirectUrl(pathname: string, search = "", hash = ""): string | null {
+  if (!pathname.startsWith("/") || pathname.startsWith("//") || pathname.includes("\\")) {
+    return null;
+  }
+  const target = new URL(UPSTREAM_ORIGIN);
+  target.pathname = pathname;
+  target.search = search;
+  target.hash = hash;
+  return target.origin === UPSTREAM_ORIGIN ? target.toString() : null;
+}
+
+function rewriteUpstreamUiRedirectLocation(location: string | null, incomingOrigin: string): string | null {
+  const trimmed = location?.trim() ?? "";
+  if (!trimmed || trimmed.startsWith("//") || trimmed.includes("\\")) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    const relative = trimmed.startsWith("/");
+    parsed = relative ? new URL(trimmed, UPSTREAM_ORIGIN) : new URL(trimmed);
+    if (parsed.origin !== (relative ? UPSTREAM_ORIGIN : incomingOrigin)) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  if (isAllowedPaperclipPath(parsed.pathname)) {
+    return null;
+  }
+  return buildUiRedirectUrl(parsed.pathname, parsed.search, parsed.hash);
+}
 
 const STRIPPED_REQUEST_HEADERS = new Set([
   "host",
@@ -380,17 +429,33 @@ export async function handleProxyRequest(
     return jsonResponse(JSON.stringify({ error: "invalid_path" }), 400, Math.max(0, nowPerf() - requestStartMs));
   }
 
+  const method = request.method.toUpperCase();
+  if ((method === "GET" || method === "HEAD") && incomingUrl.pathname === "/health") {
+    const payload = method === "HEAD" ? null : JSON.stringify({ ok: true, service: "paperclip-hub" });
+    return jsonResponse(payload, 200, Math.max(0, nowPerf() - requestStartMs));
+  }
+
+  if (incomingUrl.pathname === "/") {
+    return Response.redirect(`${UPSTREAM_ORIGIN}/`, 302);
+  }
+  if (
+    (method === "GET" || method === "HEAD") &&
+    (UI_REDIRECT_PATH_RE.test(incomingUrl.pathname) || OAUTH_BROWSER_CALLBACK_PATH_RE.test(incomingUrl.pathname))
+  ) {
+    const uiRedirectUrl = buildUiRedirectUrl(incomingUrl.pathname, incomingUrl.search);
+    if (uiRedirectUrl) {
+      return Response.redirect(uiRedirectUrl, 302);
+    }
+  }
+  if (!isAllowedPaperclipPath(incomingUrl.pathname)) {
+    return jsonResponse(JSON.stringify({ error: "not_found" }), 404, Math.max(0, nowPerf() - requestStartMs));
+  }
+
   const upstreamUrl = new URL(UPSTREAM_ORIGIN);
   upstreamUrl.pathname = incomingUrl.pathname;
   upstreamUrl.search = incomingUrl.search;
   if (upstreamUrl.origin !== UPSTREAM_ORIGIN) {
     return jsonResponse(JSON.stringify({ error: "invalid_origin" }), 400, Math.max(0, nowPerf() - requestStartMs));
-  }
-
-  const method = request.method.toUpperCase();
-  if ((method === "GET" || method === "HEAD") && incomingUrl.pathname === "/health") {
-    const payload = method === "HEAD" ? null : JSON.stringify({ ok: true, service: "paperclip-hub" });
-    return jsonResponse(payload, 200, Math.max(0, nowPerf() - requestStartMs));
   }
 
   const isWebSocket = (request.headers.get("upgrade") || "").toLowerCase() === "websocket";
@@ -449,11 +514,17 @@ export async function handleProxyRequest(
   const isJsonContent = isJsonContentType(contentTypeHeader);
   const allowQueueHeader = (request.headers.get("x-paperclip-allow-queue") || "").trim() === "1";
   const isQueueablePath = ISSUE_CREATE_PATH_RE.test(incomingUrl.pathname);
+  const isComment = method === "POST" && ISSUE_COMMENT_PATH_RE.test(incomingUrl.pathname);
+  const isIssueWrite =
+    isComment ||
+    (method === "POST" && ISSUE_CREATE_PATH_RE.test(incomingUrl.pathname.toLowerCase())) ||
+    (method === "PATCH" && ISSUE_PATH_RE.test(incomingUrl.pathname));
   const isFallbackCandidate =
     method === "POST" &&
     !isSse &&
     isJsonContent &&
     incomingUrl.pathname.startsWith("/api/") &&
+    !isComment &&
     (isQueueablePath || allowQueueHeader);
 
   let bufferedBodyText: string | null = null;
@@ -484,7 +555,7 @@ export async function handleProxyRequest(
   }
 
   const canRetry = (method === "GET" || method === "HEAD") && !isSse;
-  const timeoutMs = isSse ? 0 : (options?.timeoutMs ?? NON_SSE_TIMEOUT_MS);
+  const timeoutMs = isSse ? 0 : (options?.timeoutMs ?? (isIssueWrite ? ISSUE_WRITE_TIMEOUT_MS : NON_SSE_TIMEOUT_MS));
   const init: RequestInit = {
     method,
     headers,
@@ -530,7 +601,8 @@ export async function handleProxyRequest(
 
     upstreamMs = Math.max(0, nowPerf() - upstreamStartMs);
 
-    if (canQueueFallback && OFFLINE_STATUS_CODES.has(upstreamResponse.status)) {
+    // A gateway error after sending cannot prove that Paperclip did not save the write.
+    if (canQueueFallback && !isIssueWrite && OFFLINE_STATUS_CODES.has(upstreamResponse.status)) {
       clearActiveTimeout();
       const queuedResponse = await tryQueuePaperclipFallback(bindings, incomingUrl.pathname, bufferedBodyText);
       if (queuedResponse) {
@@ -584,11 +656,19 @@ export async function handleProxyRequest(
       return withTimingHeaders(upstreamResponse, requestStartMs, nowPerf, upstreamMs, "MISS");
     }
 
-    return withTimingHeaders(upstreamResponse, requestStartMs, nowPerf, upstreamMs);
+    const response = withTimingHeaders(upstreamResponse, requestStartMs, nowPerf, upstreamMs);
+    if (REDIRECT_STATUS_CODES.has(upstreamResponse.status)) {
+      const location = rewriteUpstreamUiRedirectLocation(response.headers.get("location"), incomingUrl.origin);
+      if (location) {
+        response.headers.set("location", location);
+      }
+    }
+    return response;
   } catch (err) {
     clearActiveTimeout();
     upstreamMs = Math.max(0, nowPerf() - upstreamStartMs);
-    if (canQueueFallback) {
+    // A lost answer is an unknown outcome. The caller must check before writing again.
+    if (canQueueFallback && !isIssueWrite) {
       const queuedResponse = await tryQueuePaperclipFallback(bindings, incomingUrl.pathname, bufferedBodyText);
       if (queuedResponse) {
         return withTimingHeaders(queuedResponse, requestStartMs, nowPerf, upstreamMs);
