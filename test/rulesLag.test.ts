@@ -12,15 +12,15 @@ test("uses git's own id for a file", async () => {
 });
 
 test("amber only after more than a day behind, and the clock restarts on a move", () => {
-  const seen = (held: string, ms: number) => ({ place: "paperclip-server", held, wanted: "bbb", asOf: at(ms) });
-  const first = nextRulesLag(undefined, seen("aaa", T0), T0);
+  const seen = (held: string, ms: number) => ({ place: "paperclip-server", held, wanted: "bbbbbbbbbb", asOf: at(ms) });
+  const first = nextRulesLag(undefined, seen("aaaaaaaaaa", T0), T0);
   assert.equal(first.behind_since, at(T0));
   assert.deepEqual(rulesLagNotes([first], T0 + 2 * H), []);
-  const still = nextRulesLag(first, seen("aaa", T0 + 25 * H), T0 + 25 * H);
+  const still = nextRulesLag(first, seen("aaaaaaaaaa", T0 + 25 * H), T0 + 25 * H);
   assert.match(rulesLagNotes([still], T0 + 25 * H)[0].note, /Paperclip server has been behind/);
-  const moved = nextRulesLag(still, seen("abb", T0 + 26 * H), T0 + 26 * H);
+  const moved = nextRulesLag(still, seen("abbbbbbbbb", T0 + 26 * H), T0 + 26 * H);
   assert.deepEqual(rulesLagNotes([moved], T0 + 26 * H), []);
-  const current = nextRulesLag(moved, seen("BBB", T0 + 27 * H), T0 + 27 * H);
+  const current = nextRulesLag(moved, seen("BBBBBBB", T0 + 27 * H), T0 + 27 * H);
   assert.equal(current.behind_since, null);
 });
 

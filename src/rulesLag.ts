@@ -4,6 +4,7 @@ import type { Env } from "./types";
 import { resolveSecret } from "./security";
 import { fetchTarget, readCappedText } from "./monitor";
 import { RULES_SOURCE_ID } from "./rulesCheckin";
+import { sameFingerprint } from "./hubRules";
 import { getHubState } from "./state";
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -30,7 +31,7 @@ export async function gitBlobId(text: string): Promise<string> {
 
 /** The clock starts when a place is first seen behind, and restarts when it moves to another version. */
 export function nextRulesLag(before: RulesLagRow | undefined, now: RulesHeld, nowMs: number): RulesLagRow {
-  const same = now.held.toLowerCase() === now.wanted.toLowerCase();
+  const same = sameFingerprint(now.held, now.wanted);
   const since = same ? null : before?.behind_since && before.held === now.held ? before.behind_since : new Date(nowMs).toISOString();
   return { place: now.place, held: now.held, behind_since: since, as_of: now.asOf };
 }
