@@ -3,16 +3,16 @@
   "name": "paperclip-hub",
   "account_id": "3595a7fd319d3f70688957006273406a",
   "main": "src/index.ts",
-  // VERIFY vs live PC wrangler.toml before deploying.
-  "compatibility_date": "2026-11-28",
+  // As live on 31 Dec 2026.
+  "compatibility_date": "2026-11-01",
   "workers_dev": false,
   "preview_urls": false,
   "routes": [{ "pattern": "paperclip-mcp.joshsimpson.me", "custom_domain": true }],
   "observability": {
     "enabled": true,
-    "traces": { "enabled": true }
+    "redact_query_string": true,
+    "traces": { "enabled": false }
   },
-  // VERIFY bindings against live Worker settings before deploying.
   "services": [{ "binding": "EDGE_HUB", "service": "josh-edge-hub" }],
   "tail_consumers": [{ "service": "josh-tail-monitor" }],
   // Secrets (configured in Cloudflare only; never commit values):
