@@ -43,6 +43,7 @@ export const reprobeAction: NonNullable<Playbook["autoAction"]> = async ({ env, 
   if (!target) return { result: "no in-worker repair: target not configured" };
   const r = await probeEndpoint(target, env);
   byTarget.set(name, r);
+  if (r.timedOut) return { result: "re-probe ran out of time" };
   if (r.unverified) return { result: "re-probe answered, health unverified", ok: true };
   return { result: r.ok ? "re-probe ok" : `re-probe failed (code=${r.code})`, ok: r.ok };
 };

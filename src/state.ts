@@ -1014,12 +1014,12 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
       .toArray()[0] as unknown as MonitorRow | undefined;
 
     const unverified = res.unverified === true;
-    let consecutiveFailures = res.ok || unverified ? 0 : (existing?.consecutive_failures ?? 0) + 1;
+    let consecutiveFailures = res.ok || unverified ? 0 : (existing?.consecutive_failures ?? 0) + (res.timedOut ? 0 : 1);
     let alertedDown = existing?.alerted_down ?? 0;
     let transition: "down_alert" | "recovered_alert" | "none" = "none";
 
     const retired = isRetiredMonitorTarget(res.target);
-    if (opts.lookOnly || retired) {
+    if (opts.lookOnly || retired || res.timedOut) {
       // leave the change unclaimed (and retired targets never emit alert transitions)
       if (retired) alertedDown = 0;
     } else if (!res.ok && !unverified && consecutiveFailures >= failuresBeforeAlert(res.target) && alertedDown === 0) {

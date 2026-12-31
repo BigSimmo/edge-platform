@@ -538,7 +538,7 @@ export async function runRepairThenAlert(
     const estop = await readStopGate(env, nowMs);
     const observations = [
       ...probes
-        .filter((p) => !tooSoon.has(p.target) && !isRetiredMonitorTarget(p.target))
+        .filter((p) => !tooSoon.has(p.target) && !p.timedOut && !isRetiredMonitorTarget(p.target))
         // Reachable but unverified never opens an outage, and ends one that is open, so the next outage still alerts.
         .map((p) => ({ key: monitorIncidentKey(p.target), ok: p.ok || p.unverified === true })),
       ...(await collectCheckinObservations(env, nowMs, probes)),

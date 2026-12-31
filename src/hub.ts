@@ -239,7 +239,7 @@ export async function recordCheckin(env: Env, input: CheckinInput, nowMs = Date.
     .run();
   const stored = await db.prepare("SELECT first_seen_at FROM agent_checkins WHERE agent = ?").bind(input.agent).first<{ first_seen_at: string }>();
   if (res.meta?.changes === 0 && !stored) throw new Error("too_many_agents");
-  await settleCheckinMemory(env, input.agent, input.status);
+  await settleCheckinMemory(env, input, now);
   return { ...input, metrics_json, first_seen_at: stored?.first_seen_at ?? now, last_seen_at: now };
 }
 

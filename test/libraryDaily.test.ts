@@ -94,6 +94,9 @@ it("only a recent, matching signed health check can clarify OpenClaw dashboard H
   const ok = await probe();
   assert.equal(ok.status, "up");
   assert.equal(ok.evidence, "pc-gateway-health");
+  // The good result counts even when nothing looked before the next unclear check.
+  saved.clear();
+  await record();
   // A busy PC that couldn't check keeps the last good result; a real failure ends it for good.
   await record({ status: "warn", note: "Signed hosted OpenClaw Gateway health could not be verified." });
   assert.equal((await probe()).status, "up");

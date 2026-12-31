@@ -1,4 +1,4 @@
-import { OPENCLAW_LAST_GOOD_KEY } from "./checkinMemory";
+import { OPENCLAW_GOOD_NOTE, OPENCLAW_LAST_GOOD_KEY } from "./checkinMemory";
 import type { Env, InboxItem, PcMailCommand, ProbeResult, ProbeStatus, ProbeTarget, RealActionCheck } from "./types";
 import { matchesClinicalPolicy, redactSecrets, resolveSecret, validatePcMailCommand } from "./security";
 import { getHubState } from "./state";
@@ -84,7 +84,7 @@ const OPENCLAW_GOOD_FOR_MS = 2 * 3600_000;
 // ambiguous response with a recent native health RPC observation from the PC collector.
 // Never override a failed HTTP or JSON check. Server receipt times are UTC.
 // The PC keeps only its newest result, and "could not be verified" (warn) says nothing about OpenClaw, so the last good
-// one is remembered here. A result that says OpenClaw failed clears it.
+// one is remembered as it arrives (checkinMemory.ts) and forgotten when OpenClaw fails.
 async function recentOpenClawHealth(env: Env): Promise<boolean> {
   try {
     const row = await env.OPS_DB?.prepare(
@@ -96,15 +96,10 @@ async function recentOpenClawHealth(env: Env): Promise<boolean> {
       const age = Date.now() - Date.parse(at ?? "");
       return age >= 0 && age < OPENCLAW_GOOD_FOR_MS;
     };
-    const saved = await env.OAUTH_KV?.get(OPENCLAW_LAST_GOOD_KEY).catch(() => null) ?? null;
-    if (row.status === "ok" && row.note === "Signed hosted OpenClaw Gateway health RPC passed.") {
-      if (!recent(row.last_seen_at)) return false;
-      if (saved !== row.last_seen_at) await env.OAUTH_KV?.put(OPENCLAW_LAST_GOOD_KEY, row.last_seen_at).catch(() => {});
-      return true;
+    if (row.status === "ok" && row.note === OPENCLAW_GOOD_NOTE) {
+      return recent(row.last_seen_at);
     }
-    if (row.status === "warn") return recent(saved);
-    if (saved !== null) await env.OAUTH_KV?.delete(OPENCLAW_LAST_GOOD_KEY);
-    return false;
+    return row.status === "warn" && recent(await env.OAUTH_KV?.get(OPENCLAW_LAST_GOOD_KEY) ?? null);
   } catch {
     return false;
   }
@@ -378,13 +373,14 @@ async function probeRealAction(target: ProbeTarget, check: RealActionCheck, env?
   const timeoutMs = Math.min(20000, Math.max(100, check.timeoutMs ?? REAL_ACTION_DEFAULT_TIMEOUT_MS));
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timedOutError = `Real action: timed out after ${timeoutMs}ms`;
   const result = (ok: boolean, code: number, error: string | null): ProbeResult => {
     const unknownCode = target.tunneled && TUNNEL_UPSTREAM_UNKNOWN_CODES.has(code);
     // The PC copy of the library is an extra: agents search the online one. A search that only runs out of time means a
-    // busy PC, so it shows as not confirmed and never alerts. An error, or an empty answer, is still a fault.
+    // busy PC, so it shows as not confirmed and counts as neither a failure nor a recovery. An error, or an empty answer, is still a fault.
     const tooSlow = !ok && check.expect === "search-results" && controller.signal.aborted;
     const status: ProbeStatus = ok ? "up" : unknownCode || tooSlow ? "unknown" : "down";
-    return { target: target.name, url: target.url, ok, status, ...(tooSlow ? { unverified: true } : {}), code, latencyMs: Date.now() - started, error };
+    return { target: target.name, url: target.url, ok, status, ...(tooSlow ? { timedOut: true } : {}), code, latencyMs: Date.now() - started, error: tooSlow ? timedOutError : error };
   };
   try {
     const post = check.method === "POST";
@@ -433,7 +429,7 @@ async function probeRealAction(target: ProbeTarget, check: RealActionCheck, env?
   } catch (err) {
     // Fixed reasons only: an error message could echo request or response text.
     const aborted = controller.signal.aborted || (err instanceof Error && err.name === "AbortError");
-    return result(false, 0, aborted ? `Real action: timed out after ${timeoutMs}ms` : "Real action: request failed");
+    return result(false, 0, aborted ? timedOutError : "Real action: request failed");
   } finally {
     clearTimeout(timer);
   }
@@ -878,14 +874,15 @@ export async function drainExpiredInboxItems(
 
 const MOSTLY_FAILING_WINDOW_MS = 2 * 3_600_000;
 
-/** Of these targets, all failing now, those that failed at least 6 of their last 12 checks, this one included. */
+/** Of these targets, all failing now, those that failed at least 6 of their last 12 checks, this one included. Library searches that only ran out of time don't count. */
 async function mostlyFailing(env: Env, targets: ReadonlySet<string>): Promise<string[]> {
   try {
     const db = targets.size ? await ensureOpsSchema(env) : null;
     if (!db) return [];
     const names = [...targets];
     const { results } = await db
-      .prepare(`SELECT target, ok FROM monitor_history WHERE checked_at >= ? AND target IN (${names.map(() => "?").join(",")}) ORDER BY checked_at DESC, id DESC`)
+      .prepare(`SELECT target, ok FROM monitor_history WHERE checked_at >= ? AND target IN (${names.map(() => "?").join(",")})
+        AND NOT (target = 'clinical-rag-search' AND COALESCE(error, '') LIKE 'Real action: timed out%') ORDER BY checked_at DESC, id DESC`)
       .bind(new Date(Date.now() - MOSTLY_FAILING_WINDOW_MS).toISOString(), ...names)
       .all<{ target: string; ok: number }>();
     return names.filter((t) => (results ?? []).filter((r) => r.target === t).slice(0, 11).filter((r) => !r.ok).length >= 5);
