@@ -418,6 +418,8 @@ export interface GatewayReads {
   /** The private library, by title. For the signed-in owner page alone: an agent's key must never reach it. */
   searchLibrary(args: { query: string }): Promise<unknown>;
   searchMail(args: { query: string }): Promise<unknown>;
+  /** Drive by file name, in the agents' folder and the top of My Drive. Absent until the gateway that has it is live. */
+  searchDrive?(args: { query: string }): Promise<unknown>;
 }
 
 export interface Env {

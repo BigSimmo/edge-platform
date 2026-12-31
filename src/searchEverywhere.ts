@@ -13,7 +13,7 @@
  * - One content-free audit line per call: client, time, duration, sources asked, per-source count/status, returned,
  *   dropped. Never the query text or any result.
  */
-import type { Env } from "./types";
+import type { Env, GatewayReads } from "./types";
 import { isAllowedPublicRagChunk, readLibraryHides, searchLibrary, showLibraryChunks } from "./libraryHides";
 import { checkStoreSendPatientData, matchesClinicalPolicy, onlyOwnNumbers, redactSecrets as redactGatewaySecrets, resolveSecret } from "./security";
 import { readStopGate } from "./estop";
@@ -85,7 +85,11 @@ export interface SearchAdapterArgs {
   live?: boolean;
 }
 
-export type SearchAdapter = ((args: SearchAdapterArgs) => Promise<RawSearchItem[]>) & { timeoutMs?: number };
+export type SearchAdapter = ((args: SearchAdapterArgs) => Promise<RawSearchItem[]>) & {
+  timeoutMs?: number;
+  /** After a search: what an answer from a stand-in route did not cover. */
+  note?: () => string | undefined;
+};
 
 export interface SearchAuditLine {
   ts: string;
@@ -270,6 +274,17 @@ class SearchTimeoutError extends Error {
 /** The PC did not answer (unreachable or a 5xx). A refusal (4xx) is not this: it must stay a refusal. */
 class PcDoorDownError extends Error {}
 
+/**
+ * Nothing answered at the PC's end of the tunnel: it is off, asleep or cut off. A 500 or 503 is not this, because the PC's
+ * own service sent it, and a stop there can look like that.
+ */
+class PcOfflineError extends PcDoorDownError {}
+const PC_OFFLINE_STATUS: ReadonlySet<number> = new Set([502, 504, 520, 521, 522, 523, 524, 530]);
+
+/** The gateway lets its online Zotero search stand in only for a reason that says "no route". */
+const pausedReason = (source: SearchSourceName) =>
+  `paused: the PC is off or not answering, and there is no route to ${source} without it, so nothing was searched here`;
+
 /** The PC is on but has no working route to this source, so it reads `unavailable`; a direct route may still answer. */
 class PcSourceUnavailableError extends PcDoorDownError {}
 
@@ -451,7 +466,8 @@ export async function runSearchEverywhere(
       pool.push(item);
       count += 1;
     }
-    sources[r.name] = r.name === "clinical_rag" ? { status: "ok", count, reason: CLINICAL_RAG_COVERAGE } : { status: "ok", count };
+    const reason = r.name === "clinical_rag" ? CLINICAL_RAG_COVERAGE : adapters[r.name]?.note?.();
+    sources[r.name] = { status: "ok", count, ...(reason ? { reason } : {}) };
   }
 
   // Rank within each source, then take turns between sources (best source first) so one busy source cannot fill
@@ -577,7 +593,10 @@ function mailboxOf(o: Record<string, unknown>): string {
  *   through the gateway's private binding (GATEWAY_READS).
  * - mail: mail-mcp `/api/mail/search` (same route and auth as `mail_outlook_search`), one call shared by
  *   `mail_personal` and `mail_wa_health`, split by each record's mailbox field (unmarked records count as personal).
- * - notion and drive: when the PC does not answer, a direct read-only cloud route (directSearch.ts).
+ * - notion, drive and github: when the PC does not answer, a direct read-only cloud route (directSearch.ts, or the
+ *   gateway's own Drive connection).
+ * - mail_personal and calendar_personal: when the PC does not answer, the gateway's sign-ins to the owner's own accounts.
+ *   WA Health mail and calendar, PC files and OneDrive have no other route: they read "paused", never "0 found".
  * - paperclip: Paperclip issues list on the same host and API key used for issue delivery (GET only).
  * - clinical_rag: the bound public RAG library (`PUBLIC_RAG_SEARCH.search`), i.e. the public tier only.
  */
@@ -636,6 +655,68 @@ async function askGatewaySearch(work: Promise<unknown> | undefined, personalMail
   return { rows: reply.items.filter(isRecord), hidden: reply.hidden === true, partial: reply.partial === true };
 }
 
+/** Drive through the gateway's own connection: names only, in the agents' folder and the top of My Drive, already screened. */
+async function searchDriveThroughGateway(env: Env, { query }: SearchAdapterArgs): Promise<RawSearchItem[]> {
+  const work = env.GATEWAY_READS?.searchDrive?.({ query });
+  if (!work) throw new SourceUnavailableError("the gateway search is not connected");
+  const reply = await withTimeout(work, GATEWAY_SEARCH_MS).catch((err) => {
+    throw err instanceof SearchTimeoutError ? err : new SourceUnavailableError("the gateway Drive search did not answer");
+  });
+  if (!isRecord(reply) || reply.state !== "ok" || !Array.isArray(reply.items)) throw new SourceUnavailableError("the gateway could not search Drive");
+  // Without its folder path a file can't be checked against the excluded folders, so it is left out.
+  return reply.items.filter(isRecord).filter((o) => typeof o.name === "string" && typeof o.path === "string" && o.path).map((o) => ({
+    title: String(o.name),
+    path: String(o.path),
+    snippet: "",
+    date: typeof o.modifiedTime === "string" ? o.modifiedTime : undefined,
+    link: typeof o.link === "string" && /^https:\/\/(?:drive|docs)\.google\.com\//.test(o.link) ? o.link : undefined,
+    id: typeof o.id === "string" ? o.id : undefined,
+  }));
+}
+
+const DAY_MS = 86_400_000;
+const PERTH_OFFSET_MS = 8 * 3600 * 1000;
+/** The gateway reads at most 14 days at a time. */
+const CALENDAR_WINDOW_DAYS = 14;
+
+/** The owner's own three calendars for four weeks: from `since`, or from two weeks ago. Work and held entries never show. */
+async function searchPersonalCalendars(reads: GatewayReads, { query, since }: SearchAdapterArgs): Promise<{ rows: RawSearchItem[]; cover: string }> {
+  const asked = since ? Date.parse(since) : NaN;
+  const from = Number.isFinite(asked) ? asked : Date.now() - CALENDAR_WINDOW_DAYS * DAY_MS;
+  const dayOf = (ms: number) => new Date(ms + PERTH_OFFSET_MS).toISOString().slice(0, 10);
+  const starts = [dayOf(from), dayOf(from + CALENDAR_WINDOW_DAYS * DAY_MS)];
+  const replies = await withTimeout(
+    Promise.all(starts.map((start) => reads.calendars({ start, days: CALENDAR_WINDOW_DAYS }))),
+    GATEWAY_SEARCH_MS,
+  ).catch((err) => {
+    throw err instanceof SearchTimeoutError ? err : new SourceUnavailableError("the online calendars did not answer");
+  });
+  const states = replies.flatMap((reply) => isRecord(reply) && isRecord(reply.sources)
+    ? Object.entries(reply.sources).filter(([name]) => name !== "work").map(([, v]) => v) : []);
+  const answered = states.filter((v) => isRecord(v) && v.state === "ok");
+  if (!answered.length || !replies.every((reply) => isRecord(reply) && Array.isArray(reply.events))) {
+    throw new SourceUnavailableError("the PC did not answer, and the online calendars could not be read");
+  }
+  const missing = states.some((v) => !isRecord(v) || (v.state !== "ok" && v.state !== "off") || v.partial === true);
+  const terms = query.toLowerCase().split(/\s+/).filter((t) => t.length > 1);
+  const seen = new Set<string>();
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  const rows = replies.flatMap((reply) => ((reply as Record<string, unknown>).events as unknown[]).filter(isRecord)).flatMap((e): RawSearchItem[] => {
+    // A long event is in both windows.
+    const key = [e.source, e.id, e.start].join("|");
+    if (e.held === true || str(e.source) === "work" || !str(e.subject) || !str(e.start) || seen.has(key)) return [];
+    const words = [e.subject, e.location, e.calendar].map(str).join(" ").toLowerCase();
+    if (!terms.some((t) => words.includes(t))) return [];
+    seen.add(key);
+    return [{ title: str(e.subject), date: str(e.start), snippet: [`${str(e.start)} to ${str(e.end)}`, str(e.location), str(e.calendar)].filter(Boolean).join(", ") }];
+  });
+  return {
+    rows,
+    cover: `The PC did not answer, so the online personal calendars were searched for 28 days from ${starts[0]} only, without work events.` +
+      (missing ? " At least one calendar could not be read in full." : ""),
+  };
+}
+
 /**
  * `hubOwner` is for the owner's signed-in page alone (hubSearch.ts, after verifyOwnerHubAuth). It searches the private
  * library, so it must never be set for a call made with an agent's key.
@@ -685,11 +766,12 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
       headers,
       body: JSON.stringify(body),
     }).catch((err) => {
-      throw pcDoor ? new PcDoorDownError("pc bridge unreachable") : err;
+      if (!pcDoor) throw err;
+      throw err instanceof Error && err.name === "TimeoutError" ? new PcDoorDownError("pc bridge timed out") : new PcOfflineError("pc bridge unreachable");
     });
     if (pcDoor && resp.status >= 500) {
       await resp.body?.cancel().catch(() => {});
-      throw new PcDoorDownError(`pc bridge HTTP ${resp.status}`);
+      throw new (PC_OFFLINE_STATUS.has(resp.status) ? PcOfflineError : PcDoorDownError)(`pc bridge HTTP ${resp.status}`);
     }
     if (!resp.ok) {
       await resp.body?.cancel().catch(() => {});
@@ -703,7 +785,7 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
   };
 
   // Direct cloud routes for when the PC is off. Each is on only when its own read-only key is set.
-  const direct: Partial<Record<SearchSourceName, { keyName: string; maybeConfigured: boolean; isConfigured: () => Promise<boolean>; search: SearchAdapter; partialNote?: string }>> = {
+  const direct: Partial<Record<SearchSourceName, { keyName: string; maybeConfigured: boolean; isConfigured: () => Promise<boolean>; search: SearchAdapter; partialNote?: string; foundNote?: string }>> = {
     notion: {
       keyName: "NOTION_SEARCH_TOKEN",
       maybeConfigured: Boolean(env.NOTION_SEARCH_TOKEN?.trim()),
@@ -712,10 +794,11 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
     },
     drive: {
       keyName: "DRIVE_SEARCH_SA_KEY",
-      maybeConfigured: Boolean(env.DRIVE_SEARCH_SA_KEY?.trim()),
-      isConfigured: async () => Boolean(env.DRIVE_SEARCH_SA_KEY?.trim()),
-      search: (args) => searchDriveDirect(env, args),
-      partialNote: "the PC did not answer, and the direct route covers only the agents' folder, where nothing matched",
+      maybeConfigured: Boolean(env.DRIVE_SEARCH_SA_KEY?.trim() || env.GATEWAY_READS?.searchDrive),
+      isConfigured: async () => Boolean(env.DRIVE_SEARCH_SA_KEY?.trim() || env.GATEWAY_READS?.searchDrive),
+      search: (args) => env.DRIVE_SEARCH_SA_KEY?.trim() ? searchDriveDirect(env, args) : searchDriveThroughGateway(env, args),
+      partialNote: "the PC did not answer, and the direct route covers only file names in the agents' folder and the top of Drive, where nothing matched",
+      foundNote: "The PC did not answer, so only file names in the agents' Drive folder and the top of Drive were searched.",
     },
     github: {
       keyName: "GITHUB_RULES_READ_TOKEN",
@@ -723,6 +806,7 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
       isConfigured: async () => Boolean(await resolveGithubSearchToken(env)),
       search: (args) => searchGithubDirect(env, args),
       partialNote: "the PC did not answer, and the direct GitHub route covers only repos readable by GITHUB_RULES_READ_TOKEN, where nothing matched",
+      foundNote: "The PC did not answer, so only GitHub issues and pull requests were searched.",
     },
   };
   /** PC first; the direct route only when the PC does not answer. Sources without a direct route keep the PC alone. */
@@ -742,8 +826,10 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
         return !isCopy ? [{ ...r, snippet: "" }] : [];
       });
     };
-    const viaPc: SearchAdapter = async (args) => visible(await askPc(args));
     const route = direct[source];
+    const viaPc: SearchAdapter = async (args) => visible(await askPc(args).catch((err) => {
+      throw !route && source !== "calendar_personal" && !options.hubOwner && err instanceof PcOfflineError ? new SourceUnavailableError(pausedReason(source)) : err;
+    }));
     if (!route) return Object.assign(viaPc, { timeoutMs: PC_BRIDGE_TIMEOUT_MS });
     return Object.assign(
       async (args: SearchAdapterArgs) => {
@@ -758,11 +844,15 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
           if (await isGatewayEstopOn(env)) throw new SourceUnavailableError("ESTOP is on");
           if (matchesClinicalPolicy(args.query)) throw new Error("query not sent: direct routes take no patient details");
           const rows = await visible(await route.search(args));
-          if (source === "drive" && options.hubOwner) notes.drive = "Your PC didn't answer, so only the agents' own Drive folder was searched.";
+          if (source === "drive" && options.hubOwner) {
+            notes.drive = env.DRIVE_SEARCH_SA_KEY?.trim() ? "Your PC didn't answer, so only the agents' own Drive folder was searched."
+              : "Your PC didn't answer, so only file names in the agents' folder and the top of your Drive were searched.";
+          }
           // Partial direct routes never report 0 matches as "nothing exists anywhere".
           if (route.partialNote && !rows.length && !options.hubOwner) {
             throw new SourceUnavailableError(route.partialNote);
           }
+          if (route.foundNote && !options.hubOwner) notes[source] = route.foundNote;
           return rows;
         }
       },
@@ -770,28 +860,51 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
     );
   };
 
+  /**
+   * The gateway's sign-ins to the owner's own accounts, for an agent's search when the PC is off or too slow. Any other
+   * failure stands: a refusal or a stop at the PC is never worked around.
+   */
+  const standIn = async (err: unknown, source: SearchSourceName, args: SearchAdapterArgs) => {
+    if (!(err instanceof PcOfflineError || err instanceof SearchTimeoutError)) throw err;
+    if (!env.GATEWAY_READS) throw err instanceof PcOfflineError ? new SourceUnavailableError(pausedReason(source)) : err;
+    if (await isGatewayEstopOn(env)) throw new SourceUnavailableError("ESTOP is on");
+    if (matchesClinicalPolicy(args.query)) throw new Error("query not sent: direct routes take no patient details");
+    return env.GATEWAY_READS;
+  };
+
   // Mail: one shared request per search call.
   let mailCall: Promise<Array<Record<string, unknown>>> | null = null;
   const searchMail = (args: SearchAdapterArgs) => {
     if (!mailCall) {
-      mailCall = bridgePost("/api/mail/search", { query: args.query, limit: Math.min(args.limit, 25) }).then(
+      mailCall = bridgePost("/api/mail/search", { query: args.query, limit: Math.min(args.limit, 25) }, true).then(
         extractRecords,
       );
     }
     return mailCall;
   };
   if (env.MAIL_MCP_URL) {
+    const headings = (rows: unknown[]) => rows.flatMap((row): RawSearchItem[] => {
+      if (!isRecord(row) || Object.keys(row).length !== 2 || typeof row.subject !== "string" ||
+          typeof row.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(row.date)) return [];
+      if (WA_HEALTH_MAILBOX_RE.test(row.subject) || /^(?:re:\s*)*fw(?:d)?:/i.test(row.subject.trim())) return [];
+      return [{ title: row.subject, date: row.date }];
+    });
     adapters.mail_personal = Object.assign(
       async (args: SearchAdapterArgs) => {
         if (!options.hubOwner) {
-          return (await searchMail(args)).filter((o) => !WA_HEALTH_MAILBOX_RE.test(mailboxOf(o))).map(genericRecord);
+          try {
+            return (await withTimeout(searchMail(args), PC_DOOR_WAIT_MS)).filter((o) => !WA_HEALTH_MAILBOX_RE.test(mailboxOf(o))).map(genericRecord);
+          } catch (err) {
+            const reads = await standIn(err, "mail_personal", args);
+            const found = await askGatewaySearch(reads.searchMail({ query: args.query }), true);
+            const rows = headings(found.rows);
+            const cover = "The PC did not answer, so the online mailboxes were searched: subjects and dates only, newest matches, no WA Health mail." +
+              (found.partial ? " Some matching mail may be missing." : "");
+            if (!rows.length && found.partial) throw new SourceUnavailableError(`${cover} Nothing shown matched.`);
+            notes.mail_personal = cover;
+            return rows;
+          }
         }
-        const headings = (rows: unknown[]) => rows.flatMap((row): RawSearchItem[] => {
-          if (!isRecord(row) || Object.keys(row).length !== 2 || typeof row.subject !== "string" ||
-              typeof row.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(row.date)) return [];
-          if (WA_HEALTH_MAILBOX_RE.test(row.subject) || /^(?:re:\s*)*fw(?:d)?:/i.test(row.subject.trim())) return [];
-          return [{ title: row.subject, date: row.date }];
-        });
         try {
           const reply = await withTimeout(bridgePost("/api/mail/search/hub", { query: args.query, limit: Math.min(args.limit, 25) }, true), PC_DOOR_WAIT_MS);
           if (!isRecord(reply) || !Array.isArray(reply.results)) throw new Error("Personal mail search unavailable");
@@ -809,11 +922,13 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
           return headings(found.rows);
         }
       },
-      { timeoutMs: options.hubOwner ? PC_THEN_DIRECT_TIMEOUT_MS : PC_BRIDGE_TIMEOUT_MS },
+      { timeoutMs: PC_THEN_DIRECT_TIMEOUT_MS },
     );
     adapters.mail_wa_health = Object.assign(
       async (args: SearchAdapterArgs) =>
-        (await searchMail(args)).filter((o) => WA_HEALTH_MAILBOX_RE.test(mailboxOf(o))).map(genericRecord),
+        (await searchMail(args).catch((err) => {
+          throw err instanceof PcOfflineError && !options.hubOwner ? new SourceUnavailableError(pausedReason("mail_wa_health")) : err;
+        })).filter((o) => WA_HEALTH_MAILBOX_RE.test(mailboxOf(o))).map(genericRecord),
       { timeoutMs: PC_BRIDGE_TIMEOUT_MS },
     );
 
@@ -853,6 +968,28 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
         },
       );
       delete unavailable[source];
+    }
+    if (!options.hubOwner) {
+      const askPc = adapters.calendar_personal!;
+      adapters.calendar_personal = Object.assign(
+        async (args: SearchAdapterArgs) => {
+          let reads;
+          try {
+            return await withTimeout(askPc(args), PC_DOOR_WAIT_MS);
+          } catch (err) {
+            reads = await standIn(err, "calendar_personal", args);
+          }
+          const found = await searchPersonalCalendars(reads, args);
+          if (!found.rows.length) throw new SourceUnavailableError(`${found.cover} Nothing there matched.`);
+          notes.calendar_personal = found.cover;
+          return found.rows;
+        },
+        { timeoutMs: PC_THEN_DIRECT_TIMEOUT_MS },
+      );
+    }
+    for (const source of ["mail_personal", "calendar_personal", "drive", "github"] as const) {
+      const adapter = adapters[source];
+      if (adapter && !options.hubOwner) adapter.note = () => notes[source];
     }
   } else {
     unavailable.mail_personal = "MAIL_MCP_URL not configured";

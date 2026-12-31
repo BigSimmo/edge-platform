@@ -102,12 +102,13 @@ describe("owner's hub search with the PC off", () => {
     assert.deepEqual(s.calls, []);
   });
 
-  it("an agent's search_everywhere never uses the gateway's private searches", async () => {
+  // Personal mail is a source agents already search through the PC; with it off they get the online mailboxes' headings.
+  it("an agent's search_everywhere never uses the gateway's private library search", async () => {
     const s = setup();
     const out = await s.withFetch(() => runSearchEverywhere(s.env, { query: "lithium", sources: ["clinical_rag", "mail_personal"] }, { client: "dot-search", audit: () => {}, ...buildCloudSearchAdapters(s.env) }));
-    assert.deepEqual(s.calls, ["public"]);
-    assert.deepEqual(out.results.map((r) => r.title), ["Public leaflet"]);
-    assert.equal(out.sources.mail_personal.status, "error");
+    assert.deepEqual(s.calls.sort(), ["mail:lithium", "public"]);
+    assert.deepEqual(out.results.filter((r) => r.source === "clinical_rag").map((r) => r.title), ["Public leaflet"]);
+    assert.equal(out.sources.mail_personal.status, "ok");
   });
 
   it("hidden documents stay hidden here too, and nothing is shown when the lists can't be read", async () => {
