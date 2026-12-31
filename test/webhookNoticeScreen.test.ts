@@ -394,3 +394,26 @@ describe("Cloudflare notices that need nothing", () => {
     assert.equal(f.sent.length, 6);
   });
 });
+
+describe("routine GitHub notices", () => {
+  it("leave no stored row, so they can't push real deliveries out; one that closes an alert is still stored", async () => {
+    const f = fixture();
+    const rows = () => (f.hubDb.prepare("SELECT COUNT(*) AS n FROM webhook_events").get() as { n: number }).n;
+    for (let i = 0; i < 5; i++) {
+      const out = await f.post("github", { action: "created", repository: { full_name: REPO }, check_run: { status: "queued" } },
+        { "x-github-event": "check_run", "x-github-delivery": `00000000-0000-4000-8000-00000000000${i}` });
+      assert.deepEqual([out.status, out.json.reason], [200, "filtered_noise"]);
+    }
+    assert.equal(rows(), 0);
+    assert.ok(f.logs.some((line) => line.includes("webhook_filtered_noise")), "still in the log");
+    const send = (n: string, conclusion: string, id: number) => f.post("github", run("CI", { conclusion, id, updated_at: `2026-12-20T00:0${id}:00Z` }),
+      { "x-github-event": "workflow_run", "x-github-delivery": `00000000-0000-4000-8000-0000000000a${n}` });
+    const ops = () => f.hubDb.prepare("SELECT op FROM alert_events ORDER BY seq").all().map((row) => (row as { op: string }).op);
+    assert.equal((await send("1", "success", 1)).json.accepted, false);
+    assert.deepEqual([rows(), ops()], [0, []], "a pass with nothing open is routine");
+    await send("2", "failure", 2);
+    const before = rows();
+    assert.equal((await send("3", "success", 3)).json.accepted, false);
+    assert.deepEqual([rows() - before, ops()], [1, ["open", "resolve"]], "the pass that closed the alert is kept");
+  });
+});

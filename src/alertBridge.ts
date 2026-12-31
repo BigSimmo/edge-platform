@@ -7,6 +7,7 @@ import { heldByStop } from "./estop";
 import { dispatchTelegramAlert } from "./alertBudget";
 import { hasProtectedWording } from "./alertSettings";
 import { shouldHold } from "./quietHours";
+import { quietConfig } from "./hubSettings";
 import {
   ASSIGNEE_AGENT_NAMES, isHealthOnly, cleanText, isAlertsToPaperclipEnabled, upstreamErrorCode,
 } from "./alertEvents";
@@ -207,7 +208,7 @@ export async function paperclipRunReader(env: Env): Promise<RunReader> {
       return Array.isArray(v) ? v.filter((c) => !!c && typeof c === "object") : null;
     },
     async activeAt(agentId) {
-      const v = await read(`/api/companies/${encodeURIComponent(companyId)}/activity?agentId=${encodeURIComponent(agentId)}&limit=1`);
+      const v = await read(`/api/companies/${encodeURIComponent(companyId)}/activity?agentId=${encodeURIComponent(agentId)}&limit=50`);
       const at = (Array.isArray(v) ? v : []).filter((r) => r && r.actorType === "agent" && r.actorId === agentId)
         .map((r) => Date.parse(r.createdAt)).filter(Number.isFinite);
       return at.length ? new Date(Math.max(...at)).toISOString() : null;
@@ -589,7 +590,7 @@ export async function tellStuckAlerts(env: Env, nowMs = Date.now(), onLost: () =
     const mustReachPhone = (key: string) => isProtectedSource(key) || !ROUTINE_SOURCE.test(key);
     fresh.sort((a, b) => Number(mustReachPhone(b.sourceKey)) - Number(mustReachPhone(a.sourceKey))); // named first
     const category = fresh.some((s) => mustReachPhone(s.sourceKey)) ? "unknown" // the settings can't hold this one back
-      : !fresh.some((s) => TOTAL_OUTAGE_SOURCE.test(s.sourceKey)) && shouldHold("routine_notice", nowMs) ? "routine_notice" : "outage";
+      : !fresh.some((s) => TOTAL_OUTAGE_SOURCE.test(s.sourceKey)) && shouldHold("routine_notice", nowMs, await quietConfig(env)) ? "routine_notice" : "outage";
     const labels = [...new Set(fresh.map((s) => alertLabel(s.sourceKey)))];
     const text = `${fresh.length === 1 ? "One hub alert couldn't be filed as a task" : `${fresh.length} hub alerts couldn't be filed as tasks`}: ` +
       `${labels.slice(0, 3).join(", ")}${labels.length > 3 ? ` and ${labels.length - 3} more` : ""}.`;

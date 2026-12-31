@@ -159,16 +159,25 @@ export async function recordChange(env: Env, row: ChangeRow, nowMs = Date.now())
   await db.prepare("DELETE FROM change_feed WHERE at < ?").bind(new Date(nowMs - RETAIN_MS).toISOString()).run();
 }
 
+/** The page only asks whether an event came in the last 7 days, so one note per event every 10 minutes is plenty. */
+export const FEED_NOTE_EVERY_MS = 10 * 60_000;
+const feedNoted = new WeakMap<object, Map<string, number>>();
+
 /** Note that a feed-relevant event name arrived (any action), so the page can tell "nothing changed" from "never wired". */
 export async function noteFeedEvent(env: Env, event: string, nowMs = Date.now()): Promise<void> {
   const ev = event.trim().toLowerCase();
   if (!(FEED_EVENTS as readonly string[]).includes(ev)) return;
   const db = await changeDb(env);
   if (!db) return;
+  const noted = feedNoted.get(env.OPS_DB as object) ?? new Map<string, number>();
+  const last = noted.get(ev);
+  if (last !== undefined && nowMs >= last && nowMs - last < FEED_NOTE_EVERY_MS) return;
   await db
     .prepare("INSERT INTO change_feed_events (event, last_at) VALUES (?, ?) ON CONFLICT(event) DO UPDATE SET last_at = excluded.last_at")
     .bind(ev, new Date(nowMs).toISOString())
     .run();
+  noted.set(ev, nowMs);
+  feedNoted.set(env.OPS_DB as object, noted);
 }
 
 /** Pure: feed events not received in the last 7 days (or never), in FEED_EVENTS order. */

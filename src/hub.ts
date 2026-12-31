@@ -51,9 +51,11 @@ import { PAPERCLIP_AUTH_ERROR, PAPERCLIP_KEY_REJECTED, PaperclipKeyRejected } fr
 import registry from "./estate-registry.generated.json" with { type: "json" };
 import { servePwaAsset } from "./hubPwa";
 import { isRulesTrackedAgent, readRulesToken, loadRulesReport, recordRuleResults, reconcileRuleDrift, refreshRulesSource, repairsFromIssues, rulesDb, sameFingerprint, setManualTick, validateRuleResults } from "./hubRules";
+import { HUB_SETTINGS_PATH, handleHubSettingsRoute, settingOn } from "./hubSettings";
 import { checkDocsOverdue, loadDocsReport, upsertDoc, validateDoc } from "./hubDocs";
 import { IMPACTS, impactFor } from "./impacts";
 import { moneyForHub } from "./hubMoney";
+import { jobsForHub } from "./hubJobs";
 import { dependencyWatchForHub } from "./dependencyWatch";
 import { NOT_CONNECTED, openThreads, weeklyReview } from "./hubExtras";
 import { loadLedger } from "./hubLedger";
@@ -381,13 +383,45 @@ async function readTracker(env: Env, checkins: readonly CheckinView[], changes: 
 
 /** A job that ran but wrote "RESULT: FAIL" in its note must not show as fine. Display only: alerts keep their own rules. */
 function failedByItsNote(row: CheckinView): CheckinView {
-  return row.observed === "ok" && /^\s*RESULT:\s*FAIL/i.test(row.note ?? "") ? { ...row, observed: "fail" } : row;
+  if (row.observed !== "ok") return row;
+  if (/^\s*RESULT:\s*FAIL/i.test(row.note ?? "")) return { ...row, observed: "fail" };
+  return didNothing(row) ? { ...row, observed: "warn" } : row;
+}
+
+/**
+ * A timed job whose note counts its own work and every count is zero ("uploaded 0") ran but did nothing, so it must
+ * not look healthy. "0 failing" and "0 errors" are good news, one real count anywhere clears it, and so does a note
+ * saying everything was already done.
+ */
+export function didNothing(row: Pick<CheckinView, "kind" | "note">): boolean {
+  if (row.kind !== "timer" && row.kind !== "service") return false;
+  if (/\balready\b|\bup to date\b|\bnothing new\b/i.test(row.note ?? "")) return false;
+  const done = "uploaded|copied|saved|synced|sent|processed|backed up|written|delivered|indexed|exported";
+  const counts = [...(row.note ?? "").matchAll(new RegExp(`\\b(?:${done})[:=]?\\s+(\\d+)\\b|\\b(\\d+)\\s+(?:\\w+\\s+)?(?:${done})\\b`, "gi"))].map((m) => Number(m[1] ?? m[2]));
+  return counts.length > 0 && counts.every((n) => n === 0);
+}
+
+/**
+ * Most connections have no daily test of their own, but many already report another way. Adds that newer evidence as
+ * `seen`, so the page needn't call them "not set up". The daily test's own state is left as it is.
+ */
+export function withOtherEvidence(daily: unknown, checkins: readonly CheckinView[], monitors: readonly { target: string; status: string; last_checked_at: string | null }[]) {
+  const report = daily as { connections?: { id: string; state: string }[] } | null;
+  if (!report || !Array.isArray(report.connections)) return daily;
+  return { ...report, connections: report.connections.map((c) => {
+    if (c.state !== "unconfigured") return c;
+    const row = checkins.find((r) => r.agent === c.id && r.last_seen_at);
+    if (row) return { ...c, seen: { state: row.observed, at: row.last_seen_at } };
+    const wanted = c.id === "gmail" ? "my-mail-personal" : `my-${c.id}`;
+    const mon = monitors.find((m) => (m.target === c.id || m.target === wanted) && m.last_checked_at);
+    return mon ? { ...c, seen: { state: mon.status, at: mon.last_checked_at } } : c;
+  }) };
 }
 
 /** Read-only summary for the hub page. */
 export async function buildHubSummary(env: Env, nowMs = Date.now(), owner = false) {
   const nowIso = new Date(nowMs).toISOString();
-  const [stuckRes, checkins, summary, estop, backups, cache, changes, changeWindow, incidentList, backupsOpen, realDrill, registryStatus, daily, money, taskAuth, dependencyWatch, answers, paperclipCopy, credits, nightlyBackup, rulesLag] = await Promise.all([
+  const [stuckRes, checkins, summary, estop, backups, cache, changes, changeWindow, incidentList, backupsOpen, realDrill, registryStatus, daily, money, taskAuth, dependencyWatch, answers, paperclipCopy, credits, nightlyBackup, rulesLag, jobs] = await Promise.all([
     safe(() => getHubState(env).getInboxStuck(nowMs)),
     safe(() => listCheckins(env, nowMs)),
     safe(() => getHubState(env).getSummary()),
@@ -409,6 +443,7 @@ export async function buildHubSummary(env: Env, nowMs = Date.now(), owner = fals
     AgentCredits.load(env),
     readPaperclipBackupObservation(env, nowMs),
     readRulesLag(env, nowMs),
+    owner ? safe(() => jobsForHub(env, nowMs)) : Promise.resolve(null),
   ]);
 
   const allCheckins = (checkins.value ?? []).map((c) => failedByItsNote(withAnswer(c, answers)));
@@ -610,7 +645,9 @@ export async function buildHubSummary(env: Env, nowMs = Date.now(), owner = fals
     deployGap: changeWindow.value
       ? { as_of: nowIso, items: computeDeployGap(changeWindow.value.items, { commit: env.HUB_BUILD_COMMIT, at: env.HUB_BUILD_COMMIT_AT }, changeWindow.value.since, DEPLOY_TARGETS, changeWindow.value.truncated), ...(changeWindow.value.error ? { error: changeWindow.value.error } : {}) }
       : { as_of: nowIso, items: [], error: changeWindow.error ?? "unavailable" },
-    daily_checks: daily.value,
+    daily_checks: withOtherEvidence(daily.value, allCheckins, monitorItems),
+    // Private job names and purposes: josh's own signed-in page only.
+    ...(jobs ? { jobs: jobs.value } : {}),
     money: money.value,
     // Display only: whether the outside watch (Healthchecks.io dead-man ping) secret is set. Never its value.
     outside_watch: { state: outsideWatchState(env) },
@@ -805,6 +842,8 @@ export async function hubV3Cycle(env: Env, opts: { hourly: boolean; onHourlyFail
   let docs: Awaited<ReturnType<typeof checkDocsOverdue>> | null = null;
   if (opts.hourly) {
     await updateRulesLag(env, checkins ?? [], nowMs).catch(() => 0);
+  }
+  if (opts.hourly && (await settingOn(env, "job_docs"))) {
     const cache = await readPaperclipIssueCache(env).catch(() => null);
     docs = await checkDocsOverdue(env, cache ? cache.issues : null, nowMs).catch((err) => {
       opts.onHourlyFailure?.();
@@ -874,7 +913,7 @@ export async function handleRulesRefreshPost(env: Env): Promise<Response> {
 
 /** On the hub hostname only the hub page, its read-only JSON routes, the PWA assets and /health are served. */
 export function hubHostRouteAllowed(method: string, path: string): boolean {
-  if (path === ALERTS_API_PATH && method === "POST") return true;
+  if ((path === ALERTS_API_PATH || path === HUB_SETTINGS_PATH) && method === "POST") return true;
   if (path === "/hub-api/search" || path === "/hub-api/action") return method === "POST";
   if (isLiveReadPath(path) || path === HUB_MAP_PATH || path === HUB_TRACKERS_PATH) return method === "GET";
   if (method !== "GET" && method !== "HEAD") return false;
@@ -888,6 +927,7 @@ export function hubHostRouteAllowed(method: string, path: string): boolean {
     path === "/hub-api/ledger" ||
     path === ALERTS_PAGE_PATH ||
     path === ALERTS_API_PATH ||
+    path === HUB_SETTINGS_PATH ||
     path === "/hub-api/catalogue" ||
     path === "/hub-api/agent-talk" ||
     path === "/hub-api/ask" ||
@@ -905,6 +945,7 @@ export function hubHostRouteAllowed(method: string, path: string): boolean {
 export async function handleHubRoute(request: Request, env: Env, url: URL, auth: DashboardAuthResult): Promise<Response> {
   if (url.pathname === "/hub-api/search") return handleHubSearch(request, env);
   if (url.pathname === ALERTS_PAGE_PATH || url.pathname === ALERTS_API_PATH) return handleAlertSettingsRoute(request, env, url.pathname);
+  if (url.pathname === HUB_SETTINGS_PATH) return handleHubSettingsRoute(request, env);
   if (url.pathname === "/hub-api/action") return handleHubAction(request, env, (e) => buildHubSummary(e) as Promise<Record<string, any>>);
   if (url.pathname === "/hub-api/ask" && (request.method === "GET" || request.method === "HEAD")) {
     return request.method === "HEAD" ? new Response(null, { headers: { "cache-control": "no-store" } }) : askResponse((await buildHubSummary(env)) as Record<string, any>, url.searchParams.get("q"));

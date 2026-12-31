@@ -52,7 +52,7 @@ const el=(tag,props,...kids)=>{const n=Object.assign(document.createElement(tag)
 const when=ms=>new Intl.DateTimeFormat('en-AU',{timeZone:'Australia/Perth',weekday:'short',day:'numeric',month:'short',hour:'numeric',minute:'2-digit'}).format(ms);
 const day=ms=>new Date(ms+288e5).toISOString().slice(0,10);
 const ROUTE={telegram:'Telegram',pushover:'Pushover',both:'Telegram and Pushover',brief:'The 07:30 brief',page:'This page only'};
-const HOURS={any:'Any hour',day:'Daytime only (7 am to 9 pm)'};
+const HOURS={any:'Any hour',day:'Daytime only (outside quiet hours)'};
 const ERR={end_date_required:'Pick a date from tomorrow onwards.',end_date_too_far:'Pick a date within 90 days.',hold_too_long:'Pick 7 days or fewer.',alert_locked:'That alert always gets through, so it can’t be changed.',unauthorized:'Sign in to the hub again, then retry.'};
 let data=null,busy=false;
 const quiet=(a,r)=>(r==='brief'||r==='page')&&a.default_route!=='brief'&&a.default_route!=='page';
