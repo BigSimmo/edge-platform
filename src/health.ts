@@ -447,6 +447,7 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
   }
 
   const pcRows = summary.monitors.map((m) => ({ target: m.target, ok: Boolean(m.last_ok), code: m.last_code, failures: m.consecutive_failures }));
+  const offForADay = await pcOffForADay(env, pcRows, nowMs);
   return {
     ok: problems.length === 0,
     generatedAt: new Date(nowMs).toISOString(),
@@ -464,7 +465,7 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
     // The same bar as the alert for a single monitor.
     pcLinkDown: pcLinkDown(pcRows.map((m) => ({ ...m, ok: m.ok || m.failures < failuresBeforeAlert(m.target) }))),
     pcOff: pcIsOff(pcRows),
-    pcOffForADay: pcOffForADay(pcRows),
+    pcOffForADay: offForADay,
     problems,
   };
 }
@@ -593,8 +594,10 @@ export async function evaluateHealthAlerts(env: Env, report: HealthReport, nowMs
           : `Edge Hub reports this monitor down.${change ? ` ${change}` : ""}`, recovered: "The monitor is up again.",
       });
     }
-    checks.push({
-      key: "monitor:pc-link", bad: report.pcOffForADay || (report.pcLinkDown.length > 0 && !report.pcOff && !pcReturning),
+    // A pause is neither a fault nor a recovery, so an incident that is already open stays open through it.
+    const paused = !report.pcOffForADay && (report.pcOff || (pcReturning && report.pcLinkDown.length > 0));
+    if (!paused) checks.push({
+      key: "monitor:pc-link", bad: report.pcOffForADay || report.pcLinkDown.length > 0,
       title: report.pcOffForADay ? "PC has been off for a day" : "Several PC services are not answering",
       detail: report.pcOffForADay
         ? "Work that needs the PC is paused and carries on when it is back. No action if it was turned off on purpose."

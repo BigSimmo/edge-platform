@@ -63,12 +63,21 @@ describe("the PC being off is a pause", () => {
     assert.equal(await pcJustReturned(env, T0), false);
   });
 
-  it("is told once only after a whole day, even when one service joins late", () => {
-    const rows = (a: number, b: number, c: number, ok = false) => [["mail-mcp", a], ["clinical-rag", b], ["zotero-mcp", c]]
-      .map(([target, failures]) => ({ target: String(target), ok: ok && target === "zotero-mcp", code: ok && target === "zotero-mcp" ? 200 : 530, failures: Number(failures) }));
-    assert.equal(pcOffForADay(rows(287, 287, 287)), false);
-    assert.equal(pcOffForADay(rows(999, 5, 5)), false);
-    assert.equal(pcOffForADay(rows(288, 288, 5)), true);
-    assert.equal(pcOffForADay(rows(999, 999, 0, true)), false);
+  it("is told only after a whole day off without a break, however long single services had failed before", async () => {
+    const { env } = setup();
+    const HOUR = 60 * MIN;
+    const rows = probes(off);
+    const faulty = probes({ ...off, "zotero-mcp": 200 }); // two services down for days while the PC is on
+    for (let h = 0; h < 48; h++) await pausedPcTargets(env, faulty, T0 + h * HOUR);
+    const start = T0 + 48 * HOUR;
+    await pausedPcTargets(env, rows, start);
+    assert.equal(await pcOffForADay(env, rows, start), false);
+    assert.equal(await pcOffForADay(env, rows, start + 24 * HOUR - 1), false);
+    assert.equal(await pcOffForADay(env, rows, start + 24 * HOUR), true);
+    assert.equal(await pcOffForADay(env, faulty, start + 24 * HOUR), false);
+    await pausedPcTargets(env, faulty, start + 25 * HOUR);
+    await pausedPcTargets(env, rows, start + 26 * HOUR);
+    assert.equal(await pcOffForADay(env, rows, start + 27 * HOUR), false);
+    assert.equal(await pcOffForADay(setup(true).env, rows, start + 99 * HOUR), false);
   });
 });

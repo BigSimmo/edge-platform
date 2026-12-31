@@ -15,9 +15,8 @@ export const FLAP_RETURNS = 3;
 export const FLAP_WINDOW_MS = 2 * 3600_000;
 /** A PC off for this long is told once, in case it wasn't meant. */
 export const PC_OFF_TELL_MS = 24 * 3600_000;
-const CYCLE_MS = 5 * 60_000;
 
-interface Saved { off: boolean; returns: number[] }
+interface Saved { off: boolean; since: number | null; returns: number[] }
 
 /** Nothing on the PC answers. A service that works, or fails with an error of its own, proves the PC is on. */
 export function pcIsOff(samples: LinkSample[]): boolean {
@@ -27,7 +26,7 @@ export function pcIsOff(samples: LinkSample[]): boolean {
 
 async function read(env: Env): Promise<Saved> {
   const raw = JSON.parse((await env.OAUTH_KV?.get(KEY)) ?? "null") as Partial<Saved> | null;
-  return { off: raw?.off === true, returns: Array.isArray(raw?.returns) ? raw.returns.filter(Number.isFinite) : [] };
+  return { off: raw?.off === true, since: Number.isFinite(raw?.since) ? raw!.since! : null, returns: Array.isArray(raw?.returns) ? raw.returns.filter(Number.isFinite) : [] };
 }
 const recent = (returns: number[], nowMs: number) => returns.filter((t) => nowMs - t < FLAP_WINDOW_MS);
 const flapping = (returns: number[], nowMs: number) => recent(returns, nowMs).length >= FLAP_RETURNS;
@@ -42,7 +41,7 @@ export async function pausedPcTargets(env: Env, probes: ProbeResult[], nowMs = D
     const returns = recent(saved.returns, nowMs);
     if (saved.off && !off) returns.push(nowMs);
     // Written only when the PC goes off or comes back.
-    if (saved.off !== off) await env.OAUTH_KV?.put(KEY, JSON.stringify({ off, returns }));
+    if (saved.off !== off) await env.OAUTH_KV?.put(KEY, JSON.stringify({ off, since: off ? nowMs : null, returns }));
     if (flapping(returns, nowMs)) return [];
     return off || inGrace(returns, nowMs) ? quiet : [];
   } catch {
@@ -59,7 +58,13 @@ export async function pcJustReturned(env: Env, nowMs = Date.now()): Promise<bool
   }
 }
 
-/** The PC is off now, and at least two of its services have failed for a whole day of checks. */
-export function pcOffForADay(monitors: Array<LinkSample & { failures: number }>): boolean {
-  return pcIsOff(monitors) && pcLinkDown(monitors.filter((m) => m.failures >= PC_OFF_TELL_MS / CYCLE_MS)).length > 0;
+/** The PC is off now and has been off without a break for a whole day, by the clock. */
+export async function pcOffForADay(env: Env, monitors: LinkSample[], nowMs = Date.now()): Promise<boolean> {
+  if (!pcIsOff(monitors)) return false;
+  try {
+    const { off, since } = await read(env);
+    return off && since !== null && nowMs - since >= PC_OFF_TELL_MS;
+  } catch {
+    return false;
+  }
 }

@@ -112,6 +112,23 @@ function createRealStateFixture() {
 }
 
 describe("Edge Hub 48h inbox TTL drain", () => {
+  it("turning the PC off doesn't close an open PC fault, and being back does", async () => {
+    const f = createRealStateFixture();
+    Object.assign(f.env, { ALERTS_TO_PAPERCLIP: "health-only" });
+    const base = await collectHealth(f.env, { persist: false });
+    let nowMs = Date.now();
+    const events = () => (f.db.prepare("SELECT event_id FROM alert_events WHERE source_key = 'cloud-health:monitor:pc-link' ORDER BY rowid").all() as Array<{ event_id: string }>)
+      .map((r) => r.event_id.split(":").at(-2));
+    const down = ["mail-mcp", "clinical-rag"];
+    const step = (over: object) => evaluateHealthAlerts(f.env, { ...base, pcLinkDown: down, pcOff: false, pcOffForADay: false, ...over }, (nowMs += 300_000));
+    await step({});
+    assert.deepEqual(events(), ["open"]);
+    await step({ pcLinkDown: [...down, "zotero-mcp"], pcOff: true });
+    assert.deepEqual(events(), ["open"]);
+    await step({ pcLinkDown: [] });
+    assert.deepEqual(events(), ["open", "resolve"]);
+  });
+
   it("a mail command that waited for the PC goes out when it returns, without a stalled alert", async () => {
     const f = createRealStateFixture();
     Object.assign(f.env, { ALERTS_TO_PAPERCLIP: "health-only", MAIL_MCP_TOKEN: "synthetic" });
