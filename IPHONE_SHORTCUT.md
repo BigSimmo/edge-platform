@@ -1,5 +1,7 @@
 # 1-Tap iPhone Voice-to-Task (`josh-edge-hub`)
 
+_Last updated: 2026-12-27 by an agent. Last checked: 2027-01-01 by Claude (partly: the shortcut on the phone)._
+
 Use Apple Shortcuts to dictate a non-clinical operational or personal task straight to `POST https://edge.joshsimpson.me/api/voice-note`, where Cloudflare Workers AI transcribes the audio (`@cf/openai/whisper-large-v3-turbo`), checks it against the WA Health / clinical privacy policy, structures `{ title, body, priority }` (`@cf/ibm-granite/granite-4.0-h-micro`, deterministic fallback on timeout), and queues it into `inbox`.
 
 > **Privacy hard line:** Never dictate patient identifiers, UMRNs, Medicare numbers, clinical notes, or WA Health mail. Any clinical/WA Health phrase is hard-blocked (`400 blocked_clinical_policy`) before task creation.

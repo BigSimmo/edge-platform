@@ -1,5 +1,7 @@
 # Single-use Telegram decisions
 
+_Last updated: 2026-12-30 by an agent. Last checked: 2027-01-01 by Claude._
+
 This optional route coordinates recipients that already verify signed decisions.
 It cannot authorize a command. An unmodified recipient with a cached record
 can still act independently. Keep production disabled until all recipients for

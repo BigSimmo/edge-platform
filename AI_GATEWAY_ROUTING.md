@@ -1,5 +1,7 @@
 # AI Gateway Routing (`josh-ai-gateway`)
 
+_Last updated: 2026-12-27 by an agent. Last checked: 2027-01-01 by Claude._
+
 **Scope Hard Line:** `josh-ai-gateway` is strictly for **non-clinical apps, tooling, and scripts**. WA Health background mail triage remains on Hermes's existing Codex route and must **never** be routed through AI Gateway or external cloud providers.
 
 ## Gateway Configuration
