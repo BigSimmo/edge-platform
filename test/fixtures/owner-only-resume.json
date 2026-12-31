@@ -436,7 +436,40 @@
   },
   {
    "texts": [
+    "yes"
+   ],
+   "idents": [
+    "cloud - sync",
+    "resume"
+   ]
+  },
+  {
+   "texts": [
     "resume the backup; Sync tomorrow"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume the backup - Sync tomorrow"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume the backup -Sync tomorrow"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume the backup -- sync"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume the backup   Sync tomorrow"
    ],
    "idents": []
   },
