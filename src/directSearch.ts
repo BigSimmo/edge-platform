@@ -316,23 +316,22 @@ export async function searchGithubDirect(env: Env, { query, limit }: SearchAdapt
   const cleaned = sanitiseGithubQuery(query);
   if (!cleaned) return [];
   const excludedClauses = SEARCH_EXCLUSIONS.github_excluded_repos.map((r) => `-repo:${r}`).join(" ");
-  const q = [cleaned, "org:BigSimmo", excludedClauses].filter(Boolean).join(" ");
   const perPage = Math.max(1, Math.min(30, Math.trunc(limit) || 20));
-  const url = `${GITHUB_ISSUES_SEARCH_URL}?${new URLSearchParams({
-    q,
-    per_page: String(perPage),
-    sort: "updated",
-    order: "desc",
-  })}`;
-  const body = await requestJson("GitHub", url, {
-    method: "GET",
-    headers: {
-      authorization: `Bearer ${token}`,
-      accept: "application/vnd.github+json",
-      "x-github-api-version": "2022-11-28",
-      "user-agent": "josh-edge-hub",
-    },
-  });
+  // GitHub refuses (422) a search that doesn't say which of the two it wants, so each is asked for unless the query says.
+  const kinds = /(?:^|[\s(])(?:is|type):(?:issue|pr|pull-request)\b/i.test(cleaned) ? [""] : ["is:issue", "is:pull-request"];
+  const found = (await Promise.all(kinds.map(async (kind) => {
+    const q = [cleaned, kind, "org:BigSimmo", excludedClauses].filter(Boolean).join(" ");
+    const body = await requestJson("GitHub", `${GITHUB_ISSUES_SEARCH_URL}?${new URLSearchParams({ q, per_page: String(perPage), sort: "updated", order: "desc" })}`, {
+      method: "GET",
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: "application/vnd.github+json",
+        "x-github-api-version": "2022-11-28",
+        "user-agent": "josh-edge-hub",
+      },
+    });
+    return records(body.items);
+  }))).flat().sort((a, b) => text(b.updated_at).localeCompare(text(a.updated_at))).slice(0, perPage);
   const isAllowedApiRepoUrl = (raw: unknown): boolean => {
     if (raw === undefined || raw === null || raw === "") return true;
     if (typeof raw !== "string") return false;
@@ -351,7 +350,7 @@ export async function searchGithubDirect(env: Env, { query, limit }: SearchAdapt
       return !SEARCH_EXCLUSIONS.github_excluded_repos.some((r) => r.toLowerCase() === repo);
     });
   };
-  return records(body.items).flatMap((o): RawSearchItem[] => {
+  return found.flatMap((o): RawSearchItem[] => {
     const link = safeHttpsUrl(o.html_url);
     if (
       !link ||

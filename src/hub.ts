@@ -28,13 +28,15 @@ import { handleAdminAuditCheckin } from "./adminAudit";
 import { checkStoreSendPatientData, jsonResponse, parseBoundedJsonObject, redactSecrets } from "./security";
 import { ensureOpsSchema } from "./opsDb";
 import { getHubState } from "./state";
+import { readRulesLag, updateRulesLag } from "./rulesLag";
 import { listOpenIncidents } from "./incidents";
 import { monitorMaxAgeMs, observedMonitorStatus } from "./monitorStatus";
+import { agentRoster } from "./agentRoster";
 import { agentWorkView, readAgentAnswers, withAnswer } from "./agentAnswers";
 import { AgentCredits } from "./agentCredits";
 import { oldestWaitingWork, readQueueBacklog } from "./health";
 import { buildMonitorTargets } from "./monitor";
-import { readStopGate } from "./estop";
+import { readAgentStops, readStopGate } from "./estop";
 import { listNewestBackupsPerKind } from "./backups";
 import { readPaperclipBackupObservation } from "./paperclipBackups";
 import { readPaperclipIssueCache } from "./paperclipIssueCache";
@@ -385,7 +387,7 @@ function failedByItsNote(row: CheckinView): CheckinView {
 /** Read-only summary for the hub page. */
 export async function buildHubSummary(env: Env, nowMs = Date.now(), owner = false) {
   const nowIso = new Date(nowMs).toISOString();
-  const [stuckRes, checkins, summary, estop, backups, cache, changes, changeWindow, incidentList, backupsOpen, realDrill, registryStatus, daily, money, taskAuth, dependencyWatch, answers, paperclipCopy, credits, nightlyBackup] = await Promise.all([
+  const [stuckRes, checkins, summary, estop, backups, cache, changes, changeWindow, incidentList, backupsOpen, realDrill, registryStatus, daily, money, taskAuth, dependencyWatch, answers, paperclipCopy, credits, nightlyBackup, rulesLag] = await Promise.all([
     safe(() => getHubState(env).getInboxStuck(nowMs)),
     safe(() => listCheckins(env, nowMs)),
     safe(() => getHubState(env).getSummary()),
@@ -406,6 +408,7 @@ export async function buildHubSummary(env: Env, nowMs = Date.now(), owner = fals
     safe(() => readPaperclipBackupView(env, nowMs)),
     AgentCredits.load(env),
     readPaperclipBackupObservation(env, nowMs),
+    readRulesLag(env, nowMs),
   ]);
 
   const allCheckins = (checkins.value ?? []).map((c) => failedByItsNote(withAnswer(c, answers)));
@@ -415,6 +418,14 @@ export async function buildHubSummary(env: Env, nowMs = Date.now(), owner = fals
       ...validateCheckin({ agent: RULES_SOURCE_ID, kind: "source" }),
       first_seen_at: "",
       last_seen_at: "",
+    }, nowMs));
+  }
+  // Shown amber beside the check-ins only while a place is behind; nothing is stored or sent.
+  for (const lag of rulesLag) {
+    agentItems.push(observeCheckin({
+      ...validateCheckin({ agent: `rules-${lag.place}`, kind: "timer", status: "warn", note: lag.note, interval_min: 1440 }),
+      first_seen_at: lag.as_of,
+      last_seen_at: nowIso,
     }, nowMs));
   }
   const agents: Tile & { items: CheckinView[]; stale: number; failing: number } = {
@@ -793,6 +804,7 @@ export async function hubV3Cycle(env: Env, opts: { hourly: boolean; onHourlyFail
     .catch(() => undefined);
   let docs: Awaited<ReturnType<typeof checkDocsOverdue>> | null = null;
   if (opts.hourly) {
+    await updateRulesLag(env, checkins ?? [], nowMs).catch(() => 0);
     const cache = await readPaperclipIssueCache(env).catch(() => null);
     docs = await checkDocsOverdue(env, cache ? cache.issues : null, nowMs).catch((err) => {
       opts.onHourlyFailure?.();
@@ -913,8 +925,9 @@ export async function handleHubRoute(request: Request, env: Env, url: URL, auth:
   if (url.pathname === "/hub-api/summary") {
     const nowMs = Date.now();
     const owner = url.hostname === HUB_HOST && auth.via === "access" && auth.person === true && Boolean(env.HUB_ACCESS_AUD?.trim());
-    const [summary, watch, talkers] = await Promise.all([
+    const [summary, watch, talkers, answers, stops] = await Promise.all([
       buildHubSummary(env, nowMs, owner), safe(() => readSwitchboardWatch(env, nowMs)), safe(() => readSwitchboardAgents(env, nowMs)),
+      readAgentAnswers(env, nowMs), safe(() => readAgentStops(env)),
     ]);
     const { needs_you_all: _needsYouAll, ...publicSummary } = summary;
     return jsonResponse({
@@ -923,6 +936,11 @@ export async function handleHubRoute(request: Request, env: Env, url: URL, auth:
         expectRunning: isSwitchboardExpectedRunning(env.SWITCHBOARD_EXPECT_RUNNING),
       }),
       switchboard_agents: { known: talkers.error === undefined, report: talkers.value },
+      agent_roster: agentRoster({
+        agents: registry.agents, answers, out: summary.credits.out, talk: talkers.value,
+        checkins: summary.tiles.agents.items, monitors: summary.tiles.monitors.items,
+        stopped: summary.tiles.estop.stopped ? "all" : stops.value?.ok && !stops.value.corrupt ? stops.value.agents.map((a) => a.agent) : null, nowMs,
+      }),
     }, 200, { "cache-control": "no-store" });
   }
   if (url.pathname === "/hub-api/v3") return jsonResponse(await buildHubV3(env));

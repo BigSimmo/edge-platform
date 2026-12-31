@@ -1,5 +1,5 @@
 import { checkTelegramEvent, checkTelegramSource, Declined, LOW_TTL_MS, meansStop, withdraws, type Ask } from "./notaryRules";
-import { hidesText, recordIdFor, signedTelegramRecord, signingKey, STOP_WINDOW_MS, telegramEvent } from "./notaryWorker";
+import { hidesText, recordIdFor, signedTelegramRecord, signingKey, stopReaches, telegramEvent } from "./notaryWorker";
 import { jsonResponse, parseBoundedJsonObject, requireBearerAuth } from "./security";
 import { sha256Hex } from "./checkinKeys";
 import type { OwnerBoundaryEnv } from "./ownerApprovalBoundary";
@@ -126,8 +126,7 @@ async function applyUpdate(sql: SqlStorage, env: OwnerBoundaryEnv, update: Messa
     const recent = sql.exec<{request_id:string; record:string}>(`SELECT request_id, record FROM decisions
       WHERE declined = 0 AND withdrawn = 0 AND request_id LIKE ?`, "telegram:" + bot + ":" + chat + ":%").toArray();
     for (const prior of recent) {
-      const said = Date.parse(JSON.parse(prior.record).said_at);
-      if (said <= stopAt && said > stopAt - STOP_WINDOW_MS) await save(prior.request_id, null);
+      if (stopReaches(JSON.parse(prior.record), stopAt)) await save(prior.request_id, null);
     }
     return;
   }

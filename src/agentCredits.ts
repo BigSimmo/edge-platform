@@ -166,6 +166,8 @@ export interface RunReader {
   get(runId: string): Promise<Record<string, unknown> | null>;
   /** Newest comments on Paperclip's allowance task. */
   allowance?(): Promise<Array<Record<string, unknown>> | null>;
+  /** When the agent last did anything in Paperclip, such as a comment. Null when that is unknown. */
+  activeAt?(agentId: string): Promise<string | null>;
 }
 
 const iso = (ms: number | null) => (ms === null ? null : new Date(ms).toISOString());
