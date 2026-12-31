@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { checkReportedBackups } from "../src/backupReports.ts";
-import { BACKUP_REPORTS_KEY } from "../src/checkinMemory.ts";
+import { backupToldKey } from "../src/checkinMemory.ts";
 import { listCheckins, recordCheckin, validateCheckin } from "../src/hub.ts";
 import { collectCheckinObservations } from "../src/incidents.ts";
 import type { Env } from "../src/types.ts";
@@ -46,7 +46,7 @@ it("one missed backup gives one message, and the next miss gives another", async
   assert.match(f.sent[0], /Backup missed\. Mail: no new copy, last heard from 3 days ago\./);
   await f.ran("backup-mail", T0 + 100 * HOUR);
   assert.deepEqual(await checkReportedBackups(f.env, T0 + 120 * HOUR), []);
-  assert.equal(f.kv.get(BACKUP_REPORTS_KEY), "[]");
+  assert.equal(f.kv.has(backupToldKey("backup-mail")), false);
   await f.ran("backup-mail", T0 + 121 * HOUR, "fail");
   await checkReportedBackups(f.env, T0 + 144 * HOUR);
   assert.equal(f.sent.length, 2);
@@ -65,6 +65,8 @@ it("a weekly copy is fine for eight days, and two misses come as one message", a
   assert.deepEqual(await checkReportedBackups(f.env, T0 + 192 * HOUR), []);
   assert.equal((await checkReportedBackups(f.env, T0 + 216 * HOUR)).length, 2);
   assert.equal(f.sent.length, 1);
+  await Promise.all([f.ran("backup-openclaw", T0 + 217 * HOUR), f.ran("backup-hermes-fixes", T0 + 217 * HOUR)]);
+  assert.equal(f.kv.size, 0, "both misses are cleared when the two copies finish together");
   assert.deepEqual(await collectCheckinObservations(f.env, T0 + 216 * HOUR), [], "no second alert from the general check");
 });
 

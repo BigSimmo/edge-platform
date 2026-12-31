@@ -1,7 +1,7 @@
 // One alert when a backup is missed (Josh, 31 Dec 2026). The Paperclip, Hermes Cloud and hub copies are checked directly
 // in paperclipBackups.ts; this covers the ones in backupList.ts. All of them run in the 9 am job, so none come at night.
 import { REPORTED_BACKUPS } from "./backupList";
-import { BACKUP_REPORTS_KEY } from "./checkinMemory";
+import { backupToldKey } from "./checkinMemory";
 import { listCheckins } from "./hub";
 import { sendTelegramAlert } from "./monitor";
 import type { Env } from "./types";
@@ -16,7 +16,10 @@ export async function checkReportedBackups(env: Env, nowMs = Date.now()): Promis
   if (!env.OAUTH_KV) throw new Error("backup alert state is unavailable");
   const rows = await listCheckins(env, nowMs);
   if (rows === null) throw new Error("backup check-ins are unavailable");
-  const told = new Set((JSON.parse((await env.OAUTH_KV.get(BACKUP_REPORTS_KEY)) ?? "[]") as string[]));
+  const kv = env.OAUTH_KV;
+  const ids = Object.keys(REPORTED_BACKUPS);
+  const marks = await Promise.all(ids.map((id) => kv.get(backupToldKey(id))));
+  const told = new Set(ids.filter((_, i) => marks[i] !== null));
   const missed = rows.filter((r) => Object.hasOwn(REPORTED_BACKUPS, r.agent) && (r.observed === "fail" || r.observed === "stale"));
   const fresh = missed.filter((r) => !told.has(r.agent));
   let sent = fresh.length === 0;
@@ -24,8 +27,8 @@ export async function checkReportedBackups(env: Env, nowMs = Date.now()): Promis
     const lines = fresh.map((r) => `${REPORTED_BACKUPS[r.agent].name}: ${r.observed === "fail" ? "the last run failed" : "no new copy"}, last heard from ${days(r.age_min)}.`);
     sent = await sendTelegramAlert(env, `RED: Backup missed. ${lines.join(" ")}`, { category: "failed_backup", nowMs });
   }
-  // A miss that couldn't be sent stays untold, so the next run tries again. A good copy clears it for next time.
-  const next = missed.map((r) => r.agent).filter((id) => told.has(id) || sent).sort();
-  if (JSON.stringify(next) !== JSON.stringify([...told].sort())) await env.OAUTH_KV.put(BACKUP_REPORTS_KEY, JSON.stringify(next));
+  // A miss that couldn't be sent stays unmarked, so the next run tries again. A good copy clears its mark for next time.
+  if (sent) await Promise.all(fresh.map((r) => kv.put(backupToldKey(r.agent), new Date(nowMs).toISOString())));
+  await Promise.all([...told].filter((id) => !missed.some((r) => r.agent === id)).map((id) => kv.delete(backupToldKey(id))));
   return sent ? fresh.map((r) => r.agent) : [];
 }
