@@ -141,6 +141,15 @@ async function parseRecord(request: Request): Promise<Record<string, unknown> | 
 }
 
 export async function verify(record: Record<string, unknown>, keys: Record<string, unknown>) {
+  return verifySignedRecord(record, keys, false);
+}
+
+// A separate signed kind can never pass the existing approval verifier.
+export async function verifyOwnerDecline(record: Record<string, unknown>, keys: Record<string, unknown>) {
+  return verifySignedRecord(record, keys, true);
+}
+
+async function verifySignedRecord(record: Record<string, unknown>, keys: Record<string, unknown>, decline: boolean) {
   const { sig, ...unsigned } = record;
   const { v, id, kind, words, risk, key_id, scope, msg_ref, claude_msg_id } = unsigned;
   const limits = object(scope);
@@ -148,7 +157,10 @@ export async function verify(record: Record<string, unknown>, keys: Record<strin
   if (v !== 1 || !text(id) || !ID.test(id) || !text(key_id) || !Object.hasOwn(keys, key_id) ||
       !(text(msg_ref) || text(claude_msg_id)) || !limits || !scopeList(limits.targets) || !scopeList(limits.steps) ||
       (risk !== "low" && risk !== "hard_line")) return null;
-  if (kind === "typed" ? !text(words) || unsigned.card !== undefined :
+  if (decline) {
+    if (kind !== "owner_declined" || unsigned.card !== undefined || !text(words) ||
+        !/^(?:no|decline)$/i.test(words.trim())) return null;
+  } else if (kind === "typed" ? !text(words) || unsigned.card !== undefined :
       kind !== "card" || words !== undefined || risk !== "low" ||
       !card || !text(card.id) || !ID.test(card.id) || !text(card.question) || !text(card.option) ||
       !limits.steps.every((step) => cardSaysYes(card.option, step))) return null;

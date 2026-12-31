@@ -416,3 +416,140 @@ it("recovers cleanly to one durable alert after pre-insert DO failure, ambiguous
     assert.equal(alertCount(db), 1);
   }
 });
+
+it("isolated approval Worker is disabled by default and limits credentials and scope", async ({ mock }) => {
+  const { env, request: oldHub } = setup(mock);
+  const { default: ownerBoundary, OwnerApprovalState, storeOwnerDecision, withdrawOwnerDecision } = await import("../src/ownerApprovalBoundary.ts");
+  const origin = "https://owner-approval.fixture.invalid";
+  const token = crypto.randomUUID();
+  const claimKey = crypto.randomUUID();
+  const target = "josa993-check", step = "verify";
+  const scopedEnv = { ...env, OWNER_APPROVAL_ORIGIN: origin, OWNER_APPROVAL_RECIPIENT_TOKEN: token };
+  const send = (path: string, body?: unknown, bearer = token, key = claimKey) => ownerBoundary.fetch(
+    new Request(new URL(path, origin), {
+      method: body === undefined ? "GET" : "POST",
+      headers: { authorization: "Bearer " + bearer, "X-Approval-Claim-Key": key },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }),
+    scopedEnv,
+  );
+  const exact = route + "?target=josa993-check&step=verify";
+  const claim = route + "/claim";
+  const requestId = "telegram:123:456:10";
+  const fields = {
+    channel: "telegram", chat: "telegram:private", scope: { targets: [target], steps: [step] },
+    request_id: requestId, msg_ref: "telegram:123:11", question: "Verify the temporary test marker?",
+    taken_by: "hermes-cloud", asked_by: "hermes-cloud", words: "yes", kind: "typed",
+  };
+  const record = signed(fields);
+  const body = { id: fixture.id, sig: record.sig, target, step };
+
+  assert.equal((await send(exact)).status, 503);
+  Object.assign(scopedEnv, { OWNER_APPROVAL_ENABLED: "true" });
+  assert.equal((await send(exact)).status, 503);
+  Object.assign(scopedEnv, {
+    APPROVAL_CLAIM_KEYS: JSON.stringify({ [target]: createHash("sha256").update(claimKey).digest("hex") }),
+  });
+  Object.assign(scopedEnv, {
+    OWNER_APPROVAL_RECIPIENT_TOKEN: claimKey,
+  });
+  assert.equal((await send(exact, undefined, claimKey)).status, 503);
+  assert.equal((await send(claim, body, claimKey, claimKey)).status, 503);
+  Object.assign(scopedEnv, { OWNER_APPROVAL_RECIPIENT_TOKEN: token });
+  // Even a populated shared D1 must not become an authority or fallback.
+  assert.equal((await oldHub(route, record)).status, 201);
+  assert.equal((await send(exact)).status, 503);
+  const db = new DatabaseSync(":memory:");
+  const sql = { exec(query: string, ...args: (string | number)[]) {
+    const rows = db.prepare(query).all(...args);
+    return { toArray: () => rows };
+  } } as unknown as SqlStorage;
+  const ctx = { id: { equals: (name: string) => name === target }, storage: { sql } } as unknown as DurableObjectState;
+  let state = new OwnerApprovalState(ctx, scopedEnv);
+  db.prepare("INSERT INTO owner_poll VALUES (1, 0, 0, ?)").run(now);
+  Object.assign(scopedEnv, {
+    OWNER_APPROVAL_BOT_ID: "123", OWNER_APPROVAL_CHAT_ID: "456",
+    OWNER_APPROVAL_STATE: { idFromName: (name: string) => name, get: () => state },
+  });
+  assert.deepEqual(await (await send(exact)).json(), { records: [], declines: [] });
+  Object.assign(scopedEnv, { OWNER_APPROVAL_RECIPIENT_TOKEN: claimKey });
+  assert.equal((await send(exact, undefined, claimKey)).status, 503);
+  Object.assign(scopedEnv, { OWNER_APPROVAL_RECIPIENT_TOKEN: token });
+  const wrong = new OwnerApprovalState({ ...ctx, id: { equals: () => false } } as unknown as DurableObjectState, scopedEnv);
+  assert.equal((await wrong.fetch(new Request(origin + exact, { headers: { authorization: "Bearer " + token } }))).status, 503);
+  assert.equal((await send(exact, undefined, env.EDGE_HUB_TOKEN)).status, 401);
+  assert.equal((await send(route, record)).status, 404);
+  assert.equal((await send(refusalRoute, { agent: "codex", reason: "policy" })).status, 404);
+  assert.equal((await send(exact + "&target=other")).status, 403);
+  assert.equal((await send(exact.replace("step=verify", "step=other"))).status, 403);
+  for (const hub of ["https://edge.joshsimpson.me", "https://hub.joshsimpson.me", "https://hub.joshsimpson.me.:8443"]) {
+    Object.assign(scopedEnv, { OWNER_APPROVAL_ORIGIN: hub });
+    assert.equal((await send(hub + exact)).status, 404);
+  }
+  Object.assign(scopedEnv, { OWNER_APPROVAL_ORIGIN: origin });
+  assert.equal((await send("http://owner-approval.fixture.invalid" + exact)).status, 404);
+  assert.equal((await send(claim, { ...body, target: "other" })).status, 403);
+  assert.equal((await send(claim, { ...body, step: "other" })).status, 403);
+
+  const store = (rec: typeof record, id = rec.request_id) => storeOwnerDecision(sql, scopedEnv, id, rec);
+  const denied = signed({ ...fields, kind: "owner_declined", words: "No", id: "denial",
+    request_id: "telegram:123:456:20", msg_ref: "telegram:123:21" });
+  assert.equal((await oldHub(route, denied)).status, 403);
+  assert.equal(await store(denied, requestId), false);
+  assert.equal(await store({ ...denied, words: "Decline" }), false);
+  assert.equal(await store(signed({ ...fields, kind: "owner_declined", words: "maybe" })), false);
+  assert.equal(await store(signed({ ...fields, words: "No" })), false);
+  assert.equal(await store(signed({ ...fields, question: "Other?" })), false);
+  assert.equal(await store(signed({ ...fields, request_id: "telegram:123:457:10" })), false);
+  assert.equal(await store(signed({ ...fields, msg_ref: "telegram:124:11" })), false);
+  assert.equal(await store(signed({ ...fields, asked_by: "codex" })), false);
+  assert.equal(await store(signed({ ...fields, expires_at: "2030-01-01T00:09:00Z" })), false);
+  assert.equal(await store(denied), true);
+  withdrawOwnerDecision(sql, denied.request_id); // A decline is terminal, even across later withdrawal.
+  const reversed = signed({ ...fields, request_id: denied.request_id, msg_ref: "telegram:123:22", id: "reversed" });
+  assert.equal(await store(reversed), false);
+  assert.deepEqual(await (await send(exact)).json(), { records: [], declines: [denied] });
+  assert.equal((await send(claim, { ...body, id: denied.id, sig: denied.sig })).status, 409);
+  const early = signed({ ...fields, request_id: "telegram:123:456:30", msg_ref: "telegram:123:31", id: "early" });
+  withdrawOwnerDecision(sql, early.request_id);
+  assert.equal(await store(early), false);
+  const withdrawn = signed({ ...fields, request_id: "telegram:123:456:40", msg_ref: "telegram:123:41", id: "withdrawn" });
+  assert.equal(await store(withdrawn), true);
+  withdrawOwnerDecision(sql, withdrawn.request_id);
+  assert.equal((await send(claim, { ...body, id: withdrawn.id, sig: withdrawn.sig })).status, 409);
+
+  const later = { ...fields, request_id: "telegram:123:456:60" };
+  const beforeDecline = signed({ ...later, id: "yes-60", msg_ref: "telegram:123:61" });
+  const laterDecline = signed({ ...later, id: "no-60", msg_ref: "telegram:123:62", kind: "owner_declined", words: "No" });
+  assert.equal(await store(beforeDecline), true);
+  assert.equal(await store(laterDecline), true);
+  assert.equal(await store(laterDecline), false);
+  assert.equal((await send(claim, { ...body, id: beforeDecline.id, sig: beforeDecline.sig })).status, 409);
+  const withdrawal = db.prepare("SELECT withdrawal_record FROM decisions WHERE request_id = ?").get(later.request_id);
+  assert.deepEqual(JSON.parse(String(withdrawal?.withdrawal_record)), laterDecline);
+  assert.deepEqual(await (await send(exact)).json(), { records: [], declines: [denied] });
+
+  assert.equal(await store(record), true);
+  assert.deepEqual(await (await send(exact)).json(), { records: [record], declines: [denied] });
+  assert.equal((await send(claim, body, env.EDGE_HUB_TOKEN, claimKey)).status, 401);
+  assert.equal((await send(claim, body, token, "wrong-key")).status, 403);
+  const outcomes = await Promise.all(Array.from({ length: 12 }, () => send(claim, body)));
+  assert.equal(outcomes.filter(r => r.status === 201).length, 1);
+  assert.equal(outcomes.filter(r => r.status === 409).length, 11);
+  assert.deepEqual(await outcomes.find(r => r.status === 201)?.json(), { claimed: true, id: body.id });
+  state = new OwnerApprovalState(ctx, scopedEnv);
+  assert.equal((await send(claim, body)).status, 409);
+  assert.equal(await store(reversed), false);
+  assert.deepEqual(await (await send(exact)).json(), { records: [], declines: [denied] });
+
+  const race = { ...fields, request_id: "telegram:123:456:50" };
+  const contenders = [
+    signed({ ...race, id: "yes-50", msg_ref: "telegram:123:51" }),
+    signed({ ...race, id: "no-50", msg_ref: "telegram:123:52", words: "decline", kind: "owner_declined" }),
+  ];
+  const results = await Promise.all(contenders.map(rec => store(rec)));
+  assert.equal(results[1], true);
+  assert.equal((await send(claim, { ...body, id: contenders[0].id, sig: contenders[0].sig })).status, 409);
+  for (const rec of contenders) assert.equal(await store(rec), false);
+  db.close();
+});

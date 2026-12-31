@@ -646,8 +646,8 @@ export class Declined extends Error {
   constructor(code: string) { super(code); this.code = code; }
 }
 
-/** check_event for Telegram. Returns "low" | "hard_line" or throws Declined. */
-export function checkTelegramEvent(ev: OwnerEvent, ask: Ask, ownerIds: Set<string>, nowMs: number): "low" | "hard_line" {
+/** Source and freshness checks shared by approvals and explicit refusals. */
+export function checkTelegramSource(ev: OwnerEvent, ask: Ask, ownerIds: Set<string>, nowMs: number): void {
   if (ev.inbound === false) throw new Declined("not-inbound");
   if (ev.forwarded) throw new Declined("forwarded");
   if (ev.viaBot) throw new Declined("bot-author");
@@ -670,6 +670,11 @@ export function checkTelegramEvent(ev: OwnerEvent, ask: Ask, ownerIds: Set<strin
   }
   if (ESTOP_RE.test(ev.text) || ask.step === "estop-release" ||
       ownerOnly([ev.text, ask.question], [ask.target, ask.step])) throw new Declined("estop-josh-only");
+}
+
+/** check_event for Telegram. Returns "low" | "hard_line" or throws Declined. */
+export function checkTelegramEvent(ev: OwnerEvent, ask: Ask, ownerIds: Set<string>, nowMs: number): "low" | "hard_line" {
+  checkTelegramSource(ev, ask, ownerIds, nowMs);
   // Typed permission is not a skeleton key for force-push, admin merge, or a push straight to main.
   if (EXPLICIT_GRANT_RE.test(norm(ev.text)) && dangerousGitAsk(ask, ev.text)) throw new Declined("not-affirmative");
   const hard = hardLineOf(ask);

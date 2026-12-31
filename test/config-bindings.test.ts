@@ -4,6 +4,8 @@ import path from "node:path";
 import { describe, it } from "node:test";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
+const OWNER_BOUNDARY_FILE = "ownerApprovalBoundary.ts";
+const OWNER_WORKER_FILES = new Set([OWNER_BOUNDARY_FILE, "ownerApprovalPoller.ts"]);
 
 const OTHER_WORKER_BINDINGS = new Set<string>([
   // Separate notary worker (src/notaryWorker.ts).
@@ -98,9 +100,10 @@ function parseConfigBindings(envBlock: string): Set<string> {
   return keys;
 }
 
-function parseEnvInterfaceFields(typesText: string): Set<string> {
-  const match = /export interface Env \{([\s\S]*?)\n\}/.exec(typesText);
-  assert.ok(match, "src/types.ts must export interface Env");
+function parseEnvInterfaceFields(typesText: string, name: string): Set<string> {
+  const pattern = new RegExp(`export interface ${name}(?: extends Env)? \\{([\\s\\S]*?)\\n\\}`);
+  const match = pattern.exec(typesText);
+  assert.ok(match, `Expected exported environment interface ${name}`);
   const fields = new Set<string>();
   for (const m of match[1].matchAll(/^\s*([A-Z][A-Z0-9_]*)\??\s*:/gm)) {
     fields.add(m[1]);
@@ -129,7 +132,11 @@ describe("F1 cloudflare.config.ts binding drift checks", () => {
   const typesText = fs.readFileSync(path.join(ROOT, "src/types.ts"), "utf8");
   const envBlock = extractConfigEnvBlock(configText);
   const configBindings = parseConfigBindings(envBlock);
-  const envFields = parseEnvInterfaceFields(typesText);
+  const envFields = parseEnvInterfaceFields(typesText, "Env");
+  const ownerEnvFields = parseEnvInterfaceFields(
+    fs.readFileSync(path.join(ROOT, "src", OWNER_BOUNDARY_FILE), "utf8"),
+    "OwnerBoundaryEnv",
+  );
   const usedRefs = scanSrcEnvRefs();
 
   it("declares all live secret bindings as empty bindings.secret() references with no hardcoded values", () => {
@@ -157,6 +164,7 @@ describe("F1 cloudflare.config.ts binding drift checks", () => {
     const undeclared: string[] = [];
     const missingFromEnvType: string[] = [];
     for (const [name, files] of [...usedRefs.entries()].sort()) {
+      if (ownerEnvFields.has(name) && files.every((file) => OWNER_WORKER_FILES.has(file))) continue;
       if (!envFields.has(name) && !OTHER_WORKER_BINDINGS.has(name)) {
         missingFromEnvType.push(`${name} (${files.join(", ")})`);
       }
@@ -166,6 +174,13 @@ describe("F1 cloudflare.config.ts binding drift checks", () => {
     }
     assert.deepEqual(missingFromEnvType, [], `env.<NAME> missing from src/types.ts Env: ${missingFromEnvType.join("; ")}`);
     assert.deepEqual(undeclared, [], `env.<NAME> missing from cloudflare.config.ts and allowlist: ${undeclared.join("; ")}`);
+  });
+
+  it("keeps owner approval Worker bindings out of the shared hub", () => {
+    for (const name of ownerEnvFields) {
+      assert.ok(!envFields.has(name), `${name} must stay out of the shared Env`);
+      assert.ok(!configBindings.has(name), `${name} must stay out of cloudflare.config.ts`);
+    }
   });
 
   it("declares every cloudflare.config.ts binding in src/types.ts Env and keeps allowlist free of stale entries", () => {
