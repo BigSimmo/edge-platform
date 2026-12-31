@@ -45,7 +45,7 @@ export async function saveAgentAnswers(env: Env, report: HealthReport, nowMs = D
   const rows = report.agents.items.map(workOf);
   const pc = { on: report.pcOn === true, off: report.pcOff === true, since: report.pcOffSince ?? null };
   // What the page shows as each agent's state. A new run time alone isn't worth a write.
-  const shown = (r: AgentWork[] | undefined, p: AgentAnswers["pc"]) => JSON.stringify([(r ?? []).map((x) => [x.name, x.state]), p]);
+  const shown = (r: AgentWork[] | undefined, p: AgentAnswers["pc"]) => JSON.stringify([(r ?? []).map((x) => [x.name, x.state, x.active_at]), p]);
   if (prev?.rows && nowMs - prev.at < REFRESH_MS && JSON.stringify(prev.agents) === JSON.stringify(agents) && shown(prev.rows, prev.pc) === shown(rows, pc)) return;
   await env.OAUTH_KV.put(KEY, JSON.stringify({ at: nowMs, agents, rows, pc } satisfies AgentAnswers));
 }

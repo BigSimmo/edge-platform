@@ -27,7 +27,8 @@ export interface RosterInput {
   talk: SwitchboardAgentsView | null;
   checkins: ReadonlyArray<{ agent: string; kind: string; observed: string; last_seen_at: string }>;
   monitors: ReadonlyArray<{ target: string; status: string }>;
-  stopped: readonly string[];
+  /** Agents stopped one by one, "all" while everything is stopped, or null when the stops can't be read. */
+  stopped: readonly string[] | "all" | null;
   nowMs: number;
 }
 
@@ -48,7 +49,7 @@ export function agentRoster(input: RosterInput): { as_of: string; pc: "on" | "of
   const out = new Map(input.out.map((o) => [rosterKey(o.agent), o]));
   const talks = new Map((talk && !talk.stale ? talk.agents : []).map((a) => [rosterKey(a.id), a]));
   const checkins = new Map(input.checkins.filter((c) => c.kind === "agent").map((c) => [rosterKey(c.agent), c]));
-  const stopped = new Set(input.stopped.map(rosterKey));
+  const stopped = new Set(Array.isArray(input.stopped) ? input.stopped.map(rosterKey) : []);
   const monitors = new Map(input.monitors.map((m) => [m.target, m.status]));
   const known = new Map<string, { id: string; name: string; place: string | null }>();
   for (const a of input.agents) if (!known.has(rosterKey(a.id))) known.set(rosterKey(a.id), { id: a.id, name: a.name ?? a.id, place: a.place ?? null });
@@ -68,15 +69,18 @@ export function agentRoster(input: RosterInput): { as_of: string; pc: "on" | "of
       id: a.id, name: a.name, place: a.place, state, since, until,
       seen: seenMs ? new Date(seenMs).toISOString() : null, tracked: Boolean(w || t || c),
     });
-    if (stopped.has(k)) return make("stopped");
+    if (input.stopped === "all" || stopped.has(k)) return make("stopped");
     if (w?.state === "paused") return make("paused");
     if (credit) return make("out", credit.since, credit.until);
+    // Set aside on purpose, with no usage problem on record.
+    if (w?.state === "parked") return make("paused");
     if (refused === "limited") return make("out", t!.tried_at);
     if (a.place === "PC" && pc === "off") return make("offline", answers?.pc?.since ?? null);
     if (MACHINE[k] && monitors.get(MACHINE[k]) === "down") return make("offline");
     if (refused === "signed out") return make("signed_out", t!.tried_at);
     if (w?.state === "error") return make("error");
     if (w?.state === "waiting") return make("waiting");
+    if (input.stopped === null) return make("unknown");
     if (w?.state === "running") return make("working");
     return make(seenMs && nowMs - seenMs <= SEEN_MS ? "idle" : "unknown");
   });

@@ -48,6 +48,9 @@ describe("every agent has one measured state", () => {
   });
   it("puts a stop first, leaves out the Switchboard key holder, and knows nothing without data", () => {
     assert.equal(roster([work("codex", "running")], { stopped: ["codex"] })("codex")!.state, "stopped");
+    assert.equal(roster([work("codex", "running")], { stopped: "all" })("codex")!.state, "stopped");
+    assert.equal(roster([work("codex", "running")], { stopped: null })("codex")!.state, "unknown");
+    assert.equal(roster([work("grokbot", "parked")])("grokbot")!.state, "paused");
     assert.equal(roster([work("switchboard", "paused")])("switchboard"), undefined);
     const s = roster([], { answers: null, talk: null });
     assert.ok(["codex", "hermes-cloud", "grokbot"].every((id) => s(id)!.state === "unknown"));

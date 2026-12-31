@@ -927,7 +927,7 @@ export async function handleHubRoute(request: Request, env: Env, url: URL, auth:
       agent_roster: agentRoster({
         agents: registry.agents, answers, out: summary.credits.out, talk: talkers.value,
         checkins: summary.tiles.agents.items, monitors: summary.tiles.monitors.items,
-        stopped: (stops.value?.agents ?? []).map((a) => a.agent), nowMs,
+        stopped: summary.tiles.estop.stopped ? "all" : stops.value?.ok && !stops.value.corrupt ? stops.value.agents.map((a) => a.agent) : null, nowMs,
       }),
     }, 200, { "cache-control": "no-store" });
   }
