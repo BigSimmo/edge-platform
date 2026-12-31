@@ -795,14 +795,16 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
         try {
           const reply = await withTimeout(bridgePost("/api/mail/search/hub", { query: args.query, limit: Math.min(args.limit, 25) }, true), PC_DOOR_WAIT_MS);
           if (!isRecord(reply) || !Array.isArray(reply.results)) throw new Error("Personal mail search unavailable");
-          if (reply.workMailExcluded !== true) throw new SourceUnavailableError("Personal mail screening unavailable");
+          // The PC doesn't say it left WA Health mail out, so its rows are never shown; the online mailboxes do say so.
+          if (reply.workMailExcluded !== true) throw new PcSourceUnavailableError("Personal mail screening unavailable");
           return headings(reply.results);
         } catch (err) {
           // The PC's refusal stands. Only a PC that did not answer is made up for online, and never for WA Health mail.
           if (!(err instanceof PcDoorDownError || err instanceof SearchTimeoutError) || !env.GATEWAY_READS) throw err;
           if (await isGatewayEstopOn(env)) throw new SourceUnavailableError("ESTOP is on");
           const found = await askGatewaySearch(env.GATEWAY_READS.searchMail({ query: args.query }), true);
-          notes.mail_personal = "Your PC didn't answer, so this searched your online mailboxes. WA Health mail wasn't searched." +
+          notes.mail_personal = (err instanceof PcSourceUnavailableError ? "This searched your online mailboxes." : "Your PC didn't answer, so this searched your online mailboxes.") +
+            " WA Health mail wasn't searched." +
             (found.partial ? " Some matching mail may be missing." : "");
           return headings(found.rows);
         }

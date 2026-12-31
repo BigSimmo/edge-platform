@@ -28,7 +28,7 @@ import { checkStoreSendPatientData, jsonResponse, parseBoundedJsonObject, redact
 import { ensureOpsSchema } from "./opsDb";
 import { getHubState } from "./state";
 import { listOpenIncidents } from "./incidents";
-import { MONITOR_MAX_AGE_MS, observedMonitorStatus } from "./monitorStatus";
+import { monitorMaxAgeMs, observedMonitorStatus } from "./monitorStatus";
 import { agentWorkView, readAgentAnswers, withAnswer } from "./agentAnswers";
 import { AgentCredits } from "./agentCredits";
 import { oldestWaitingWork, readQueueBacklog } from "./health";
@@ -447,7 +447,7 @@ export async function buildHubSummary(env: Env, nowMs = Date.now(), owner = fals
   };
 
   const connItems = [
-    ...monitorItems.map((m) => ({ name: m.target, source: "monitor", impact: m.impact, via: "edge monitor", lane: "system", status: m.status === "up" ? "ok" : m.status === "stale" || m.status === "unknown" ? "stale" : m.status === "degraded" ? "warn" : "fail", as_of: m.last_checked_at, heartbeat_expires_at: m.last_checked_at ? Date.parse(m.last_checked_at) + MONITOR_MAX_AGE_MS : null })),
+    ...monitorItems.map((m) => ({ name: m.target, source: "monitor", impact: m.impact, via: "edge monitor", lane: "system", status: m.status === "up" ? "ok" : m.status === "stale" || m.status === "unknown" ? "stale" : m.status === "degraded" ? "warn" : "fail", as_of: m.last_checked_at, heartbeat_expires_at: m.last_checked_at ? Date.parse(m.last_checked_at) + monitorMaxAgeMs(m.target) : null })),
     ...connectionCheckins.map((c) => ({ name: c.agent, source: "checkin", impact: impactFor(c.agent), via: c.host ?? "check-in", lane: c.lane, status: c.observed, as_of: c.last_seen_at, heartbeat_expires_at: c.heartbeat_expires_at })),
   ];
   const connections: Tile & { items: typeof connItems; ok_count: number } = {

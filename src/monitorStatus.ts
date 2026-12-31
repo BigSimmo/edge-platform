@@ -25,6 +25,26 @@ export function classifyMonitor(
 // reporting a result older than three scheduled cycles as current.
 export const MONITOR_MAX_AGE_MS = 3 * 5 * 60_000;
 
+/** Each of these searches costs money, so it runs every four hours. Its last result stands, with its real time, in between. */
+export const PAID_CHECKS: ReadonlySet<string> = new Set(["clinical-rag-public-search", "clinical-rag-private-search"]);
+const PAID_CHECK_EVERY_MS = 4 * 3_600_000;
+const PAID_CHECK_WHILE_DOWN_MS = 3_600_000;
+/** The five-minute schedule never lands on the exact second. */
+const SCHEDULE_SLACK_MS = 2 * 60_000;
+
+/** Is a paid check due? A first failure is retried at the next run; one that failed again is tried hourly until it recovers. */
+export function paidCheckDue(row: MonitorRow | undefined, nowMs: number): boolean {
+  const age = row ? nowMs - Date.parse(row.last_checked_at) : NaN;
+  if (!row || !(age >= 0)) return true;
+  if (!row.last_ok && row.consecutive_failures < 2) return true;
+  return age >= (row.last_ok ? PAID_CHECK_EVERY_MS : PAID_CHECK_WHILE_DOWN_MS) - SCHEDULE_SLACK_MS;
+}
+
+/** How old a result may be before it says nothing about now. */
+export function monitorMaxAgeMs(target?: string): number {
+  return MONITOR_MAX_AGE_MS + (target && PAID_CHECKS.has(target) ? PAID_CHECK_EVERY_MS : 0);
+}
+
 export const RETIRED_MONITOR_TARGETS: ReadonlySet<string> = new Set([
   "crosswalk-relay",
   "openclaw-crosswalk-relay",
@@ -44,5 +64,5 @@ export function observedMonitorStatus(
   if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(row.last_checked_at)) return "unknown";
   const age = nowMs - Date.parse(row.last_checked_at);
   if (!Number.isFinite(age) || age < 0) return "unknown";
-  return age > MONITOR_MAX_AGE_MS ? "stale" : classifyMonitor(row);
+  return age > monitorMaxAgeMs(row.target) ? "stale" : classifyMonitor(row);
 }
