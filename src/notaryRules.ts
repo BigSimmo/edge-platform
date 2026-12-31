@@ -13,7 +13,9 @@ const STOP_OR_FILTER_RE = /stop|halt|brake|filter|mask|scrub|phi|patient|mrn|med
 export function recordTtlMs(risk: "low" | "hard_line", ask: Pick<Ask, "hardLine" | "target" | "step" | "question">, words: string): number {
   const text = norm(`${ask.target} ${ask.step} ${ask.question}`).replace(/ /g, "");
   const command = ["send-email", "admin-run"].includes(ask.step) || /^cmd:[0-9a-f]{64}$/.test(ask.step);
-  const short = command || !/[a-z]/.test(norm(words)) || STOP_OR_FILTER_RE.test(text) || ["patient-data", "wa-health-send"].includes(hardLineOf(ask) ?? "");
+  // His typed words must be the yes by themselves: with every emoji taken out, "\u{1F44D} thanks" says nothing.
+  const typed = withoutCourtesy(String(words ?? "").replace(POS_EMOJI_RE, " "), ask, risk === "hard_line");
+  const short = command || !affirmative(typed, `${ask.target} ${ask.step}`) || STOP_OR_FILTER_RE.test(text) || ["patient-data", "wa-health-send"].includes(hardLineOf(ask) ?? "");
   return short ? (risk === "hard_line" ? HARD_TTL_MS : LOW_TTL_MS) : RECORD_TTL_MS;
 }
 export const SKEW_MS = 5 * 60_000;
