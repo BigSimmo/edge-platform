@@ -54,6 +54,12 @@ describe("system map", () => {
     assert.equal(got.withheld, 1);
     assert.ok(!JSON.stringify(got).includes(TOKEN));
   });
+  it("checks the whole text before cutting it to length", () => {
+    const got = validateHubMap(map({ zones: [{ side: "Home", zone: "Shed", parts: [part({ name: "x".repeat(70) + " " + TOKEN })] }] }))!;
+    assert.equal(got.withheld, 1);
+    assert.ok(!got.zones[0]!.parts[0]!.name.includes(TOKEN.slice(0, 8)));
+    assert.ok(got.zones[0]!.parts[0]!.name.length <= 80);
+  });
   it("reads one fixed address with the read-only key and saves the result", async () => {
     const { env, saved } = setup();
     await refreshHubMap(env, NOW);

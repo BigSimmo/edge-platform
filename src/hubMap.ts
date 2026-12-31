@@ -47,10 +47,11 @@ export function validateHubMap(raw: unknown): MapData | null {
   let withheld = 0;
   const text = (v: unknown, max: number): string => {
     if (typeof v !== "string") return "";
-    const clean = v.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max);
+    const clean = v.replace(/[\u0000-\u001f\u007f]/g, " ").trim();
+    // Screened whole, then cut: a cut first could hide the end of a key, or the words that mark patient details.
     const safe = guardText(clean, HUB_MAP_WITHHELD);
     if (safe !== clean) withheld += 1;
-    return safe;
+    return safe.slice(0, max);
   };
   const texts = (v: unknown, max: number, len: number) => arr(v, max).map((x) => text(x, len)).filter(Boolean);
   const pick = (v: unknown, set: Set<string>, other: string) => (typeof v === "string" && set.has(v) ? v : other);
