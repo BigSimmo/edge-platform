@@ -516,17 +516,32 @@ const CORE_BSB_RE = /\bBSB\s*(?:(?:no\.?|number|#)\s*)?(?:[:#-]\s*)?\d{3}[- ]?\d
 const CORE_ACCOUNT_RE = /\b(?:bank\s+)?(?:account|acct|a\/c)\s*(?:no\.?|num(?:ber)?|#)\s*(?:[:#-]\s*)?\d(?:[ -]?\d){5,11}\b/gi;
 const CORE_IBAN_RE = /\bIBAN\s*(?:[:#-]\s*)?[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){2,7}(?:\s?[A-Z0-9]{1,4})?\b/gi;
 const CORE_TFN_RE = /\b(?:TFN|tax\s+file\s+(?:no\.?|num(?:ber)?|#))\s*(?:is\s+)?(?:[:#-]\s*)?\d{3}[ -]?\d{3}[ -]?\d{2,3}\b/gi;
-const CORE_MEDICARE_RE = /\bmedicare(?:\s*(?:card|no\.?|num(?:ber)?|#|id))*\s*(?:is\s+)?(?:[:#-]\s*)?[2-6]\d{3}[ -]?\d{5}[ -]?\d(?:[ /-]?\d)?\b/gi;
+const ID_WS = '[ \\t\\r\\n\\u00a0\\u2000-\\u200a\\u202f\\u3000]';
+const ID_GAP = '[ \\t\\u00a0\\u2000-\\u200a\\u202f\\u2010-\\u2015\\u2212-]';
+const ID_SPACE = '[ \\t\\u00a0\\u2000-\\u200a\\u202f]';
+const ID_JOIN = `${ID_GAP}{1,3}`;
+const ID_UNIT =
+  '(?:mg|mcg|micrograms?|milligrams?|grams?|\\u00b5g|\\u03bcg|\\u039cg|ug|kg|ml|mls|mmol|umol|units?|iu|tabs?|tablets?|caps?|capsules?|puffs?|drops?|doses?|ampoules?|' +
+  'hrs?|hours?|hourly|mins?|minutes?|days?|weeks?|wks?|months?|mths?|years?|yrs?|yo|times|nocte|mane|nightly|daily|weekly|bd|tds|qid|prn)(?![A-Za-z])';
+const ID_DOSE =
+  `(?:\\d{1,5}(?:[.,]\\d{1,3})?(?:${ID_WS}{0,2}(?:[\\u2010-\\u2015\\u2212-]|to)${ID_WS}{0,2}\\d{1,5}(?:\\.\\d{1,3})?)?${ID_WS}{0,2}(?:${ID_UNIT}|%)` +
+  `|\\d{1,2}(?:[:.]\\d{1,2})?${ID_WS}{0,2}(?:g|l|am|pm)(?![A-Za-z]))`;
+// Where a Medicare number stops: its last digit (the person's place on the card) may follow a space, but a figure that starts
+// a dose ("1 2.5 mg", "1 5 or 10 mg", "1 1/2 tablets") is the dose, and is never taken as part of the number.
+const MEDICARE_NEXT_DOSE = `(?:${ID_DOSE}|\\d+[.,]\\d|(?:\\d{1,2}[ ])?\\d/\\d|\\d+[ ]?(?:or|and|to)[ ]?${ID_DOSE})`;
+const MEDICARE_LAST = `(?:\\d|[ /-](?!${MEDICARE_NEXT_DOSE})\\d)?`;
+const withMedicareLast = (re) => new RegExp(re.source.replace('LAST', MEDICARE_LAST), re.flags);
+const CORE_MEDICARE_RE = withMedicareLast(/\bmedicare(?:\s*(?:card|no\.?|num(?:ber)?|#|id))*\s*(?:is\s+)?(?:[:#-]\s*)?[2-6]\d{3}[ .-]?\d{5}[ .-]?\dLAST\b/gi);
 // The same two numbers as a JSON key and value (`"tfn":"..."`, `"medicareNumber": 2...`), plain or escaped. Whole keys
 // only, so ids, counts and item codes under other names (`medicare_item`, `tfn_valid`) pass. The key's two quotes must
 // be the same kind, and both plain or both escaped: in `"note \"tfn":` the first belongs to another key's text. A list is taken whole
 // when any item is such a number, so masking it leaves nothing behind.
 const CORE_TFN_JSON_RE = /(?:(?<=")(?<!\\")(?:tfn|tax[ _-]?file[ _-]?(?:number|num|no))"|(?<=')(?<!\\')(?:tfn|tax[ _-]?file[ _-]?(?:number|num|no))'|(?<=\\")(?:tfn|tax[ _-]?file[ _-]?(?:number|num|no))\\"|(?<=\\')(?:tfn|tax[ _-]?file[ _-]?(?:number|num|no))\\')\s*:\s*(?:\\?["'][\s\u00a0]*)?\d{3}[ -]?\d{3}[ -]?\d{2,3}(?![\dA-Za-z.-])/gi;
-const CORE_MEDICARE_JSON_RE = /(?:(?<=")(?<!\\")medicare(?:[ _-]?card)?(?:[ _-]?(?:number|num|no|id))?"|(?<=')(?<!\\')medicare(?:[ _-]?card)?(?:[ _-]?(?:number|num|no|id))?'|(?<=\\")medicare(?:[ _-]?card)?(?:[ _-]?(?:number|num|no|id))?\\"|(?<=\\')medicare(?:[ _-]?card)?(?:[ _-]?(?:number|num|no|id))?\\')\s*:\s*(?:\\?["'][\s\u00a0]*)?[2-6]\d{3}[ -]?\d{5}[ -]?\d(?:[ /-]?\d)?(?![\dA-Za-z.-])/gi;
+const CORE_MEDICARE_JSON_RE = withMedicareLast(/(?:(?<=")(?<!\\")medicare(?:[ _-]?card)?(?:[ _-]?(?:number|num|no|id))?"|(?<=')(?<!\\')medicare(?:[ _-]?card)?(?:[ _-]?(?:number|num|no|id))?'|(?<=\\")medicare(?:[ _-]?card)?(?:[ _-]?(?:number|num|no|id))?\\"|(?<=\\')medicare(?:[ _-]?card)?(?:[ _-]?(?:number|num|no|id))?\\')\s*:\s*(?:\\?["'][\s\u00a0]*)?[2-6]\d{3}[ .-]?\d{5}[ .-]?\dLAST(?![\dA-Za-z.-])/gi);
 const CORE_TFN_JSON_LIST_RE = /(?:(?<=")(?<!\\")(?:tfn|tax[ _-]?file[ _-]?(?:number|num|no))"|(?<=')(?<!\\')(?:tfn|tax[ _-]?file[ _-]?(?:number|num|no))'|(?<=\\")(?:tfn|tax[ _-]?file[ _-]?(?:number|num|no))\\"|(?<=\\')(?:tfn|tax[ _-]?file[ _-]?(?:number|num|no))\\')\s*:\s*\[/gi;
 const CORE_MEDICARE_JSON_LIST_RE = /(?:(?<=")(?<!\\")medicare(?:[ _-]?card)?(?:[ _-]?(?:number|num|no|id))?"|(?<=')(?<!\\')medicare(?:[ _-]?card)?(?:[ _-]?(?:number|num|no|id))?'|(?<=\\")medicare(?:[ _-]?card)?(?:[ _-]?(?:number|num|no|id))?\\"|(?<=\\')medicare(?:[ _-]?card)?(?:[ _-]?(?:number|num|no|id))?\\')\s*:\s*\[/gi;
 const CORE_TFN_ITEM_RE = /[\[,]\s*(?:\\?["'][\s\u00a0]*)?\d{3}[ -]?\d{3}[ -]?\d{2,3}(?![\dA-Za-z.-])/i;
-const CORE_MEDICARE_ITEM_RE = /[\[,]\s*(?:\\?["'][\s\u00a0]*)?[2-6]\d{3}[ -]?\d{5}[ -]?\d(?:[ /-]?\d)?(?![\dA-Za-z.-])/i;
+const CORE_MEDICARE_ITEM_RE = withMedicareLast(/[\[,]\s*(?:\\?["'][\s\u00a0]*)?[2-6]\d{3}[ .-]?\d{5}[ .-]?\dLAST(?![\dA-Za-z.-])/i);
 const CORE_PASSPORT_RE = /\bpassport(?:\s*(?:no\.?|num(?:ber)?|#|id))*\s*(?:is\s+)?(?:[:#-]\s*)?[A-Z]{1,2}\d{6,8}\b/gi;
 
 function unquote(raw) {
@@ -1059,16 +1074,6 @@ function mapViewSpans(spans, { text, map, ends, decoded = false }, originalLengt
 // The rule is unchanged: a UMRN/MRN beside a likely name is hidden, either one alone passes. The two patterns in
 // sensitive-patterns.json miss some spellings of the number. This block adds those, and stops them before a dose typed
 // straight after. It only ever adds: what the two patterns take in is left exactly as it was. Mirrored in patient_filter.py.
-const ID_WS = '[ \\t\\r\\n\\u00a0\\u2000-\\u200a\\u202f\\u3000]';
-const ID_GAP = '[ \\t\\u00a0\\u2000-\\u200a\\u202f\\u2010-\\u2015\\u2212-]';
-const ID_SPACE = '[ \\t\\u00a0\\u2000-\\u200a\\u202f]';
-const ID_JOIN = `${ID_GAP}{1,3}`;
-const ID_UNIT =
-  '(?:mg|mcg|micrograms?|milligrams?|grams?|\\u00b5g|\\u03bcg|\\u039cg|ug|kg|ml|mls|mmol|umol|units?|iu|tabs?|tablets?|caps?|capsules?|puffs?|drops?|doses?|ampoules?|' +
-  'hrs?|hours?|hourly|mins?|minutes?|days?|weeks?|wks?|months?|mths?|years?|yrs?|yo|times|nocte|mane|nightly|daily|weekly|bd|tds|qid|prn)(?![A-Za-z])';
-const ID_DOSE =
-  `(?:\\d{1,5}(?:[.,]\\d{1,3})?(?:${ID_WS}{0,2}(?:[\\u2010-\\u2015\\u2212-]|to)${ID_WS}{0,2}\\d{1,5}(?:\\.\\d{1,3})?)?${ID_WS}{0,2}(?:${ID_UNIT}|%)` +
-  `|\\d{1,2}(?:[:.]\\d{1,2})?${ID_WS}{0,2}(?:g|l|am|pm)(?![A-Za-z]))`;
 const ID_DOSE_AT_RE = new RegExp(ID_DOSE, 'iy');
 const ID_RANGE_AT_RE = new RegExp(`(\\d+)(?:[.,]\\d{1,3})?${ID_WS}{0,2}(?:[\\u2010-\\u2015\\u2212-]|to)${ID_WS}{0,2}(\\d+)`, 'iy');
 // "5-10 mg" is a dose; "4567 - 5 mg" is the end of the number and then a dose.
@@ -1914,8 +1919,8 @@ const KEYED_NUMBER_KNOWN_RE = /\d(?:[ \t\u00a0\u2000-\u200a\u202f\u2010-\u2013-]
 // Medicare number sit apart, the Medicare number is masked too, not only the name (30 Dec 2026 review).
 const MEDICARE_FIELD_KEY_RE = /^medicare(?:[ _-]?(?:card|number|num|no|id))*$/i;
 const MEDICARE_FIELD_NUMBER_RE = /\d(?:[ \t\u00a0\u2000-\u200a\u202f.\u2010-\u2015\u2212/-]{0,2}\d){8,10}/;
-const MEDICARE_TEXT_NUMBER_RE = /(\bmedicare\b[^\d\n]{0,24})(\d(?:[ \t\u00a0\u2000-\u200a\u202f.\u2010-\u2015\u2212/-]{0,2}\d){8,10})(?!\d)/gi;
-const maskMedicareInText = (s, replacement) => s.replace(MEDICARE_TEXT_NUMBER_RE, (_m, label) => `${label}${replacement}`);
+const MEDICARE_TEXT_NUMBER_RE = withMedicareLast(/(\bmedicare\b[^\d\n]{0,24})(\d(?:[ \t\u00a0\u2000-\u200a\u202f.\u2010-\u2015\u2212/-]{0,2}\d){9}LAST|\d(?:[ \t\u00a0\u2000-\u200a\u202f.\u2010-\u2015\u2212/-]{0,2}\d){8})(?!\d)/gi);
+const maskMedicareInText = (s, replacement) => s.replace(MEDICARE_TEXT_NUMBER_RE, () => replacement);
 // Fields that hold a person's name outright (`patient_name`, `name`, `full_name`, `patient`).
 const NAME_KEY_RE = /^(?:(?:patient|person|client|full|given|first|last|family|sur)[-_ ]?name|name|patient|surname)$/i;
 
@@ -1972,6 +1977,12 @@ function maskNoticeLeaves(value, maskOne, labelledHasNotice, replacement, key = 
   return value;
 }
 
+// True when a name and a Medicare number still sit together once every field that holds both by itself is set aside.
+function medicareAndNameApart(value, opts) {
+  const rest = mapStrings(value, (s) => (checkPatientData(s, opts).reasons.includes(MEDICARE_NAME_REASON) ? '' : s));
+  return checkObjectPatientData(rest, opts).reasons.includes(MEDICARE_NAME_REASON);
+}
+
 // What redactPatientData would mask.
 function patientSpans(text, tier, spec) {
   const res = evaluateText(text, tier, spec);
@@ -2008,10 +2019,12 @@ export function redactObjectPatientData(value, { tier = PATIENT_WRITE_TIER, spec
   // maskNotices (only the cloud mail route asks for it) hides a lone card, bank, tax file, passport or Medicare number
   // first and passes the rest; a patient still found is masked below in what is left. A secret is refused as before.
   let work = value;
+  // A name in one field and a Medicare number in another: hiding the number must not make the name look harmless.
+  const apart = first.reasons.includes(MEDICARE_NAME_REASON) && medicareAndNameApart(value, { tier, spec, switchState: state });
   if (maskNotices && first.notices.length && (maskCore || !first.reasons.includes(CORE_REASONS.secret))) {
     const maskOne = (s) => redactPatientData(s, { tier, spec, replacement, switchState: state, maskNotices: true }).text;
     work = maskNoticeLeaves(value, maskOne, (labelled) => checkPatientData(labelled, { tier, spec, switchState: state }).notices.length > 0, replacement);
-    if (!checkObjectPatientData(work, { tier, spec, switchState: state }).blocked) return { value: work, changed: true, blocked: false, reasons: first.reasons };
+    if (!apart && !checkObjectPatientData(work, { tier, spec, switchState: state }).blocked) return { value: work, changed: true, blocked: false, reasons: first.reasons };
   }
   // Only a UMRN/MRN next to a name is masked; a secret, card, bank or ID number is refused (19 Dec 2026 core filter).
   // maskCore (internal routes, Josh 19 Dec 2026 20:10 AWST: mask and pass) masks those too; the default still refuses.
@@ -2019,7 +2032,7 @@ export function redactObjectPatientData(value, { tier = PATIENT_WRITE_TIER, spec
   const refusable = first.reasons.filter((r) => !(r === CORE_REASONS.medicare && first.reasons.includes(MEDICARE_NAME_REASON)) && !(maskNotices && NOTICE_REASONS.has(r)));
   if (!maskCore && hasCoreNonPatientReason(refusable)) return { value, changed: false, blocked: true, reasons: first.reasons };
   const resolvedSpec = isValidPatientSpec(spec) ? spec : loadPatientSpec();
-  const known = maskObjectFields(work, tier, knownSpellingsSpec(resolvedSpec), replacement, state, false, maskNotices);
+  const known = maskObjectFields(work, tier, knownSpellingsSpec(resolvedSpec), replacement, state, apart, maskNotices);
   // Refused before the newer spellings were read: still refused.
   if (known.blocked) return { value, changed: false, blocked: true, reasons: first.reasons };
   const { out, blocked } = maskObjectFields(work, tier, resolvedSpec, replacement, state, known.acrossFields, maskNotices);
@@ -2054,6 +2067,7 @@ function maskObjectFields(value, tier, spec, replacement, switchState, acrossFie
   let out = mapStrings(value, (s) => redactPatientData(s, { tier, spec, replacement, switchState, maskNotices }).text);
   let { blocked } = checkObjectPatientData(out, { tier, spec, switchState });
   const across = blocked || acrossFields;
+  const maskBoth = (s) => maskIdentifiers(maskIdentifiers(s, c, replacement, patientSpans(s, tier, spec)), c, replacement);
   if (across) {
     // Pass 2: the name and number sit in different fields (title and body, or `name` and `umrn` keys): mask the
     // numbers, and any field that holds the name outright. A name left in free text with no number beside it is
@@ -2064,9 +2078,9 @@ function maskObjectFields(value, tier, spec, replacement, switchState, acrossFie
       || (MEDICARE_FIELD_KEY_RE.test(key) && MEDICARE_FIELD_NUMBER_RE.test(s))
       ? replacement
       : c.knownOnly
-        ? maskMedicareInText(maskIdentifiers(s, c, replacement), replacement)
+        ? maskIdentifiers(maskMedicareInText(s, replacement), c, replacement)
         // Numbers are looked for in the original text too: masking a name first can take the number's own letter with it.
-        : maskMedicareInText(maskIdentifiers(maskIdentifiers(s, c, replacement, patientSpans(s, tier, spec)), c, replacement), replacement));
+        : maskBoth(maskMedicareInText(s, replacement)));
     ({ blocked } = checkObjectPatientData(out, { tier, spec, switchState }));
   }
   return { out, blocked, acrossFields: across };
