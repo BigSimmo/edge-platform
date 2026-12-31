@@ -6,12 +6,13 @@ export const LOW_TTL_MS = 60 * 60_000;
 export const HARD_TTL_MS = 30 * 60_000;
 /** A typed yes counts for 24 hours from when he sent it (Josh, 31 Dec 2026 20:23 AWST). Verifiers refuse anything longer. */
 export const RECORD_TTL_MS = 24 * 60 * 60_000;
-const STOP_OR_FILTER_RE = /\be stop|\bestop|\bstops?\b|\bhard ?stops?\b|\bfilters?\b|\bpatients?\b|\bphi\b|\bumrn\b|\bsensitive patterns\b/;
+// Matched with every space and sign removed, and wide on purpose: a match only means the earlier, shorter life.
+const STOP_OR_FILTER_RE = /stop|filter|phi|patient|mrn|medicare|sensitive|uploadscan|guardproxy|memoryguard|redact|privacy/;
 /** That change excludes the emergency stop and the patient filter: an ask that mentions either keeps the short life. */
-export function recordTtlMs(risk: "low" | "hard_line", ask: { target: string; step: string; question: string }): number {
-  // camelCase is split first, so "patientFilter.ts" reads as "patient filter ts".
-  const text = norm(`${ask.target} ${ask.step} ${ask.question}`.replace(/([a-z0-9])([A-Z])/g, "$1 $2"));
-  return STOP_OR_FILTER_RE.test(text) ? (risk === "hard_line" ? HARD_TTL_MS : LOW_TTL_MS) : RECORD_TTL_MS;
+export function recordTtlMs(risk: "low" | "hard_line", ask: Pick<Ask, "hardLine" | "target" | "step" | "question">): number {
+  const text = norm(`${ask.target} ${ask.step} ${ask.question}`).replace(/ /g, "");
+  const short = STOP_OR_FILTER_RE.test(text) || ["patient-data", "wa-health-send"].includes(hardLineOf(ask) ?? "");
+  return short ? (risk === "hard_line" ? HARD_TTL_MS : LOW_TTL_MS) : RECORD_TTL_MS;
 }
 export const SKEW_MS = 5 * 60_000;
 // The notary sees an update only when the agent fetches it, so an old yes must not become a fresh record.

@@ -331,7 +331,7 @@ it("never registers an owner-only ask (resume, unpause, ESTOP), including casefo
   assert.equal(parseAsk(echo)?.question, "Note: Approval ref: target=x step=y appears here.");
 });
 
-it("a hard line needs typed words naming the action and lasts 30 minutes", async (t) => {
+it("a hard line needs typed words naming the action and lasts 24 hours", async (t) => {
   t.mock.method(Date, "now", () => T0 + 10_000);
   const hard = "Rotate the paperclip api key?\nApproval ref: target=paperclip-api-key step=rotate";
   let n = setup();
@@ -886,14 +886,15 @@ it("measures MAX_PARSE_BYTES in UTF-8 bytes rather than UTF-16 code units", asyn
 
 it("a yes about the emergency stop or the patient filter keeps its short life; any other lasts 24 hours", async (t) => {
   const HOUR = 60 * 60_000;
-  const ask = (target: string, question = "Go?") => ({ target, step: "deploy", question });
-  for (const x of ["patient-filter", "patientFilter.ts", "phi-guard", "estop-client", "hardstops", "stop-page", "sensitive-patterns"]) {
+  const ask = (target: string, question = "Go?") => ({ target, step: "deploy", question, hardLine: null });
+  for (const x of ["patient-filter", "patientFilter.ts", "phi-guard", "estop-client", "hardstops", "stop-page", "sensitive-patterns", "PHIFilter", "patientfilter", "paperclip-upload-scan", "mrn-mask", "guard-proxy"]) {
     assert.equal(recordTtlMs("low", ask(x)), HOUR, x);
     assert.equal(recordTtlMs("hard_line", ask(x)), HOUR / 2, x);
   }
   assert.equal(recordTtlMs("low", ask("worker", "Change the emergency stop?")), HOUR);
+  assert.equal(recordTtlMs("hard_line", { ...ask("worker"), hardLine: "patient-data" }), HOUR / 2);
   assert.equal(recordTtlMs("low", ask("docling-worker")), 24 * HOUR);
-  assert.equal(recordTtlMs("hard_line", ask("stopwatch-app")), 24 * HOUR);
+  assert.equal(recordTtlMs("hard_line", ask("backup-bucket")), 24 * HOUR);
   t.mock.method(Date, "now", () => T0 + 10_000);
   const n = setup();
   try {
