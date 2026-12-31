@@ -40,6 +40,10 @@ describe("PC library search check", () => {
   it("a slow PC search alone is not the PC being off", () => {
     const sample = (target: string) => ({ target, ok: false, code: 0 });
     assert.deepEqual(pcLinkDown([sample("clinical-rag-search"), sample("clinical-rag-tools")]), []);
-    assert.deepEqual(pcLinkDown([sample("clinical-rag-search"), sample("mail-mcp")]), ["clinical-rag-search", "mail-mcp"]);
+    assert.deepEqual(pcLinkDown([sample("clinical-rag-search"), sample("mail-mcp")]), []);
+    assert.deepEqual(
+      pcLinkDown([sample("clinical-rag"), sample("clinical-rag-search"), sample("mail-mcp")]),
+      ["clinical-rag", "clinical-rag-search", "mail-mcp"],
+    );
   });
 });

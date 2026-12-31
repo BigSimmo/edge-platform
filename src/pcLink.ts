@@ -19,6 +19,8 @@ export interface LinkSample { target: string; ok: boolean; code: number | null |
 export function pcLinkDown(samples: LinkSample[]): string[] {
   const down = samples
     .filter((s) => PC_LINK_TARGETS.has(s.target) && !s.ok && NOTHING_BEHIND.has(s.code ?? -1))
-    .map((s) => s.target);
+    .map((s) => s.target)
+    // A search that runs out of time also has no code. It only means the PC is off when its own service is unreachable too.
+    .filter((target, _i, all) => !target.endsWith("-search") || all.includes(serviceOf(target)));
   return new Set(down.map(serviceOf)).size >= 2 ? down.sort() : [];
 }

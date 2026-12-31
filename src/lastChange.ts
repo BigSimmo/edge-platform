@@ -45,7 +45,7 @@ export async function lastChangeLine(env: Env, key: string, outageAt: number, no
 
 async function lookUp(env: Env, key: string, outageAt: number, nowMs: number): Promise<string> {
   try {
-    const id = key.slice(key.indexOf(":") + 1).replace(/-tools$/, "");
+    const id = key.slice(key.indexOf(":") + 1).replace(/-(?:tools|search)$/, "");
     const src = Object.prototype.hasOwnProperty.call(SOURCES, id) ? SOURCES[id] : undefined;
     if (!src) return "";
     const feed = await listChangeFeedWindow(env, nowMs, [src]);
