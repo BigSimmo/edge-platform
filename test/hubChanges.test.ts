@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { changeFromGithubEvent, recordChange, listChanges, listChangeFeedWindow, GAP_ROW_LIMIT, noteFeedEvent, missingFeedEvents, recordGithubChange, FEED_EVENTS } from "../src/hubChanges.ts";
+import { changeFromGithubEvent, recordChange, listChanges, listChangeFeedWindow, GAP_ROW_LIMIT, noteFeedEvent, FEED_NOTE_EVERY_MS, missingFeedEvents, recordGithubChange, FEED_EVENTS } from "../src/hubChanges.ts";
 import { buildHubSummary } from "../src/hub.ts";
 import { HUB_JS } from "../src/hubPage.ts";
 import type { Env } from "../src/types.ts";
@@ -215,6 +215,15 @@ describe("change feed: webhook events seen (F55 setup check, JOSA-1285)", () => 
     const n = await env.OPS_DB!.prepare("SELECT COUNT(*) AS n FROM change_feed_events").first<{ n: number }>();
     assert.equal(n!.n, 1);
     assert.equal((await listChanges(env, NOW)).events_seen!.deployment_status, new Date(NOW - 60_000).toISOString());
+  });
+  it("a burst writes once, then again after ten minutes", async () => {
+    const env = mkEnv();
+    const seen = async () => (await listChanges(env, NOW + 3600_000)).events_seen!.pull_request;
+    await noteFeedEvent(env, "pull_request", NOW);
+    await noteFeedEvent(env, "pull_request", NOW + 1000);
+    assert.equal(await seen(), new Date(NOW).toISOString());
+    await noteFeedEvent(env, "pull_request", NOW + FEED_NOTE_EVERY_MS);
+    assert.equal(await seen(), new Date(NOW + FEED_NOTE_EVERY_MS).toISOString());
   });
   it("missingFeedEvents: older than 7 days, unparsable or absent counts as missing", () => {
     const fresh = new Date(NOW - 6 * 86400_000).toISOString();

@@ -607,6 +607,7 @@ export async function handleWebhook(request: Request, env: Env, source: string):
   const eventId = githubId ?? deliveryEventId ?? `wh_${typedSource}_${crypto.randomUUID()}`;
 
   const state = getHubState(env);
+  let movedAnAlert = false;
 
   // Structured alert event from the HMAC-verified delivery (JOSA-653): failures AND recoveries, with stable
   // repo/workflow/branch or alert-number keys. Built from validated fields only; never from free text.
@@ -616,10 +617,10 @@ export async function handleWebhook(request: Request, env: Env, source: string):
     for (const alertEv of alertEvs) {
       if (alertEv.op === "open" && classified.accepted) alertEv.inboxItemId = eventId;
       try {
-        await state.recordAlertEvent(alertEv);
+        if ((await state.recordAlertEvent(alertEv))?.inserted !== false) movedAnAlert = true;
       } catch (err) {
         // Fail the delivery before anything is logged or queued, so GitHub (or the redelivery helper, which skips
-        // only deliveries with a webhook_events row) sends it again. Event IDs derive from the delivery ID, so the
+        // only deliveries with a webhook_events row, which routine notices no longer have) sends it again. Event IDs derive from the delivery ID, so the
         // retry re-records idempotently. Swallowing this would lose a recovery for good.
         console.log(`[alert-event] record failed: ${err instanceof Error ? err.message : String(err)}`);
         return jsonResponse({ ok: false, accepted: classified.accepted, queued: false, eventId, reason: "alert_event_unrecorded" }, 503);
@@ -667,7 +668,11 @@ export async function handleWebhook(request: Request, env: Env, source: string):
   };
   // Recording a delivery marks it as seen, so one bound for the queue is recorded only once it is there (below).
   const willQueue = reason === "queued";
-  if (!githubId && !willQueue) await state.recordWebhook(webhookRecord);
+  // GitHub sends thousands of routine notices an hour (a check was created, queued, passed on a branch). The store keeps only
+  // the newest 100 deliveries, so recording those pushed real ones out within a minute, repeats were no longer recognised,
+  // and every write queued behind the hub's other work. A routine notice that opened or closed no alert is only logged.
+  const routine = typedSource === "github" && !classified.accepted && !movedAnAlert;
+  if (!githubId && !willQueue && !routine) await state.recordWebhook(webhookRecord);
 
   const writeAudit = (fallbackSummary = safeSummary) => logWebhookAudit(env, {
     id: eventId,
