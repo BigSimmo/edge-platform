@@ -11,6 +11,7 @@ import {
 import { getHubState } from "./state";
 import { ensureOpsSchema } from "./opsDb";
 import { shouldHold } from "./quietHours";
+import { quietConfig } from "./hubSettings";
 import { decideHubAlert, keepHeldAlert, noteHubAlert } from "./alertSettings";
 
 /**
@@ -408,7 +409,8 @@ export async function flushAlertDigest(
     ...(error ? { error } : {}),
   });
   if (nowMs < cutoffMs) return none(false);
-  if (shouldHold("digest", nowMs) || shouldHold("digest", dispatchNowMs)) return none(false);
+  const quiet = await quietConfig(env);
+  if (shouldHold("digest", nowMs, quiet) || shouldHold("digest", dispatchNowMs, quiet)) return none(false);
 
   let db: D1Database | null;
   try {

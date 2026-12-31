@@ -48,6 +48,7 @@ import { PAPERCLIP_AUTH_ERROR, PAPERCLIP_KEY_REJECTED, PaperclipKeyRejected } fr
 import registry from "./estate-registry.generated.json" with { type: "json" };
 import { servePwaAsset } from "./hubPwa";
 import { isRulesTrackedAgent, readRulesToken, loadRulesReport, recordRuleResults, reconcileRuleDrift, refreshRulesSource, repairsFromIssues, rulesDb, sameFingerprint, setManualTick, validateRuleResults } from "./hubRules";
+import { HUB_SETTINGS_PATH, handleHubSettingsRoute, settingOn } from "./hubSettings";
 import { checkDocsOverdue, loadDocsReport, upsertDoc, validateDoc } from "./hubDocs";
 import { IMPACTS, impactFor } from "./impacts";
 import { moneyForHub } from "./hubMoney";
@@ -791,7 +792,7 @@ export async function hubV3Cycle(env: Env, opts: { hourly: boolean; onHourlyFail
     })
     .catch(() => undefined);
   let docs: Awaited<ReturnType<typeof checkDocsOverdue>> | null = null;
-  if (opts.hourly) {
+  if (opts.hourly && (await settingOn(env, "job_docs"))) {
     const cache = await readPaperclipIssueCache(env).catch(() => null);
     docs = await checkDocsOverdue(env, cache ? cache.issues : null, nowMs).catch((err) => {
       opts.onHourlyFailure?.();
@@ -861,7 +862,7 @@ export async function handleRulesRefreshPost(env: Env): Promise<Response> {
 
 /** On the hub hostname only the hub page, its read-only JSON routes, the PWA assets and /health are served. */
 export function hubHostRouteAllowed(method: string, path: string): boolean {
-  if (path === ALERTS_API_PATH && method === "POST") return true;
+  if ((path === ALERTS_API_PATH || path === HUB_SETTINGS_PATH) && method === "POST") return true;
   if (path === "/hub-api/search" || path === "/hub-api/action") return method === "POST";
   if (isLiveReadPath(path) || path === HUB_MAP_PATH) return method === "GET";
   if (method !== "GET" && method !== "HEAD") return false;
@@ -875,6 +876,7 @@ export function hubHostRouteAllowed(method: string, path: string): boolean {
     path === "/hub-api/ledger" ||
     path === ALERTS_PAGE_PATH ||
     path === ALERTS_API_PATH ||
+    path === HUB_SETTINGS_PATH ||
     path === "/hub-api/catalogue" ||
     path === "/hub-api/agent-talk" ||
     path === "/hub-api/ask" ||
@@ -892,6 +894,7 @@ export function hubHostRouteAllowed(method: string, path: string): boolean {
 export async function handleHubRoute(request: Request, env: Env, url: URL, auth: DashboardAuthResult): Promise<Response> {
   if (url.pathname === "/hub-api/search") return handleHubSearch(request, env);
   if (url.pathname === ALERTS_PAGE_PATH || url.pathname === ALERTS_API_PATH) return handleAlertSettingsRoute(request, env, url.pathname);
+  if (url.pathname === HUB_SETTINGS_PATH) return handleHubSettingsRoute(request, env);
   if (url.pathname === "/hub-api/action") return handleHubAction(request, env, (e) => buildHubSummary(e) as Promise<Record<string, any>>);
   if (url.pathname === "/hub-api/ask" && (request.method === "GET" || request.method === "HEAD")) {
     return request.method === "HEAD" ? new Response(null, { headers: { "cache-control": "no-store" } }) : askResponse((await buildHubSummary(env)) as Record<string, any>, url.searchParams.get("q"));
