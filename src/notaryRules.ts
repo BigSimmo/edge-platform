@@ -58,24 +58,27 @@ const NOT_ORDINARY_RE = new RegExp(
   String.raw`|halt\w*|freeze|frozen|heartbeats?|schedul\w*|queues?|dispatch\w*|automations?|autonomy|local|paperclip` +
   String.raw`|switchboard|hermes|openclaw|codex|claude|dot|grok\w*|antigravity|gemini|duet|chatgpt)\b`);
 const PLAIN_STEPS = ["merge", "install", "deploy", "rebuild", "publish"];
+const PR_REF_RE = /^[A-Za-z0-9._-]+[/][A-Za-z0-9._-]+#[0-9]+$/;
 const AGENT_FUSED_RE = /agent|fleet|worker|paperclip|switchboard|hermes|openclaw|codex|claude|grok|antigravity|gemini|duet/;
 
-function ordinaryResume(texts: string[], idents: string[]): boolean {
+function ordinaryResume(texts: string[], idents: string[], raw: string[]): boolean {
   if ([...texts, ...idents].some((t) => NOT_ORDINARY_RE.test(t)) || idents.some((i) => AGENT_FUSED_RE.test(i.replace(/ /g, "")))) return false;
   if (texts.some((t) => RESUME_RE.test(t.replace(new RegExp(ORDINARY_RESUME, "g"), " ")))) return false;
-  // A merge, install or build that only mentions such a thing ("merge the change that re-enables the toggle") is no resume.
-  if (idents.some((i) => PLAIN_STEPS.includes(i)) && !idents.some((i) => RESUME_RE.test(i) || RESUME_FUSED.some((f) => i.replace(/ /g, "").includes(f)))) return true;
-  // Otherwise, whatever the words say, every identifier must itself be ordinary: the target is what would really be resumed.
-  const named = idents.filter((i) => i && !/^(?:resume|re ?enable|unfreeze|reactivate)$/.test(i));
+  // Whatever the words say, every identifier must itself be ordinary: the target is what would really be resumed. A merge,
+  // install or build of a named pull request that only mentions such a thing is no resume either, as long as no
+  // identifier has resume wording itself.
+  const resumes = idents.some((i) => RESUME_RE.test(i) || RESUME_FUSED.some((f) => i.replace(/ /g, "").includes(f)));
   const whole = new RegExp(`^(?:${ORDINARY_RESUME})$`);
-  return (named.length > 0 || !idents.some(Boolean)) && named.every((i) => ORDINARY_THING_RE.test(i) || whole.test(i));
+  const skip = /^(?:resume|re ?enable|unfreeze|reactivate)$/;
+  return (idents.some((i) => i && !skip.test(i)) || !idents.some(Boolean)) && idents.every((i, n) => !i || skip.test(i) ||
+    ORDINARY_THING_RE.test(i) || whole.test(i) || (!resumes && (PLAIN_STEPS.includes(i) || PR_REF_RE.test(raw[n]))));
 }
 
 export function ownerOnly(texts: unknown[] = [], idents: unknown[] = []): boolean {
   const ts = texts.map(norm), ids = idents.map(norm);
   const fused = ids.map((i) => i.replace(/ /g, ""));
   if ([...ts, ...ids].some((t) => OWNER_ONLY_RE.test(t)) || fused.some((i) => OWNER_ONLY_FUSED.some((f) => i.includes(f)))) return true;
-  if ([...ts, ...ids].some((t) => RESUME_RE.test(t)) || fused.some((i) => RESUME_FUSED.some((f) => i.includes(f)))) return !ordinaryResume(ts, ids);
+  if ([...ts, ...ids].some((t) => RESUME_RE.test(t)) || fused.some((i) => RESUME_FUSED.some((f) => i.includes(f)))) return !ordinaryResume(ts, ids, idents.map((i) => String(i ?? "")));
   return false;
 }
 

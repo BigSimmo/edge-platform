@@ -220,6 +220,46 @@
   },
   {
    "texts": [
+    "yes, resume the download"
+   ],
+   "idents": [
+    "alpha",
+    "merge"
+   ]
+  },
+  {
+   "texts": [
+    "yes, resume the download"
+   ],
+   "idents": [
+    "BigSimmo/demo#12",
+    "alpha",
+    "merge",
+    "restart"
+   ]
+  },
+  {
+   "texts": [
+    "yes, resume the download"
+   ],
+   "idents": [
+    "merge",
+    "resume"
+   ]
+  },
+  {
+   "texts": [
+    "yes, resume the download"
+   ],
+   "idents": [
+    "alpha",
+    "merge",
+    "BigSimmo/demo#12",
+    "merge"
+   ]
+  },
+  {
+   "texts": [
     "yes",
     "Merge the change that re-enables alpha?"
    ],
