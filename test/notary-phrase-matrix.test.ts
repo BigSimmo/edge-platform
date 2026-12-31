@@ -325,7 +325,7 @@ it("notaryWorker passes true open pending count and requires exact target for ha
     }
     // Matching operation + exact target accepts the hard-line ask.
     await call("getUpdates", { ok: true, result: [{ update_id: 1002, message: {
-      message_id: 41, date: Math.floor((NOW_MS - 60_000) / 1000),
+      message_id: 69, date: Math.floor((NOW_MS - 60_000) / 1000),
       chat: { id: owner, type: "private" }, from: { id: owner, is_bot: false },
       text: "yes, send-mail for wa-mail", reply_to_message: hlAsk,
     } }] });
