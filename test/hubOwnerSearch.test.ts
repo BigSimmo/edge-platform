@@ -79,9 +79,15 @@ describe("owner's hub search with the PC off", () => {
 
   it("withholds unverified personal search results on either transport", async () => {
     const rows = [{ subject: "Unknown origin", date: "2026-12-20" }];
-    for (const s of [setup({ pc: () => Response.json({ results: rows }) }), setup({ mail: () => ok(rows) })]) {
+    const pc = () => Response.json({ results: rows });
+    for (const s of [setup({ pc, mail: () => ok(rows) }), setup({ mail: () => ok(rows) })]) {
       assert.deepEqual((await s.search()).sources.mail_personal, { status: "unavailable", items: [] });
     }
+  });
+
+  it("searches the online mailboxes when the PC can't say it left WA Health mail out", async () => {
+    const { mail_personal } = (await setup({ pc: () => Response.json({ results: [{ subject: "Unknown origin", date: "2026-12-20" }] }) }).search()).sources;
+    assert.deepEqual(mail_personal, { status: "ok", items: [{ subject: "Conference booking", date: "2026-12-20" }], note: "This searched your online mailboxes. WA Health mail wasn't searched." });
   });
 
   it("no agent key, wrong sign-in or missing sign-in reaches either search, on either address", async () => {

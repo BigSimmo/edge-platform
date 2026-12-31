@@ -234,6 +234,17 @@ describe("JOSA-653 bridge", () => {
     assert.equal(r2.created + r2.closed + r2.failed, 0);
   });
 
+  it("gives new alert tasks to OpenClaw Cloud first, whatever order Paperclip lists agents in", async () => {
+    const f = createRealStateFixture();
+    const calls: Call[] = [];
+    (f.env as any).ALERTS_TO_PAPERCLIP = "true";
+    (f.env as any).PAPERCLIP_SERVICE = paperclipStub(calls, [{ id: "agent-hc", name: "hermes-cloud" }, { id: "agent-oc", name: "OpenClaw-Cloud" }]);
+    await seedFail(f, "a1");
+    await bridgeInboxAlerts(f.env);
+    const creates = calls.filter((c) => c.method === "POST" && c.path.endsWith("/issues"));
+    assert.deepEqual(creates.map((c) => c.body.assigneeAgentId), ["agent-oc"]);
+  });
+
   it("closes on a structured recovery and never creates a duplicate on retry after a lost create response", async () => {
     const f = createRealStateFixture();
     const calls: Call[] = [];
@@ -341,7 +352,7 @@ describe("JOSA-653 health", () => {
     assert.equal(b1.created, 1);
     assert.equal(b2.created, 0);
     assert.equal(calls.filter((c) => c.path.endsWith("/issues") && c.method === "POST").length, 1);
-    assert.equal(calls.filter((c) => c.path.endsWith("/comments")).length, 0);
+    assert.equal(calls.filter((c) => c.path.endsWith("/comments") && c.method === "POST").length, 0);
   });
 
   it("reports a fresh but undersized encrypted backup as unhealthy without calling it stale", async () => {

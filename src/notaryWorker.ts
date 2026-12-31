@@ -16,7 +16,7 @@
 
 import { canonicalJson } from "./approvals";
 import {
-  affirmative, AGENTS, awst, checkTelegramEvent, Declined, HARD_TTL_MS, isoUtc, LOW_TTL_MS, meansStop, meantYes, parseAsk, withdraws,
+  affirmative, AGENTS, awst, checkTelegramEvent, Declined, HARD_TTL_MS, isoUtc, LOW_TTL_MS, meansStop, meantYes, parseAsk, recordTtlMs, withdraws,
   type Ask, type OwnerEvent,
 } from "./notaryRules";
 
@@ -496,7 +496,7 @@ async function noteInbound(db: D1Database, env: NotaryEnv, botId: string, agent:
     return;
   }
   const { record, expiresMs } = await signedTelegramRecord(key, env.NOTARY_KEY_ID || "notary-1",
-    recId, botId, agent, ev, ask, nowMs, risk, "typed");
+    recId, botId, agent, ev, ask, nowMs, risk, "typed", recordTtlMs(risk, ask, ev.text));
   // Claim the ask and store the record together: either both happen or neither does.
   const [, stored] = await db.batch([
     db.prepare(`UPDATE notary_asks SET status = 'used', record_id = ?
@@ -523,8 +523,9 @@ export function telegramEvent(msg: TgMessage, replyTo: string, edited: boolean):
 }
 
 export async function signedTelegramRecord(key: CryptoKey, keyId: string, recId: string, botId: string,
-    agent: string, ev: OwnerEvent, ask: Ask, nowMs: number, risk: "low" | "hard_line", kind: "typed" | "owner_declined") {
-  const expiresMs = Math.min(nowMs, ev.sentAtMs) + (risk === "hard_line" ? HARD_TTL_MS : LOW_TTL_MS);
+    agent: string, ev: OwnerEvent, ask: Ask, nowMs: number, risk: "low" | "hard_line", kind: "typed" | "owner_declined",
+    ttlMs = risk === "hard_line" ? HARD_TTL_MS : LOW_TTL_MS) {
+  const expiresMs = Math.min(nowMs, ev.sentAtMs) + ttlMs;
   const record = await signRecord(key, {
     v: 1, id: recId, kind, claude_msg_id: "", said_at: isoUtc(ev.sentAtMs), issued_at: isoUtc(nowMs),
     expires_at: isoUtc(expiresMs), scope: { targets: [ask.target], steps: [ask.step] }, risk,

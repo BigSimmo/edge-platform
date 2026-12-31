@@ -307,6 +307,7 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
   const credits = await AgentCredits.load(env);
   const runs = persist ? await paperclipRunReader(env) : null;
   const items: AgentHealth[] = [];
+  if (runs && agentRes.ok) await credits.readCard(runs);
   if (agentRes.ok) {
     for (const [index, a] of agentRes.agents.entries()) {
       const name = safeAgentName(a.name, index);
@@ -355,7 +356,7 @@ export async function collectHealth(env: Env, options: { nowMs?: number; persist
         && (heartbeatAgeMs === null || heartbeatAgeMs > HEALTH_AGENT_HEARTBEAT_MAX_HOURS * 3_600_000);
       // A healthy-looking status with an old or missing heartbeat is not confirmed healthy.
       // Out of credits is not down. Only the scheduled check asks Paperclip; the read-only views use what it stored.
-      if (runs && typeof a.id === "string" && (error || silent || heartbeatStale || credits.tracked(name))) await credits.refresh(name, a.id, runs, nowMs);
+      if (runs && typeof a.id === "string" && (error || silent || heartbeatStale || credits.needsLook(name, parked))) await credits.refresh(name, a.id, runs, nowMs);
       const outOfCredits = credits.tracked(name) && !PARKED_STATUSES.has(status)
         ? credits.state(name, oldestWaitingWork(await (taskCopy ??= readPaperclipIssueCache(env).catch(() => null)), name, heartbeatAgeMs === null ? null : hbMs, nowMs), nowMs)
         : null;

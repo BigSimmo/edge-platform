@@ -4,6 +4,20 @@
 
 export const LOW_TTL_MS = 60 * 60_000;
 export const HARD_TTL_MS = 30 * 60_000;
+/** A typed yes counts for 24 hours from when he sent it (Josh, 31 Dec 2026 20:23 AWST). Verifiers refuse anything longer. */
+export const RECORD_TTL_MS = 24 * 60 * 60_000;
+// Matched with every space and sign removed, and wide on purpose: a match only means the earlier, shorter life.
+const STOP_OR_FILTER_RE = /stop|halt|brake|filter|mask|scrub|phi|patient|mrn|medicare|sensitive|uploadscan|guardproxy|memoryguard|redact|deidentif|anonymi|privacy/;
+/** That change excludes the emergency stop and the patient filter: an ask that mentions either keeps the short life, as do
+ * emoji, emails and commands. The word check can't recognise every name for those two. */
+export function recordTtlMs(risk: "low" | "hard_line", ask: Pick<Ask, "hardLine" | "target" | "step" | "question">, words: string): number {
+  const text = norm(`${ask.target} ${ask.step} ${ask.question}`).replace(/ /g, "");
+  const command = ["send-email", "admin-run"].includes(ask.step) || /^cmd:[0-9a-f]{64}$/.test(ask.step);
+  // His typed words must be the yes by themselves: with every emoji taken out, "\u{1F44D} thanks" says nothing.
+  const typed = withoutCourtesy(String(words ?? "").replace(POS_EMOJI_RE, " "), ask, risk === "hard_line");
+  const short = command || !affirmative(typed, `${ask.target} ${ask.step}`) || STOP_OR_FILTER_RE.test(text) || ["patient-data", "wa-health-send"].includes(hardLineOf(ask) ?? "");
+  return short ? (risk === "hard_line" ? HARD_TTL_MS : LOW_TTL_MS) : RECORD_TTL_MS;
+}
 export const SKEW_MS = 5 * 60_000;
 // The notary sees an update only when the agent fetches it, so an old yes must not become a fresh record.
 export const MAX_ANSWER_AGE_MS = 10 * 60_000;
@@ -49,9 +63,16 @@ const ORDINARY_NOUN =
   String.raw`|spellcheck|autocomplete|(?:dark|light|night) mode)`;
 const ORDINARY_THING = `(?:(?:${ORDINARY_WORD}|${ORDINARY_NOUN}) ){0,5}${ORDINARY_NOUN}(?: (?:job|toggle|button|setting|option))?`;
 const ORDINARY_THING_RE = new RegExp(`^${ORDINARY_THING}$`);
-const ORDINARY_RESUME = String.raw`\b(?:(?:resum(?:e|es|ed|ing)|re ?enabl(?:e|es|ed|ing)|unfreez(?:e|es|ing)|reactivat(?:e|es|ed|ing)) ${ORDINARY_THING}` +
-  `|turn ${ORDINARY_THING} back on|(?:clear|lift|end|remove|release|cancel|drop) (?:the |that |this )?pause (?:on|for|of) ${ORDINARY_THING})` +
-  String.raw`(?= (?:now|please|again|tonight|today|tomorrow|from|for|on|in|at|to|option)\b|$)`;
+const ORDINARY_RESUME = String.raw`(?:(?:resum(?:e|es|ed|ing)|re ?enabl(?:e|es|ed|ing)|unfreez(?:e|es|ing)|reactivat(?:e|es|ed|ing)) ${ORDINARY_THING}` +
+  `|turn ${ORDINARY_THING} back on|(?:clear|lift|end|remove|release|cancel|drop) (?:the |that |this )?pause (?:on|for|of) ${ORDINARY_THING})`;
+// Only these small words may stand around it. Anything else ("tonight; alpha next", "back on for alpha") could name an agent.
+const LEAD_WORD =
+  String.raw`(?:yes|yep|yeah|ok|okay|sure|please|just|you|can|could|may|i|we|approve|approved|confirm|confirmed|go|ahead|to` +
+  String.raw`|let|us|now|question|merge|install|deploy|rebuild|publish|the|this|that|which|my|change|fix|pull|request)`;
+const TAIL_WORD = "(?:now|please|again|tonight|today|tomorrow)";
+const SMALL_WORDS_RE = new RegExp(`^(?:(?:${LEAD_WORD}|${TAIL_WORD})(?: |$))*$`);
+const ORDINARY_TEXT_RE = new RegExp(
+  `^(?:${LEAD_WORD} )*${ORDINARY_RESUME}(?: ${TAIL_WORD})*(?: option (?:yes|yep|ok|okay|approve|approved|confirm|confirmed))?$`);
 const NOT_ORDINARY_RE = new RegExp(
   String.raw`\b(?:and|plus|also|too|then|with|along|or|well|but|agents?|bots?|fleet|workers?|runners?|every\w*|all|them|both` +
   String.raw`|others?|teams?|systems?|estate|services?|guards?|filters?|hooks?|approvals?|permissions?|access|stop\w*` +
@@ -63,7 +84,8 @@ const AGENT_FUSED_RE = /agent|fleet|worker|paperclip|switchboard|hermes|openclaw
 
 function ordinaryResume(texts: string[], idents: string[], raw: string[]): boolean {
   if ([...texts, ...idents].some((t) => NOT_ORDINARY_RE.test(t)) || idents.some((i) => AGENT_FUSED_RE.test(i.replace(/ /g, "")))) return false;
-  if (texts.some((t) => RESUME_RE.test(t.replace(new RegExp(ORDINARY_RESUME, "g"), " ")))) return false;
+  // Every text must be such a sentence from end to end, or a plain yes in small words.
+  if (!texts.every((t) => ORDINARY_TEXT_RE.test(t) || SMALL_WORDS_RE.test(t))) return false;
   // Whatever the words say, every identifier must itself be ordinary: the target is what would really be resumed. A merge,
   // install or build of a named pull request that only mentions such a thing is no resume either, as long as no
   // identifier has resume wording itself.

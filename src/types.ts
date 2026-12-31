@@ -144,6 +144,8 @@ export interface ProbeResult {
   status?: ProbeStatus;
   /** True when the endpoint answered HTTP 200 with an unverified shell (e.g. login HTML) rather than a real health verdict; must not page as down. */
   unverified?: boolean;
+  /** True when a check only ran out of time and that proves nothing: neither a failure nor a recovery. */
+  timedOut?: boolean;
   code: number;
   latencyMs: number;
   error: string | null;

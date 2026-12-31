@@ -8,7 +8,7 @@ import { dispatchTelegramAlert } from "./alertBudget";
 import { hasProtectedWording } from "./alertSettings";
 import { shouldHold } from "./quietHours";
 import {
-  ASSIGNEE_AGENT_NAME, isHealthOnly, cleanText, isAlertsToPaperclipEnabled, upstreamErrorCode,
+  ASSIGNEE_AGENT_NAMES, isHealthOnly, cleanText, isAlertsToPaperclipEnabled, upstreamErrorCode,
 } from "./alertEvents";
 import type { AlertEventInput } from "./alertEvents";
 
@@ -179,6 +179,9 @@ export async function listPaperclipAgents(env: Env, nowMs = Date.now()): Promise
 }
 
 /** Reads an agent's recent runs, and one run in full (the list leaves out what the run printed). */
+/** The Paperclip task "Paperclip agent allowance status", where Paperclip posts which agents are out of usage. */
+const ALLOWANCE_TASK = "284fe980-b219-4110-8b96-1b3e38fd27ce";
+
 export async function paperclipRunReader(env: Env): Promise<RunReader> {
   const companyId = (env.PAPERCLIP_COMPANY_ID || "").trim();
   const apiKey = isHealthOnly(env) && !env.PAPERCLIP_SERVICE ? "" : await resolveApiKey(env);
@@ -198,6 +201,10 @@ export async function paperclipRunReader(env: Env): Promise<RunReader> {
     async get(runId) {
       const v = await read(`/api/heartbeat-runs/${encodeURIComponent(runId)}`) as Record<string, unknown> | null;
       return v && v.id === runId ? v : null;
+    },
+    async allowance() {
+      const v = await read(`/api/issues/${ALLOWANCE_TASK}/comments?order=desc&limit=10`);
+      return Array.isArray(v) ? v.filter((c) => !!c && typeof c === "object") : null;
     },
   };
 }
@@ -240,8 +247,10 @@ async function buildCtx(env: Env): Promise<PaperclipCtx | { error: string }> {
   const ctx: PaperclipCtx = { baseUrl: env.PAPERCLIP_PUBLIC_URL.replace(/\/+$/, ""), companyId, apiKey, env };
   const agents = await listPaperclipAgents(env);
   if (agents.ok) {
-    const target = agents.agents.find((a) => String(a.name || "").toLowerCase() === ASSIGNEE_AGENT_NAME);
-    if (target && typeof target.id === "string") ctx.assigneeAgentId = target.id;
+    for (const name of ASSIGNEE_AGENT_NAMES) {
+      const target = agents.agents.find((a) => String(a.name || "").toLowerCase() === name);
+      if (target && typeof target.id === "string") { ctx.assigneeAgentId = target.id; break; }
+    }
   }
   if (isHealthOnly(env) && !ctx.assigneeAgentId) return { error: "cloud_route_unavailable" };
   return ctx;

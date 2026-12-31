@@ -66,6 +66,18 @@
     "svc",
     "restart"
    ]
+  },
+  {
+   "texts": [
+    "Please resume the sync tonight"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume the backup again tomorrow please"
+   ],
+   "idents": []
   }
  ],
  "owner_only": [
@@ -284,6 +296,92 @@
    ],
    "idents": [
     "",
+    "resume"
+   ]
+  },
+  {
+   "texts": [
+    "resume the sync tonight; alpha next"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume the download today, alpha tomorrow"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume the backup now, alpha likewise"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume downloads now alpha"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "turn the toggle back on for alpha"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume the sync for joshmail"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume the sync on alpha"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "for alpha, resume the sync"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "alpha can resume the sync"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "resume the sync now. alpha"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "Resume the backup? option alpha"
+   ],
+   "idents": []
+  },
+  {
+   "texts": [
+    "yes, alpha as well",
+    "Resume the download?"
+   ],
+   "idents": [
+    "download",
+    "resume"
+   ]
+  },
+  {
+   "texts": [
+    "yes, alpha next",
+    "Resume the download?"
+   ],
+   "idents": [
+    "download",
     "resume"
    ]
   }

@@ -192,7 +192,7 @@ test("passes WebSocket upgrades through untouched without timeout or server-timi
   mockUpstream(() => wsResponse);
 
   const resp = await worker.fetch(
-    new Request("https://paperclip-mcp.joshsimpson.me/ws/events", {
+    new Request("https://paperclip-mcp.joshsimpson.me/api/events/ws", {
       headers: {
         upgrade: "websocket",
         connection: "Upgrade",
@@ -213,7 +213,7 @@ test("passes WebSocket upgrades through untouched without timeout or server-timi
     throw new Error("ws down");
   });
   const failResp = await worker.fetch(
-    new Request("https://paperclip-mcp.joshsimpson.me/ws/events", {
+    new Request("https://paperclip-mcp.joshsimpson.me/api/events/ws", {
       headers: { upgrade: "websocket", connection: "Upgrade" },
     }),
     bindings,
@@ -273,11 +273,12 @@ test("enqueues scrubbed fallback on 502/503/522/524/530 and timeout for authoriz
     upstreamCalls = [];
     mockUpstream(() => new Response("offline", { status }));
     const resp = await handleProxyRequest(
-      new Request("https://paperclip-mcp.joshsimpson.me/api/companies/c1/issues", {
+      new Request("https://paperclip-mcp.joshsimpson.me/api/custom/action", {
         method: "POST",
         headers: {
           authorization: `Bearer ${API_TOKEN}`,
           "content-type": "application/json",
+          "x-paperclip-allow-queue": "1",
         },
         body: JSON.stringify({ title: `Status ${status}`, description: "Safe note" }),
       }),
@@ -560,5 +561,90 @@ test("GET /api/health times out with 504 upstream_timeout and cancels stalled 20
     assert.equal(followUp.headers.get("x-proxy-cache"), "MISS", tc.name);
     assert.deepEqual(await followUp.json(), { ok: true }, tc.name);
     assert.equal(upstreamCalls.length, 2, tc.name);
+  }
+});
+
+test("an issue write is never queued or repeated, because Paperclip may already have saved it", async () => {
+  const writes: Array<[string, string]> = [
+    ["POST", "/api/companies/c1/issues"],
+    ["POST", "/api/companies/c1/ISSUES"],
+    ["POST", "/api/issues/i1/comments"],
+    ["PATCH", "/api/issues/i1"],
+  ];
+  for (const [method, path] of writes) {
+    for (const failure of ["status", "timeout"]) {
+      upstreamCalls = [];
+      mockUpstream(() => {
+        if (failure === "status") return new Response("offline", { status: 502 });
+        throw Object.assign(new Error("aborted"), { name: "AbortError" });
+      });
+      const resp = await handleProxyRequest(
+        new Request(`https://paperclip-mcp.joshsimpson.me${path}`, {
+          method,
+          headers: {
+            authorization: `Bearer ${API_TOKEN}`,
+            "content-type": "application/json",
+            "x-paperclip-allow-queue": "1",
+          },
+          body: JSON.stringify({ title: "Once only" }),
+        }),
+        bindings,
+        { sleep: async () => {} },
+      );
+      assert.equal(resp.status, failure === "status" ? 502 : 504, `${method} ${path} ${failure}`);
+      assert.equal(upstreamCalls.length, 1);
+    }
+  }
+  assert.equal(enqueueCalls.length, 0);
+});
+
+test("issue writes get 45 seconds and other calls 20", async () => {
+  const realSetTimeout = globalThis.setTimeout;
+  const waits: number[] = [];
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    waits.push(ms ?? 0);
+    return realSetTimeout(fn, ms);
+  }) as typeof setTimeout;
+  try {
+    mockUpstream(() => Response.json({}));
+    for (const [method, path] of [["PATCH", "/api/issues/i1"], ["PATCH", "/api/agents/a1"]]) {
+      await worker.fetch(new Request(`https://paperclip-mcp.joshsimpson.me${path}`, { method, body: "{}" }), bindings);
+    }
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+  assert.deepEqual(waits, [45000, 20000]);
+});
+
+test("only Paperclip's tool paths pass through; pages open on its own address", async () => {
+  mockUpstream(() => {
+    throw new Error("should not call upstream");
+  });
+  const get = (path: string, method = "GET") =>
+    worker.fetch(new Request(`https://paperclip-mcp.joshsimpson.me${path}`, { method }), bindings);
+  for (const path of ["/admin", "/apiary", "/ws/events", "/index.html"]) {
+    assert.equal((await get(path)).status, 404, path);
+  }
+  assert.equal((await get("/JOSA/issues/1", "POST")).status, 404);
+  for (const path of ["/", "/JOSA/issues/JOSA-1?tab=x", "/apps", "/auth/login", "/api/tools/oauth/callback?code=a"]) {
+    const resp = await get(path);
+    assert.equal(resp.status, 302, path);
+    assert.equal(resp.headers.get("location"), `https://paperclip.joshsimpson.me${path}`);
+  }
+  assert.equal(upstreamCalls.length, 0);
+});
+
+test("sends page redirects to Paperclip's own address and leaves the rest alone", async () => {
+  const cases = [
+    ["/auth/login?next=1", "https://paperclip.joshsimpson.me/auth/login?next=1"],
+    ["https://paperclip-mcp.joshsimpson.me/JOSA/x", "https://paperclip.joshsimpson.me/JOSA/x"],
+    ["/api/next", "/api/next"],
+    ["//evil.example/x", "//evil.example/x"],
+    ["https://other.example/auth", "https://other.example/auth"],
+  ];
+  for (const [from, to] of cases) {
+    mockUpstream(() => new Response(null, { status: 302, headers: { location: from } }));
+    const resp = await worker.fetch(new Request("https://paperclip-mcp.joshsimpson.me/api/go"), bindings);
+    assert.equal(resp.headers.get("location"), to);
   }
 });
