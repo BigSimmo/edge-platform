@@ -950,8 +950,7 @@ export async function runMonitorCycle(
         `[estop] Skipping monitor inbox/pc-cmd flush (${estop.corrupt ? "corrupt_fail_closed" : estop.reason || "active"})`,
       );
     } else {
-      if (isHealthOnly(env)) githubArchived = await state.drainHealthOnlyGithubInbox();
-      // Before the health check, so commands that waited for the PC go out instead of being counted as stuck.
+      // Before anything counts stuck items, so commands that waited for the PC go out instead of being counted as stuck.
       if (mailMcpOk) {
         pcCmdFlush = await flushPcMailCommandQueue(env).catch((err) => {
           console.log(`[pc-mail-cmd] failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -959,6 +958,7 @@ export async function runMonitorCycle(
           return null;
         });
       }
+      if (isHealthOnly(env)) githubArchived = await state.drainHealthOnlyGithubInbox();
       // Record health transitions before the bridge processes pending events.
       healthAlerts = await collectHealth(env, { persist: true })
         .then(async (report) => {
