@@ -488,9 +488,24 @@ function unglueUuidAdjacentUmrns(text: string): string {
     .replace(GLUED_UMRN_AFTER_UUID_RE, "$1 $2");
 }
 
+// "WA, Perth" and "ADHD, Clozapine" look like SURNAME, Given but are not a person. Both halves must be on these short
+// lists: a place or scheme can be a surname ("PERTH, John"), and any other given word may be a name ("ADHD, Jane"). Given
+// words that are also first names (Victoria, Darwin, May) are left off on purpose.
+const NOT_SURNAME_SRC =
+  "ACT|ADHD|AHPRA|AUSTRALIA|BUNBURY|CAMHS|CBT|DSM|ECT|EMHS|FREMANTLE|FSH|ICD|JOONDALUP|KEMH|MBS|MHA|NDIS|NHMRC|NMHS|NSW|OCP|PBS|PCH|PERTH|PTSD|QLD|RANZCP|ROCKINGHAM|RPH|SCGH|SMHS|TAS|TGA|VIC|WA|WACHS";
+const NOT_GIVEN_NAME_SRC =
+  "Aripiprazole|Australia|Brisbane|Bunbury|Canberra|Clozapine|Fremantle|Guideline|Guidelines|Hospital|Inpatient|Inpatients|Involuntary|Joondalup|Lithium|Medication|Melbourne|Olanzapine|Outpatient|Outpatients|Paliperidone|Perth|Policy|Psychosis|Quetiapine|Queensland|Risperidone|Rockingham|Schizophrenia|Tasmania|Valproate";
+// Another capitalised word after the pair ("WA, Perth Jane") may be a name, so the pair is not skipped there.
+const NOT_A_PERSON_PAIR_SRC = `(?!(?:${NOT_SURNAME_SRC}),\\s*(?:${NOT_GIVEN_NAME_SRC})(?![\\p{L}'’-]|[\\s,]+\\p{Lu}))`;
+
 // Patient name patterns (case-sensitive Title Case after label or SURNAME, Given)
-const PATIENT_NAME_RE =
-  /(?:\b(?:[Pp]atient|PATIENT|[Pp]t|PT|[Nn]ame|NAME|[Cc]lient|CLIENT|[Ss]urname|SURNAME|[Gg]iven\s+[Nn]ame|[Rr][Ee])\s*[:#-]\s*[A-Z][a-z'’-]{1,24}(?:\s+[A-Z][a-z'’-]{1,24}){1,2}\b|\b[A-Z]{2,20},\s*[A-Z][a-z'’-]{1,20}\b)/g;
+const PATIENT_NAME_RE = new RegExp(
+  /(?:\b(?:[Pp]atient|PATIENT|[Pp]t|PT|[Nn]ame|NAME|[Cc]lient|CLIENT|[Ss]urname|SURNAME|[Gg]iven\s+[Nn]ame|[Rr][Ee])\s*[:#-]\s*[A-Z][a-z'’-]{1,24}(?:\s+[A-Z][a-z'’-]{1,24}){1,2}\b|\bNOT_A_PERSON_PAIR[A-Z]{2,20},\s*[A-Z][a-z'’-]{1,20}\b)/.source.replace(
+    "NOT_A_PERSON_PAIR",
+    () => NOT_A_PERSON_PAIR_SRC,
+  ),
+  "gu",
+);
 
 // A lower-case name after a patient/name label ("Patient: jane citizen", "name: jane citizen"), the name
 // slot of BigSimmo/ai-rules' store_send rule `lowercase_name_plus_umrn` (sensitive-patterns.json), copied as is.
