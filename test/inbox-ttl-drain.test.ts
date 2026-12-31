@@ -112,6 +112,48 @@ function createRealStateFixture() {
 }
 
 describe("Edge Hub 48h inbox TTL drain", () => {
+  it("turning the PC off doesn't close an open PC fault, and being back does", async () => {
+    const f = createRealStateFixture();
+    Object.assign(f.env, { ALERTS_TO_PAPERCLIP: "health-only" });
+    const base = await collectHealth(f.env, { persist: false });
+    let nowMs = Date.now();
+    const events = () => (f.db.prepare("SELECT event_id FROM alert_events WHERE source_key = 'cloud-health:monitor:pc-link' ORDER BY rowid").all() as Array<{ event_id: string }>)
+      .map((r) => r.event_id.split(":").at(-2));
+    const down = ["mail-mcp", "clinical-rag"];
+    const step = (over: object) => evaluateHealthAlerts(f.env, { ...base, pcLinkDown: down, pcOff: false, pcOffForADay: false, ...over }, (nowMs += 300_000));
+    await step({});
+    assert.deepEqual(events(), ["open"]);
+    await step({ pcLinkDown: [...down, "zotero-mcp"], pcOff: true });
+    assert.deepEqual(events(), ["open"]);
+    await step({ pcLinkDown: [] });
+    assert.deepEqual(events(), ["open", "resolve"]);
+  });
+
+  it("a mail command that waited for the PC goes out when it returns, without a stalled alert", async () => {
+    const f = createRealStateFixture();
+    Object.assign(f.env, { ALERTS_TO_PAPERCLIP: "health-only", MAIL_MCP_TOKEN: "synthetic" });
+    await f.state.enqueueItem({ id: "cmd-waited", source: "mcp", title: "pc-cmd: run_catchup", body: JSON.stringify({ cmd: "run_catchup" }), target: "pc-mail-cmd" });
+    f.setCreatedAt("cmd-waited", new Date(Date.now() - 2 * 3_600_000).toISOString());
+    const stalled = () => f.db.prepare("SELECT COUNT(*) AS c FROM alert_events WHERE source_key LIKE '%inbox-stalled%'").get() as { c: number };
+    const origFetch = globalThis.fetch;
+    try {
+      let pcOn = false;
+      globalThis.fetch = async (input) => {
+        const pc = /mail-mcp|clinical-rag|zotero-mcp/.test(String(input));
+        return pc && !pcOn ? new Response("down", { status: 530 }) : new Response(JSON.stringify({ ok: true, status: "ok", com_ok: true }), { status: 200 });
+      };
+      await runMonitorCycle(f.env, { flushInboxIfHealthy: true, notifyOnTransition: false });
+      assert.equal(f.getRow("cmd-waited")?.status, "queued");
+      assert.equal(stalled().c, 0);
+      pcOn = true;
+      await runMonitorCycle(f.env, { flushInboxIfHealthy: true, notifyOnTransition: false });
+      assert.equal(f.getRow("cmd-waited")?.status, "delivered");
+      assert.equal(stalled().c, 0);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
   it("drains >48h stale inbox webhooks in runMonitorCycle while preserving <48h inbox and all paperclip/pc-mail-cmd queues", async () => {
     const f = createRealStateFixture();
     const nowMs = Date.now();

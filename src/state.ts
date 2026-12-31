@@ -571,8 +571,11 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
 
   /** Deliverable rows only: paperclip / pc-mail-cmd with zero attempts. Plain `inbox` notices have no consumer. */
   private countStalledDeliverableInboxSync(cutoffIso: string): number {
+    // Mail commands wait while the PC's mail service is down: they are paused, and that service has its own alert.
+    const mailDown = this.ctx.storage.sql
+      .exec<{ last_ok: number }>("SELECT last_ok FROM monitor_state WHERE target = 'mail-mcp'").toArray().some((m) => !m.last_ok);
     return Number(this.ctx.storage.sql.exec<{ c: number }>(
-      "SELECT COUNT(*) AS c FROM inbox_items WHERE status = 'queued' AND attempts = 0 AND target IN ('paperclip','pc-mail-cmd') AND created_at < ?",
+      `SELECT COUNT(*) AS c FROM inbox_items WHERE status = 'queued' AND attempts = 0 AND target IN ('paperclip'${mailDown ? "" : ",'pc-mail-cmd'"}) AND created_at < ?`,
       cutoffIso,
     ).one().c);
   }
