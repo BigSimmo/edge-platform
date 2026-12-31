@@ -203,6 +203,8 @@ describe("health check", () => {
     const card = parseAllowanceCard(comments)!;
     assert.equal(card.out.get("antigravity")!.until, Date.parse("2027-01-04T00:00:00Z"));
     assert.equal(card.out.get("grokbot")!.until, null);
+    const past = parseAllowanceCard([{ ...comments[0]!, body: comments[0]!.body.replace("4 Jan", "29 Dec") }])!;
+    assert.equal(past.out.get("antigravity")!.until, null, "an expired date never rolls into next year");
     const c = await AgentCredits.load({ OAUTH_KV: kv() } as unknown as Env);
     const runs = { ...reader([out("r1", at - H)]), allowance: async () => comments };
     await c.readCard(runs);

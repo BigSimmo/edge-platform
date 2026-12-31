@@ -123,8 +123,8 @@ export function parseAllowanceCard(comments: Array<Record<string, unknown>>): Al
     }
     const mo = MONTHS.indexOf((month ?? "").toLowerCase());
     const year = new Date(card.at).getUTCFullYear();
-    // The card gives no year: take the first match that isn't already well past when it was written.
-    const until = mo < 0 ? undefined : [year, year + 1].map((y) => zoned(y, mo, Number(day), Number(h), Number(mi), "Australia/Perth")).find((t) => t > card.at - DAY);
+    // The card gives no year: take the one near when it was written. An older date counts as no date.
+    const until = mo < 0 ? undefined : [year, year + 1].map((y) => zoned(y, mo, Number(day), Number(h), Number(mi), "Australia/Perth")).find((t) => t > card.at - DAY && t - card.at <= MAX_RESET_MS);
     card.out.set(keyOf(name!), { kind: state === "Out of credits" ? "no_credit" : "plan_limit", until: until ?? null });
   }
   return card;
