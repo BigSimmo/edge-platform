@@ -31,10 +31,10 @@ export interface RosterInput {
   nowMs: number;
 }
 
-const key = (name: string) => name.toLowerCase().replace(/[-_ ]/g, "");
-const HOUR = 3_600_000;
+const rosterKey = (name: string) => name.toLowerCase().replace(/[-_ ]/g, "");
+const ROSTER_HOUR = 3_600_000;
 /** Seen within this counts as evidence that a quiet agent works. The Switchboard card uses the same limit. */
-const SEEN_MS = 26 * HOUR;
+const SEEN_MS = 26 * ROSTER_HOUR;
 /** Paperclip's holder of the Switchboard key: it never runs, so it isn't an agent. */
 const NOT_AGENTS = new Set(["switchboard"]);
 /** Monitors that show whether a cloud agent's own machine answers. */
@@ -44,16 +44,16 @@ export function agentRoster(input: RosterInput): { as_of: string; pc: "on" | "of
   const { answers, talk, nowMs } = input;
   const ms = (v: string | null | undefined) => { const t = Date.parse(v ?? ""); return Number.isFinite(t) && t <= nowMs + 5 * 60_000 ? t : null; };
   const pc = answers?.pc?.off ? "off" : answers?.pc?.on ? "on" : "unknown";
-  const work = new Map((answers?.rows ?? []).map((r) => [key(r.name), r]));
-  const out = new Map(input.out.map((o) => [key(o.agent), o]));
-  const talks = new Map((talk && !talk.stale ? talk.agents : []).map((a) => [key(a.id), a]));
-  const checkins = new Map(input.checkins.filter((c) => c.kind === "agent").map((c) => [key(c.agent), c]));
-  const stopped = new Set(input.stopped.map(key));
+  const work = new Map((answers?.rows ?? []).map((r) => [rosterKey(r.name), r]));
+  const out = new Map(input.out.map((o) => [rosterKey(o.agent), o]));
+  const talks = new Map((talk && !talk.stale ? talk.agents : []).map((a) => [rosterKey(a.id), a]));
+  const checkins = new Map(input.checkins.filter((c) => c.kind === "agent").map((c) => [rosterKey(c.agent), c]));
+  const stopped = new Set(input.stopped.map(rosterKey));
   const monitors = new Map(input.monitors.map((m) => [m.target, m.status]));
   const known = new Map<string, { id: string; name: string; place: string | null }>();
-  for (const a of input.agents) if (!known.has(key(a.id))) known.set(key(a.id), { id: a.id, name: a.name ?? a.id, place: a.place ?? null });
+  for (const a of input.agents) if (!known.has(rosterKey(a.id))) known.set(rosterKey(a.id), { id: a.id, name: a.name ?? a.id, place: a.place ?? null });
   for (const r of answers?.rows ?? []) {
-    if (!known.has(key(r.name))) known.set(key(r.name), { id: r.name.toLowerCase(), name: r.name, place: null });
+    if (!known.has(rosterKey(r.name))) known.set(rosterKey(r.name), { id: r.name.toLowerCase(), name: r.name, place: null });
   }
 
   const items = [...known].filter(([k]) => !NOT_AGENTS.has(k)).map(([k, a]): RosterItem => {
