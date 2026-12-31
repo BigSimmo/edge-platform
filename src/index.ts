@@ -70,6 +70,7 @@ import { HUB_MAP_PATH, handleHubMap, refreshHubMap } from "./hubMap";
 import { handleVoiceNote } from "./voice";
 import { checkWatchers, listWatchers } from "./watchers";
 import { pruneOpsDb } from "./opsDb";
+import { checkReportedBackups } from "./backupReports";
 import { checkHermesBackupFreshness, checkHubSnapshotFreshness, checkPaperclipBackupFreshness } from "./paperclipBackups";
 import { refreshPaperclipIssueCacheIfDue } from "./paperclipIssueCache";
 import { refreshMoneyIfDue } from "./hubMoney";
@@ -1117,6 +1118,10 @@ export default {
               status: 500,
               outcome: "exception",
             });
+            throw err;
+          }),
+          checkReportedBackups(env, controller.scheduledTime).catch(async (err) => {
+            await reportWorkerCrash(env, "josh-edge-hub", err, { path: "scheduled:reported_backup_check", status: 500, outcome: "exception" });
             throw err;
           }),
         ]),

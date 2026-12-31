@@ -17,7 +17,7 @@ describe("PC library search check", () => {
     assert.equal(find({ clinicalRagToken: "rag" })?.realAction?.timeoutMs, 20000);
   });
 
-  it("does a real search and goes down when it errors, finds nothing or runs out of time", async () => {
+  it("does a real search and goes down when it errors or finds nothing; running out of time is only not confirmed", async () => {
     const target = find({ clinicalRagToken: "rag" }) as ProbeTarget;
     let payload: unknown = { ok: true, results: [{ doc_id: "x" }] };
     let sent: { params?: { name?: string } } = {};
@@ -33,7 +33,18 @@ describe("PC library search check", () => {
     globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
       new Promise((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))))) as typeof fetch;
     const slow = await probeEndpoint({ ...target, realAction: { ...target.realAction!, timeoutMs: 100 } });
-    assert.equal(slow.status, "down");
+    assert.equal(slow.status, "unknown");
+    assert.equal(slow.timedOut, true);
+    // The same when the answer starts and then stalls.
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => new Response(new ReadableStream({
+      start(c) { init?.signal?.addEventListener("abort", () => c.error(new Error("aborted"))); },
+    }))) as typeof fetch;
+    const stalled = await probeEndpoint({ ...target, realAction: { ...target.realAction!, timeoutMs: 100 } });
+    assert.deepEqual([stalled.status, stalled.timedOut, stalled.error], ["unknown", true, slow.error]);
+    globalThis.fetch = (async () => { throw new Error("refused"); }) as typeof fetch;
+    assert.notEqual((await probeEndpoint(target)).timedOut, true);
+    globalThis.fetch = (async () => new Response("", { status: 530 })) as typeof fetch;
+    assert.notEqual((await probeEndpoint(target)).timedOut, true);
     assert.match(slow.error ?? "", /timed out/);
   });
 
