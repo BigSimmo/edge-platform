@@ -58,6 +58,18 @@ describe("owner's hub search with the PC off", () => {
     assert.deepEqual(s.calls.sort(), ["library:lithium", "mail:lithium"]);
   });
 
+  it("asks the library alone when the library section searches", async () => {
+    const s = setup();
+    const ask = (only: unknown) => s.withFetch(async () => handleHubSearch(new Request("https://hub.example.test/hub-api/search", {
+      method: "POST", headers: { "content-type": "application/json", "cf-access-jwt-assertion": assertion("hub-aud", "owner@example.test") }, body: JSON.stringify({ query: "lithium", only }),
+    }), s.env));
+    const { sources } = await (await ask("library")).json() as Any;
+    assert.deepEqual(sources, { clinical_rag: { status: "ok", items: [{ title: "Lithium guide", link: GUIDE.link }], note: "Titles from your main library's online copy." } });
+    assert.deepEqual(s.calls, ["library:lithium"]);
+    for (const only of ["mail", ["library"], null, ""]) assert.equal((await ask(only)).status, 400);
+    assert.equal(s.calls.length, 1);
+  });
+
   it("withholds the entire private result if any row lacks clean B1/B2 provenance", async () => {
     for (const bad of [{ bucket: undefined }, { bucket: "BUCKET_3" }, { phi_flags: 1 }, { phi_flags: "0" }, { phi_flags: undefined }]) {
       const s = setup({ library: () => ok([GUIDE, { ...GUIDE, ...bad }]) });
@@ -102,12 +114,13 @@ describe("owner's hub search with the PC off", () => {
     assert.deepEqual(s.calls, []);
   });
 
-  it("an agent's search_everywhere never uses the gateway's private searches", async () => {
+  // Personal mail is a source agents already search through the PC; with it off they get the online mailboxes' headings.
+  it("an agent's search_everywhere never uses the gateway's private library search", async () => {
     const s = setup();
     const out = await s.withFetch(() => runSearchEverywhere(s.env, { query: "lithium", sources: ["clinical_rag", "mail_personal"] }, { client: "dot-search", audit: () => {}, ...buildCloudSearchAdapters(s.env) }));
-    assert.deepEqual(s.calls, ["public"]);
-    assert.deepEqual(out.results.map((r) => r.title), ["Public leaflet"]);
-    assert.equal(out.sources.mail_personal.status, "error");
+    assert.deepEqual(s.calls.sort(), ["mail:lithium", "public"]);
+    assert.deepEqual(out.results.filter((r) => r.source === "clinical_rag").map((r) => r.title), ["Public leaflet"]);
+    assert.equal(out.sources.mail_personal.status, "ok");
   });
 
   it("hidden documents stay hidden here too, and nothing is shown when the lists can't be read", async () => {

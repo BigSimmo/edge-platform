@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { withLibraryHides } from "./libraryHidesFixture.ts";
-import { sanitiseGithubQuery } from "../src/directSearch.ts";
+import { sanitiseGithubQuery, searchGithubDirect } from "../src/directSearch.ts";
 import { setGlobalEstop } from "../src/estop.ts";
 import { buildCloudSearchAdapters, runSearchEverywhere } from "../src/searchEverywhere.ts";
 import type { Env } from "../src/types.ts";
@@ -84,7 +84,8 @@ describe("search_everywhere direct routes: PC off", () => {
       pages: [page("PC-off test: lithium monitoring"), page("binned", { in_trash: true })],
     });
     for (const s of SOURCES) {
-      assert.deepEqual(out.sources[s], { status: "ok", count: 1 }, s);
+      assert.equal(out.sources[s].status, "ok", s);
+      assert.equal(out.sources[s].count, 1, s);
       assert.deepEqual(titles(s), ["PC-off test: lithium monitoring"], s);
     }
     // Drive asks for names only, with a metadata-only read scope and a correctly signed assertion.
@@ -239,12 +240,12 @@ describe("search_everywhere direct routes: PC on", () => {
 });
 
 describe("search_everywhere direct routes: mail stays PC only without the gateway", () => {
-  it("has no direct route for personal mail, so a PC that is off is still an error", async () => {
+  it("has no direct route for personal mail, so a PC that is off is never 0 found", async () => {
     for (const hubOwner of [false, true]) {
       for (const pc of [() => new Response("down", { status: 530 }), () => Promise.reject(new TypeError("fetch failed"))]) {
         const { out, calls } = await search(makeEnv(), { pc }, { sources: ["mail_personal"] }, hubOwner);
-        assert.equal(out.sources.mail_personal.status, "error");
-        assert.match(out.sources.mail_personal.reason ?? "", /pc bridge HTTP 530|pc bridge unreachable|fetch failed/);
+        assert.equal(out.sources.mail_personal.status, hubOwner ? "error" : "unavailable");
+        assert.match(out.sources.mail_personal.reason ?? "", hubOwner ? /pc bridge/ : /^paused: the PC is off/);
         assert.deepEqual(direct(calls), []);
       }
     }
@@ -350,5 +351,110 @@ describe("sanitiseGithubQuery", () => {
     assert.equal(sanitiseGithubQuery('+repo:BigSimmo/edge-platform cache'), "+ cache");
     assert.equal(sanitiseGithubQuery('repo:"BigSimmo/edge-platform"extra cache'), "extra cache");
     assert.equal(sanitiseGithubQuery("repo:BigSimmo/PsychSift"), "");
+  });
+});
+
+describe("search_everywhere with the PC off: the gateway stands in", () => {
+  const off = () => new Response("down", { status: 530 });
+  const PC_ONLY = ["mail_wa_health", "calendar_wa_health", "pc_files", "onedrive_personal", "mail_archive", "zotero", "supermemory"];
+  const event = (subject: string, extra: object = {}) => ({ source: "personal", id: subject, start: "2026-12-30T10:00:00+08:00", end: "2026-12-30T11:00:00+08:00", calendar: "Home", location: "", subject, ...extra });
+  const gateway = (overrides: Record<string, unknown> = {}) => {
+    const asked: string[] = [];
+    return { asked, reads: {
+      searchMail: async () => { asked.push("mail"); return { state: "ok", workMailExcluded: true, partial: false, items: [{ subject: "Lithium newsletter", date: "2026-12-20" }, { subject: "FW: WA Health lithium", date: "2026-12-20" }] }; },
+      calendars: async ({ start }: { start: string }) => { asked.push(`calendar ${start}`); return { mainOnly: true, sources: { personal: { state: "ok" }, work: { state: "off" } }, events: [event("Lithium talk"), event("Dentist"), event("Private", { held: true }), event("Lithium round", { source: "work" }), event("Lithium day", { calendar: "WA Health" })] }; },
+      searchDrive: async () => { asked.push("drive"); return { state: "ok", items: [
+        { id: "f1", name: "Lithium notes", path: "AI-Agent-Storage/Lithium notes", modifiedTime: "2026-12-20T00:00:00Z", link: "https://docs.google.com/document/d/f1" },
+        { id: "f2", name: "Lithium page", path: "Clinical-OCR-batch1/Lithium page", modifiedTime: "2026-12-20T00:00:00Z" },
+        { id: "f3", name: "Lithium no path" },
+      ] }; },
+      ...overrides,
+    } };
+  };
+  const cloud = ["mail_personal", "calendar_personal", "drive"];
+
+  it("answers mail, calendar and Drive online, says what was covered, and pauses what only the PC can reach", async () => {
+    const { reads, asked } = gateway();
+    const { out, titles } = await search(makeEnv({ DRIVE_SEARCH_SA_KEY: "", GATEWAY_READS: reads }), { pc: off }, { query: "lithium", sources: [...cloud, ...PC_ONLY], limit: 50 });
+    assert.deepEqual(titles("mail_personal"), ["Lithium newsletter"]);
+    assert.deepEqual(titles("calendar_personal"), ["Lithium talk"]);
+    assert.deepEqual(titles("drive"), ["Lithium notes"]);
+    assert.equal(asked.filter((a) => a.startsWith("calendar")).length, 2);
+    for (const s of cloud) assert.match(out.sources[s].reason ?? "", /The PC did not answer/, s);
+    for (const s of PC_ONLY) {
+      assert.equal(out.sources[s].status, "unavailable", s);
+      assert.match(out.sources[s].reason ?? "", /^paused: the PC is off.*no route.*nothing was searched/, s);
+    }
+  });
+
+  it("a gateway that can't answer is never 0 found", async () => {
+    const { reads } = gateway({
+      searchMail: async () => ({ state: "unavailable", workMailExcluded: false, items: [] }),
+      calendars: async () => ({ sources: { personal: { state: "sign_in_needed" } }, events: [] }),
+      searchDrive: async () => { throw new Error("no such method"); },
+    });
+    const { out } = await search(makeEnv({ DRIVE_SEARCH_SA_KEY: "", GATEWAY_READS: reads }), { pc: off }, { query: "lithium", sources: cloud });
+    for (const s of cloud) assert.equal(out.sources[s].status, "unavailable", s);
+    const none = await search(makeEnv({ GATEWAY_READS: gateway().reads }), { pc: off }, { query: "zzz", sources: ["calendar_personal"] });
+    assert.equal(none.out.sources.calendar_personal.status, "unavailable");
+  });
+
+  it("a refusal or a stop at the PC, a patient query and the emergency stop never reach the gateway", async () => {
+    for (const status of [400, 401, 403, 500, 503]) {
+      const { reads, asked } = gateway();
+      await search(makeEnv({ DRIVE_SEARCH_SA_KEY: "", GATEWAY_READS: reads }), { pc: () => new Response(null, { status }) }, { query: "lithium", sources: ["mail_personal", "calendar_personal"] });
+      assert.deepEqual(asked, [], String(status));
+    }
+    const { reads, asked } = gateway();
+    await search(makeEnv({ DRIVE_SEARCH_SA_KEY: "", GATEWAY_READS: reads }), { pc: off }, { query: "Jane Citizen UMRN A1234567", sources: cloud });
+    await search(makeEnv({ DRIVE_SEARCH_SA_KEY: "", GATEWAY_READS: reads }), { pc: () => Response.json({ results: [], sources: {}, estop: true }) }, { query: "lithium", sources: ["calendar_personal", "drive"] });
+    const env = makeEnv({ DRIVE_SEARCH_SA_KEY: "", GATEWAY_READS: reads });
+    await search(env, { pc: async () => { await setGlobalEstop(env, { setBy: "test", source: "cli" }); return off(); } }, { query: "lithium", sources: cloud });
+    assert.deepEqual(asked, []);
+  });
+
+  it("the PC's own 502, a gateway that can't limit calendars, and rows lost to the dates are never read as none", async () => {
+    const first = gateway();
+    await search(makeEnv({ GATEWAY_READS: first.reads }), { pc: () => Response.json({ error: "refused" }, { status: 502 }) }, { query: "lithium", sources: ["mail_personal", "calendar_personal"] });
+    assert.deepEqual(first.asked, []);
+    const { reads } = gateway({ calendars: async () => ({ sources: { personal: { state: "ok" } }, events: [event("Lithium talk")] }) });
+    const { out } = await search(makeEnv({ GATEWAY_READS: reads }), { pc: off }, { query: "lithium", sources: ["mail_personal", "calendar_personal"], until: "2026-06-01" });
+    for (const s of ["mail_personal", "calendar_personal"]) assert.equal(out.sources[s].status, "unavailable", s);
+    assert.deepEqual(out.results, []);
+  });
+
+  it("with the PC on, the gateway is not asked", async () => {
+    const { reads, asked } = gateway();
+    const pc = (url: string) => Response.json(url.endsWith("/api/mail/search") ? { results: [{ subject: "Lithium", mailbox: "personal" }] }
+      : { results: [], sources: { calendar_personal: { status: "ok" }, drive: { status: "ok" } } });
+    const { out } = await search(makeEnv({ DRIVE_SEARCH_SA_KEY: "", GATEWAY_READS: reads }), { pc }, { query: "lithium", sources: cloud });
+    for (const s of cloud) assert.equal(out.sources[s].status, "ok", s);
+    for (const s of cloud) assert.equal(out.sources[s].reason, undefined, s);
+    assert.deepEqual(asked, []);
+  });
+});
+
+describe("searchGithubDirect", () => {
+  it("asks for issues and pull requests separately, unless the query says which", async () => {
+    const env = { GITHUB_RULES_READ_TOKEN: "gh-test" } as unknown as Env;
+    const realFetch = globalThis.fetch;
+    const seen: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const q = new URL(String(input)).searchParams.get("q") ?? "";
+      seen.push(q);
+      const pr = q.includes("is:pull-request");
+      return Response.json({ items: [{ html_url: `https://github.com/BigSimmo/ai-rules/${pr ? "pull/2" : "issues/1"}`, number: pr ? 2 : 1, title: "x", updated_at: pr ? "2026-12-31T00:00:00Z" : "2026-12-01T00:00:00Z" }] });
+    }) as typeof fetch;
+    try {
+      const rows = await searchGithubDirect(env, { query: "cache", limit: 5, since: null });
+      assert.deepEqual(rows.map((r) => r.title), ["BigSimmo/ai-rules#2 x", "BigSimmo/ai-rules#1 x"]);
+      assert.equal(seen.length, 2);
+      assert.ok(seen.every((q) => q.includes("org:BigSimmo") && q.includes("-repo:BigSimmo/PsychSift")));
+      seen.length = 0;
+      await searchGithubDirect(env, { query: "is:pr cache", limit: 5, since: null });
+      assert.equal(seen.length, 1);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 });

@@ -150,6 +150,7 @@ describe("directSearch & searchEverywhere hardening", () => {
       seenUrls.push(url);
       if (url.startsWith("https://pc.example.test/")) return new Response("down", { status: 530 });
       if (url.startsWith("https://api.github.com/search/issues?")) {
+        if (decodeURIComponent(url).includes("is:pull-request")) return Response.json({ items: [] });
         return Response.json({
           items: [
             {

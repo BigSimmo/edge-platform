@@ -410,7 +410,8 @@ export interface PublicRagSearchBinding {
 export interface GatewayReads {
   /** Screened public titles for the scheduled library check. No private search or excerpts. */
   searchPublicCanary?(args: { query: string }): Promise<unknown>;
-  calendars(args: { start: string; days: number }): Promise<unknown>;
+  /** `mainOnly`: each account's own main calendar alone. A gateway that honours it says so in its reply. */
+  calendars(args: { start: string; days: number; mainOnly?: boolean }): Promise<unknown>;
   todos(): Promise<unknown>;
   mail(): Promise<unknown>;
   /** Which of the owner's sign-ins work right now: states only. Absent until the gateway that has it is live. */
@@ -418,6 +419,8 @@ export interface GatewayReads {
   /** The private library, by title. For the signed-in owner page alone: an agent's key must never reach it. */
   searchLibrary(args: { query: string }): Promise<unknown>;
   searchMail(args: { query: string }): Promise<unknown>;
+  /** Drive by file name, in the agents' folder and the top of My Drive. Absent until the gateway that has it is live. */
+  searchDrive?(args: { query: string }): Promise<unknown>;
 }
 
 export interface Env {
