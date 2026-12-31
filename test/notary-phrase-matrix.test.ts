@@ -138,7 +138,7 @@ it("drives unlinked refusal and direct-reply target-mismatch matrix cases throug
         NOTARY_SIGNING_KEY: seed,
         NOTARY_KEY_ID: "notary-matrix",
         NOTARY_BOTS: JSON.stringify({ [bot]: "hermes-cloud" }),
-        NOTARY_OWNER_TELEGRAM_IDS: String(owner),
+        NOTARY_OWNER_TELEGRAM_IDS: String(owner), NOTARY_YES_WITHOUT_REPLY: "on",
       };
       const pending: Promise<unknown>[] = [];
       const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p); }, passThroughOnException() {} } as unknown as ExecutionContext;
@@ -201,7 +201,7 @@ it("drives unlinked refusal and direct-reply target-mismatch matrix cases throug
       NOTARY_SIGNING_KEY: seed,
       NOTARY_KEY_ID: "notary-matrix",
       NOTARY_BOTS: JSON.stringify({ [bot]: "hermes-cloud" }),
-      NOTARY_OWNER_TELEGRAM_IDS: String(owner),
+      NOTARY_OWNER_TELEGRAM_IDS: String(owner), NOTARY_YES_WITHOUT_REPLY: "on",
     };
     const pending: Promise<unknown>[] = [];
     const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p); }, passThroughOnException() {} } as unknown as ExecutionContext;
@@ -273,7 +273,7 @@ it("notaryWorker passes true open pending count and requires exact target for ha
   const db = new DatabaseSync(":memory:");
   const env: NotaryEnv = {
     OPS_DB: makeD1(db), NOTARY_SIGNING_KEY: seed, NOTARY_KEY_ID: "notary-hl",
-    NOTARY_BOTS: JSON.stringify({ [bot]: "hermes-cloud" }), NOTARY_OWNER_TELEGRAM_IDS: String(owner),
+    NOTARY_BOTS: JSON.stringify({ [bot]: "hermes-cloud" }), NOTARY_OWNER_TELEGRAM_IDS: String(owner), NOTARY_YES_WITHOUT_REPLY: "on",
   };
   const pending: Promise<unknown>[] = [];
   const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p); }, passThroughOnException() {} } as unknown as ExecutionContext;
@@ -413,7 +413,7 @@ it("a yes without Reply reaches only a question he was plainly shown last (revie
       const db = new DatabaseSync(":memory:");
       const env: NotaryEnv = {
         OPS_DB: makeD1(db), NOTARY_SIGNING_KEY: seed, NOTARY_KEY_ID: "notary-window",
-        NOTARY_BOTS: JSON.stringify({ [bot]: "hermes-cloud" }), NOTARY_OWNER_TELEGRAM_IDS: String(owner),
+        NOTARY_BOTS: JSON.stringify({ [bot]: "hermes-cloud" }), NOTARY_OWNER_TELEGRAM_IDS: String(owner), NOTARY_YES_WITHOUT_REPLY: "on",
       };
       const pending: Promise<unknown>[] = [];
       const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p); }, passThroughOnException() {} } as unknown as ExecutionContext;
@@ -553,7 +553,7 @@ it("a thank-you after the yes withdraws nothing, and courtesy stays narrow (revi
       const db = new DatabaseSync(":memory:");
       const env: NotaryEnv = {
         OPS_DB: makeD1(db), NOTARY_SIGNING_KEY: seed, NOTARY_KEY_ID: "notary-courtesy",
-        NOTARY_BOTS: JSON.stringify({ [bot]: "hermes-cloud" }), NOTARY_OWNER_TELEGRAM_IDS: String(owner),
+        NOTARY_BOTS: JSON.stringify({ [bot]: "hermes-cloud" }), NOTARY_OWNER_TELEGRAM_IDS: String(owner), NOTARY_YES_WITHOUT_REPLY: "on",
       };
       const pending: Promise<unknown>[] = [];
       const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p); }, passThroughOnException() {} } as unknown as ExecutionContext;
@@ -660,7 +660,7 @@ it("a stop typed without Reply withdraws his yes from the last ten minutes (Josh
       const db = new DatabaseSync(":memory:");
       const env: NotaryEnv = {
         OPS_DB: makeD1(db), NOTARY_SIGNING_KEY: seed, NOTARY_KEY_ID: "notary-stop",
-        NOTARY_BOTS: JSON.stringify({ [bot]: "hermes-cloud" }), NOTARY_OWNER_TELEGRAM_IDS: String(owner),
+        NOTARY_BOTS: JSON.stringify({ [bot]: "hermes-cloud" }), NOTARY_OWNER_TELEGRAM_IDS: String(owner), NOTARY_YES_WITHOUT_REPLY: "on",
       };
       const pending: Promise<unknown>[] = [];
       const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p); }, passThroughOnException() {} } as unknown as ExecutionContext;

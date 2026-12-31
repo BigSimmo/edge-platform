@@ -793,19 +793,37 @@ export function checkTelegramSource(ev: OwnerEvent, ask: Ask, ownerIds: Set<stri
 }
 
 // Deletes, spending, keys, clinical and patient matters, guards, stops and messages. Shared with ai-rules channel_approval.py.
-const NEEDS_REPLY_RE = /\b(?:delet|purg|drop|wip(?:e|ing)|eras|destroy|spend|pay(?:s|ment|ing)?\b|buy|purchas|cost|billing|password|secret|token|keys?\b|credential|clinical|patient|guards?\b|filter|estop|emergency|send|email|mail|publish|public\b)/;
+const NEEDS_REPLY_RE = /\b(?:delet|purg|drop|wip(?:e|ing)|eras|empt(?:y|ie)|undone|destroy|spend|pay(?:s|ment|ing)?\b|buy|purchas|cost|billing|password|secret|token|keys?\b|credential|clinical|patient|guards?\b|filter|estop|emergency|send|email|mail|publish|public\b)/;
 const SEVERAL_PARTS_RE = / (?:and|then|plus) /;
-export function needsReply(ask: Pick<Ask, "target" | "step" | "question">): boolean {
-  return SEVERAL_PARTS_RE.test(` ${norm(ask.step)} | ${norm(ask.target)} `) || NEEDS_REPLY_RE.test(norm(`${ask.target} ${ask.step} ${ask.question}`));
+const spoken = (x: string) => norm(x.replace(/[,;&+|]/g, " and "));
+/** The words of a step that say what is done: "restart-clear-cache" to the worker is restart, clear and cache. */
+function stepWords(ask: Pick<Ask, "target" | "step">): string[] {
+  const words = norm(ask.step).split(" ").filter((w) => !["pr", "pull", "request", "number"].includes(w));
+  if (EVERYDAY_STEPS.has(words.join(" "))) return words.slice(0, 1);   // "apply recommendations" is one action
+  const other = new Set([...norm(ask.target).split(" "), "it", "the", "then", "and", "plus", "or", "to", "on", "in", "of", "for", "now"]);
+  return words.filter((w) => !other.has(w));
+}
+/** An ask his yes answers only by Reply: one with several parts, or that touches what he keeps for his own words. Wide on
+ * purpose, as the agent may not have marked it: every word list here that means more care counts. */
+export function needsReply(ask: Pick<Ask, "target" | "step" | "question"> & { hardLine?: string | null }): boolean {
+  const { target, step, question } = ask;
+  const whole = `${target} ${step} ${target} ${question}`;
+  const marked = { hardLine: null, ...ask };
+  return SEVERAL_PARTS_RE.test(` ${spoken(step)} | ${spoken(target)} `) || stepWords(ask).length > 1
+    || NEEDS_REPLY_RE.test(norm(whole)) || SENSITIVE_RE.test(`${whole} ${norm(whole)}`.toLowerCase()) || shortRules(marked)
+    || Boolean(hardLineOf(marked) || hardLineOf({ ...marked, question: `${target} ${question}` }))
+    || /[^\x00-\x7f]/.test((whole.match(/\p{L}/gu) ?? []).join(""));   // look-alike letters could hide a word
 }
 
 /** "yes, restart it" to an ask to restart and clear the cache names part of the step. Josh, 31 Dec 2026: "a yes to part of a
  * request approves only that part", and a record covers its whole step, so such a yes approves nothing here. */
 export function namesOnlyPart(text: string, ask: Pick<Ask, "target" | "step">): boolean {
   const said = new Set(norm(text).split(" "));
+  const words = stepWords(ask);
+  if (words.some((w) => said.has(w)) && !words.every((w) => said.has(w))) return true;
   // The step, and what it acts on ("web-and-worker"), alike.
   return [ask.step, ask.target].some((whole) => {
-    const parts = norm(whole).split(SEVERAL_PARTS_RE).map((p) => p.split(" ").filter((w) => !["it", "the", "then"].includes(w)));
+    const parts = spoken(whole).split(SEVERAL_PARTS_RE).map((p) => p.split(" ").filter((w) => !["it", "the", "then"].includes(w)));
     // Fails closed: once he names any of it he must name every half, by a word the others don't share.
     const named = parts.filter((p, i) => p.some((w) => said.has(w) && !parts.some((q, j) => j !== i && q.includes(w)))).length;
     return parts.length > 1 && parts.flat().some((w) => said.has(w)) && named < parts.length;

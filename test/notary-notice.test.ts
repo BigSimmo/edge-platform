@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
-import { meantYes } from "../src/notaryRules.ts";
+import { namesOnlyPart, meantYes } from "../src/notaryRules.ts";
 import worker, { notarise, type NotaryEnv } from "../src/notaryWorker.ts";
 
 const OWNER = 5550001;
@@ -34,7 +34,7 @@ function setup() {
   const db = new DatabaseSync(":memory:");
   const env: NotaryEnv = {
     OPS_DB: d1(db), NOTARY_SIGNING_KEY: createHash("sha256").update("synthetic").digest("base64"),
-    NOTARY_BOTS: JSON.stringify({ [BOT]: "hermes-cloud" }), NOTARY_OWNER_TELEGRAM_IDS: String(OWNER),
+    NOTARY_BOTS: JSON.stringify({ [BOT]: "hermes-cloud" }), NOTARY_OWNER_TELEGRAM_IDS: String(OWNER), NOTARY_YES_WITHOUT_REPLY: "on",
   };
   const sent = new Map<number, Msg>();   // the bot's messages as Telegram holds them now
   const told: { chatId: string; replyTo: number; text: string }[] = [];
@@ -473,4 +473,78 @@ it("he is not warned about one message when another answer to the same question 
   await n.see("getUpdates", [{ update_id: 9, edited_message: { ...first.message, text: "yes", edit_date: n.now / 1000 + 1 } }]);
   assert.equal(n.count(), 2);
   assert.equal(n.told.length, 1);
+});
+
+it("an ask about what he keeps for his own words needs a Reply, whether or not its agent said so", async () => {
+  for (const [question, step] of [
+    ["Permanently remove the old backups?", "remove"], ["Turn off PHI masking on uploads?", "turn-off"], ["Disable the halt switch?", "disable"],
+    ["Upgrade to the Pro plan at $30 a month?", "upgrade"], ["Overwrite the live database?", "overwrite"], ["Change the lithium dose table?", "change"],
+    ["Empty the old folder?", "clear-folder"], ["Tidy the list? It can't be undone.", "tidy"], ["Restart the worker?", "restart-clear-cache"],
+    ["Merge and deploy it?", "merge/deploy"], ["Restart w\u043erker?", "restart"],
+  ]) {
+    const n = setup();
+    await n.ask(`${question}\nApproval ref: target=thing step=${step}`);
+    await n.say("yes");
+    assert.equal(n.count(), 0, question);
+    assert.match(n.last(), /direct reply/, question);
+  }
+});
+
+it("a no read before the yes it answers still stops it", async () => {
+  // The yes is waiting on Telegram's copy of the question while another poll brings what he said next.
+  const race = async (next: string, opts: { reply?: "ask" | "yes" | "chat" | "other"; linked?: boolean; edit?: boolean } = {}) => {
+    const n = setup();
+    const chat = await n.ask("Morning.");
+    n.now += 1000;
+    const ask = await n.ask();
+    n.now += 6000;
+    const from = { id: OWNER, is_bot: false }, inChat = { id: OWNER, type: "private" };
+    const yes = { message_id: ask.message_id + 1, date: n.now / 1000, chat: inChat, from, text: "yes", ...(opts.linked ? { reply_to_message: ask } : {}) };
+    const to = opts.reply && { ask, yes, chat, other: { ...chat, message_id: 5 } }[opts.reply];
+    const later = { message_id: opts.edit ? 50 : yes.message_id + 2, date: n.now / 1000 - (opts.edit ? 60 : 0), chat: inChat, from, text: next,
+      ...(to ? { reply_to_message: to } : {}), ...(opts.edit ? { edit_date: n.now / 1000 } : {}) };
+    let told = 0;
+    const read = (item: unknown, tell?: Parameters<typeof notarise>[5]) =>
+      notarise(n.env, BOT, "getUpdates", JSON.stringify({ ok: true, result: [item] }), n.now + 2000, tell);
+    if (opts.linked) await read({ update_id: 2, message: later });   // fetched out of order
+    await read({ update_id: 1, message: yes }, async (_chat, replyTo, text) => {
+      if (told++ === 0 && !opts.linked) await read(opts.edit ? { update_id: 2, edited_message: later } : { update_id: 2, message: later });
+      return { message_id: 900 + told, text, reply_to_message: n.sent.get(replyTo) };
+    });
+    return n.count();
+  };
+  for (const no of ["no", "stop", "not that one", "wait, don't", "\u{1F44E}", "PR 13 instead"]) {
+    assert.equal(await race(no), 0, no);
+    assert.equal(await race(no, { reply: "ask" }), 0, `${no}, as a reply to the question`);
+    assert.equal(await race(no, { reply: "yes" }), 0, `${no}, as a reply to his yes`);
+    assert.equal(await race(no, { reply: "ask", linked: true }), 0, `${no}, after a yes sent as a Reply`);
+  }
+  assert.equal(await race("no", { reply: "chat" }), 0, "under another message");
+  assert.equal(await race("no", { edit: true }), 0, "an earlier message edited into a no");
+  assert.equal(await race("no", { linked: true }), 0, "no without Reply after a yes with one");
+  for (const fine of ["thanks", "yes", "\u{1F44D}"]) assert.equal(await race(fine), 1, fine);
+  assert.equal(await race("interesting", { reply: "chat" }), 1, "about something else");
+});
+
+it("with the setting off, every yes needs a Reply", async () => {
+  for (const setting of [undefined, "", "off", "ON", "true"]) {
+    const n = setup();
+    n.env.NOTARY_YES_WITHOUT_REPLY = setting;
+    const ask = await n.ask();
+    await n.say("yes");
+    assert.equal(n.count(), 0, String(setting));
+    assert.match(n.last(), /reply directly to the question/);
+    await n.say("yes", ask);
+    assert.equal(n.count(), 1, String(setting));
+  }
+});
+
+it("a yes that names some of a step's words must name them all", () => {
+  for (const [text, step, target, part] of [
+    ["yes restart it", "restart-clear-cache", "worker", true], ["yes merge PR 12", "merge/deploy", "PR 12", true],
+    ["yes merge", "merge,deploy", "PR 12", true], ["yes restart web", "restart", "web,worker", true],
+    ["yes restart and clear cache", "restart-clear-cache", "worker", false], ["yes", "restart-clear-cache", "worker", false],
+    ["yes merge it", "merge-pr", "PR 12", false], ["yes restart it", "restart-worker", "worker", false],
+    ["yes apply them", "apply recommendations", "audit", false], ["yes merge PR 12", "merge", "ai-rules#12", false],
+  ] as const) assert.equal(namesOnlyPart(text, { step, target }), part, `${text} / ${step} / ${target}`);
 });

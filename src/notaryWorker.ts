@@ -16,7 +16,7 @@
 
 import { canonicalJson } from "./approvals";
 import {
-  affirmative, AGENTS, awst, checkTelegramEvent, Declined, HARD_TTL_MS, isoUtc, LOW_TTL_MS, meansStop, meantYes, needsReply, parseAsk, recordTtlMs, withdraws,
+  affirmative, AGENTS, awst, checkTelegramEvent, Declined, HARD_TTL_MS, isoUtc, LOW_TTL_MS, meansStop, meantYes, namesOnlyPart, needsReply, onlyCourtesy, parseAsk, recordTtlMs, withdraws,
   type Ask, type OwnerEvent,
 } from "./notaryRules";
 
@@ -29,6 +29,8 @@ export interface NotaryEnv {
   NOTARY_BOTS?: string;
   /** Comma-separated numeric Telegram user ids of the owner. */
   NOTARY_OWNER_TELEGRAM_IDS?: string;
+  /** "on": a typed yes without Reply may answer the only question waiting. Anything else: every yes needs a Reply. */
+  NOTARY_YES_WITHOUT_REPLY?: string;
 }
 
 // Fixed upstream: no variable or secret can point the notary at another server.
@@ -353,6 +355,8 @@ async function bindAsk(db: D1Database, env: NotaryEnv, botId: string, chatId: st
   const unlinked = replied === undefined && msg?.quote === undefined && msg?.external_reply === undefined;
   if (!unlinked && (!replied || typeof replied !== "object")) return "not-a-reply";
   let row: AskRow | null;
+  // Off unless the setting says "on": then every yes needs a Reply, as before.
+  if (unlinked && env.NOTARY_YES_WITHOUT_REPLY !== "on") return "not-a-reply";
   if (unlinked) {
     // Typed without Reply: it can only answer the one question waiting. A question voided or expired since he
     // wrote still counts as waiting, so losing one of two can't turn an unclear yes into an answer to the other.
@@ -461,6 +465,35 @@ async function stopRecent(db: D1Database, botId: string, chatId: string, msg: Tg
   return true;
 }
 
+// Anything he says that isn't a yes or a thank-you, kept before the rest of the message is looked at. His yes can be waiting
+// on Telegram while it is checked, so a "no" sent after it may be read first, when there is no approval to withdraw yet.
+// The signing looks here, in the same step that claims the ask. Nothing is kept once no ask is open: the ordinary
+// withdrawals cover an approval that exists.
+// Telegram numbers messages in order, so the number says which came first within a second. An edit goes by its time alone.
+const ownerNo = (chatId: string, about: string | number, id = 0) => `owner-no:${chatId}:${about}:${String(id).padStart(16, "0")}`;
+const AN_EDIT = Number.MAX_SAFE_INTEGER;
+async function noteNo(db: D1Database, botId: string, chatId: string, msg: TgMessage, nowMs: number): Promise<void> {
+  const text = typeof msg.text === "string" ? msg.text : "";
+  const replied = msg?.reply_to_message;
+  const about = replied && typeof replied === "object" && Number.isSafeInteger(Number(replied.message_id)) ? String(replied.message_id) : null;
+  const ask = about && await db.prepare(`SELECT target, step, question, hard_line AS hardLine FROM notary_asks WHERE bot_id = ? AND chat_id = ?
+    AND message_id = ?`).bind(botId, chatId, about).first<{ target: string; step: string; question: string; hardLine: string | null }>();
+  const stop = meansStop(text);
+  if (!stop && text.length <= 400 && (onlyCourtesy(text) || !withdraws(text, ask || { target: "", step: "", question: "" }))) return;
+  const saidAtMs = Number(msg.edit_date || msg.date) * 1000;
+  // Under one of the agent's other messages, only a plain stop is about the approval.
+  const id = msg.edit_date ? AN_EDIT : Number(msg.message_id);
+  const codes = [about === null || (stop && !ask) ? ownerNo(chatId, "any", id) : null, about === null ? null : ownerNo(chatId, about, id)];
+  for (const code of codes) {
+    if (code) await db.prepare(`INSERT INTO notary_events (at_ms, bot_id, code) SELECT ?, ?, ? WHERE EXISTS
+      (SELECT 1 FROM notary_asks WHERE bot_id = ? AND chat_id = ? AND status = 'open')`)
+      .bind(saidAtMs > 0 ? saidAtMs : nowMs, botId, code, botId, chatId).run();
+  }
+}
+// Said after the yes, about that ask, about the yes itself, or about nothing in particular.
+const SAID_NO = `SELECT 1 FROM notary_events WHERE bot_id = ? AND at_ms >= ?
+  AND ((code > ? AND code <= ?) OR (code > ? AND code <= ?) OR (code > ? AND code <= ?))`;
+
 async function noteInbound(db: D1Database, env: NotaryEnv, botId: string, agent: string, update: TgMessage,
                            owners: Set<string>, nowMs: number, editedInBatch: Set<string>, notices: Notice[],
                            tell?: TellOwner): Promise<void> {
@@ -470,6 +503,7 @@ async function noteInbound(db: D1Database, env: NotaryEnv, botId: string, agent:
   const chatId = String(msg?.chat?.id ?? "");
   const messageId = Number(msg?.message_id);
   if (!Number.isSafeInteger(messageId)) return;
+  await noteNo(db, botId, chatId, msg, nowMs);
   if (edited) {
     // An edited answer never counts, and an edit to one that already made a record withdraws it.
     const editedId = await recordIdFor(botId, chatId, messageId);
@@ -570,8 +604,9 @@ async function noteInbound(db: D1Database, env: NotaryEnv, botId: string, agent:
   const ev = telegramEvent(msg, unlinked ? "" : replyTo, Boolean(edited));
   let risk: "low" | "hard_line";
   try {
+    if (unlinked && needsReply(ask) && !namesOnlyPart(ev.text, ask)) throw new Declined("hard-line-needs-reply");
     risk = checkTelegramEvent(ev, ask, owners, nowMs);
-    if (unlinked && (risk !== "low" || needsReply(ask))) throw new Declined("hard-line-needs-reply");
+    if (unlinked && risk !== "low") throw new Declined("hard-line-needs-reply");
   } catch (err) {
     const code = err instanceof Declined ? err.code : "check-error";
     await logEvent(db, botId, code, nowMs);
@@ -594,17 +629,24 @@ async function noteInbound(db: D1Database, env: NotaryEnv, botId: string, agent:
   }
   const { record, expiresMs } = await signedTelegramRecord(key, env.NOTARY_KEY_ID || "notary-1",
     recId, botId, agent, ev, ask, nowMs, risk, "typed", recordTtlMs(risk, ask, ev.text));
+  const saidNo = [botId, ev.sentAtMs, ...["any", bound.message_id, messageId]
+    .flatMap((about) => [ownerNo(chatId, about, messageId), ownerNo(chatId, about, AN_EDIT)])];
   // Claim the ask and store the record together: either both happen or neither does.
   const [, stored] = await db.batch([
     db.prepare(`UPDATE notary_asks SET status = 'used', record_id = ?
       WHERE bot_id = ? AND chat_id = ? AND message_id = ? AND status = 'open' AND expires_at_ms > ?
-        AND NOT EXISTS (SELECT 1 FROM notary_withdrawn WHERE bot_id = ? AND rec_id = ?)`)
-      .bind(recId, botId, chatId, bound.message_id, nowMs, botId, recId),
+        AND NOT EXISTS (SELECT 1 FROM notary_withdrawn WHERE bot_id = ? AND rec_id = ?) AND NOT EXISTS (${SAID_NO})`)
+      .bind(recId, botId, chatId, bound.message_id, nowMs, botId, recId, ...saidNo),
     db.prepare(`INSERT INTO approvals (id, expires_at_us, record_json)
       SELECT ?, ?, ? WHERE changes() > 0 AND EXISTS (SELECT 1 FROM notary_asks WHERE bot_id = ? AND chat_id = ? AND message_id = ?
         AND status = 'used' AND record_id = ?) ON CONFLICT(id) DO NOTHING`)
       .bind(recId, expiresMs * 1000, canonicalJson(record), botId, chatId, bound.message_id, recId),
   ]) as { meta?: { changes?: number } }[];
+  if (!stored?.meta?.changes && await db.prepare(SAID_NO).bind(...saidNo).first()) {
+    await logEvent(db, botId, "said-no-since", nowMs);
+    notices.push(() => tellRefused(db, botId, msg, recId, "ask-withdrawn", tell, nowMs));
+    return;
+  }
   await logEvent(db, botId, stored?.meta?.changes ? (risk === "hard_line" ? "signed-hard-line" : "signed") : "ask-already-used", nowMs);
 }
 
