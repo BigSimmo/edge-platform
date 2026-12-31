@@ -400,6 +400,12 @@ describe("SURNAME, Given: organisation and medicine or place pairs are not a per
     }
   });
 
+  it("a listed pair never hides a person with a birth date after it", () => {
+    for (const mark of [". ", " - ", ": ", " (", "; ", " \u2013 "]) {
+      assert.equal(blocked(`Clinic at WA, Perth${mark}Jane Citizen DOB 01/02/1990`), true, mark);
+    }
+  });
+
   it("keeps name plus number, name plus birth date and labelled names for place and medicine-like surnames", () => {
     for (const [given, surname] of [
       ["Jane", "Citizen"], ["John", "Perth"], ["Jessica", "Ward"], ["April", "West"], ["Paul", "Lithgow"], ["Ada", "Valpro"],

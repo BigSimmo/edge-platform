@@ -517,13 +517,16 @@ const NOT_GIVEN_NAME_SRC =
 const NOT_A_PERSON_PAIR_SRC = `(?!(?:${NOT_SURNAME_SRC}),\\s*(?:${NOT_GIVEN_NAME_SRC})(?![\\p{L}'’-]|[\\s,]+\\p{Lu}))`;
 
 // Patient name patterns (case-sensitive Title Case after label or SURNAME, Given)
-const PATIENT_NAME_RE = new RegExp(
+const patientNameRe = (skip: string) => new RegExp(
   /(?:\b(?:[Pp]atient|PATIENT|[Pp]t|PT|[Nn]ame|NAME|[Cc]lient|CLIENT|[Ss]urname|SURNAME|[Gg]iven\s+[Nn]ame|[Rr][Ee])\s*[:#-]\s*[A-Z][a-z'’-]{1,24}(?:\s+[A-Z][a-z'’-]{1,24}){1,2}\b|\bNOT_A_PERSON_PAIR[A-Z]{2,20},\s*[A-Z][a-z'’-]{1,20}\b)/.source.replace(
     "NOT_A_PERSON_PAIR",
-    () => NOT_A_PERSON_PAIR_SRC,
+    () => skip,
   ),
   "gu",
 );
+// Only the clinical-word rule skips a listed pair. Beside a birth date every pair counts: "WA, Perth. Jane Citizen DOB ...".
+const PATIENT_NAME_RE = patientNameRe("");
+const PATIENT_NAME_NOT_PLACE_RE = patientNameRe(NOT_A_PERSON_PAIR_SRC);
 
 // A lower-case name after a patient/name label ("Patient: jane citizen", "name: jane citizen"), the name
 // slot of BigSimmo/ai-rules' store_send rule `lowercase_name_plus_umrn` (sensitive-patterns.json), copied as is.
@@ -748,7 +751,7 @@ export const __proximityForTests = Object.freeze({
   rules: Object.freeze([
     { id: "any_umrn+lowercase_name", reA: ANY_UMRN_FOR_PROXIMITY_RE, reB: LOWERCASE_LABELLED_NAME_RE, maxDistance: S1A_PROXIMITY_CHARS },
     { id: "patient_name+dob", reA: PATIENT_NAME_RE, reB: DOB_RE, maxDistance: S1A_PROXIMITY_CHARS },
-    { id: "patient_name+clinical", reA: PATIENT_NAME_RE, reB: CLINICAL_DETAIL_RE, maxDistance: S1A_PROXIMITY_CHARS },
+    { id: "patient_name+clinical", reA: PATIENT_NAME_NOT_PLACE_RE, reB: CLINICAL_DETAIL_RE, maxDistance: S1A_PROXIMITY_CHARS },
   ]),
 });
 
@@ -904,7 +907,7 @@ export function checkStoreSendPatientData(text: string): PatientFilterResult {
     if (hasProximityMatch(candidate, PATIENT_NAME_RE, DOB_RE, S1A_PROXIMITY_CHARS)) {
       addReason("name_plus_dob");
     }
-    if (hasProximityMatch(candidate, PATIENT_NAME_RE, CLINICAL_DETAIL_RE, S1A_PROXIMITY_CHARS)) {
+    if (hasProximityMatch(candidate, PATIENT_NAME_NOT_PLACE_RE, CLINICAL_DETAIL_RE, S1A_PROXIMITY_CHARS)) {
       addReason("name_plus_clinical_detail");
     }
   }
