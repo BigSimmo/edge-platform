@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { evaluate, guardPaths, loadConfig, parseApproval, processPr, main, paged, diffSignature, sameDiffHeads, compareHeads, cleanMergeHeads, topPaths, neverReviewed, harmlessPatch, hasOwnerWords, ownerWordsPaths, independentVerdicts, camelTokens, trustedCommenter, REVIEW_APP } from './guard-review.mjs';
+import { evaluate, guardPaths, loadConfig, parseApproval, processPr, main, paged, diffSignature, sameDiffHeads, compareHeads, cleanMergeHeads, topPaths, neverReviewed, harmlessPatch, hasOwnerWords, ownerWordsPaths, independentVerdicts, camelTokens, trustedCommenter, REVIEW_APP, stopOrFilterPaths, grantsOverride } from './guard-review.mjs';
 
 const config = loadConfig();
 const HEAD = 'a'.repeat(40);
@@ -1033,8 +1033,9 @@ test('fix 2: estopState, notary and notary-race tests are owner-words paths; unr
   for (const f of ['test/estopState.test.ts', 'test/notary.test.ts', 'test/notary-race.test.ts', 'test/notaryWorker.test.ts',
     'test/approvals.test.ts', 'test/canonical-patient-filter.test.ts', 'test/vendored-filter-prose-secrets.test.ts', 'src/notaryWorker.ts']) {
     assert.deepEqual(ownerWordsPaths([f], config), [f], f);
-    assert.equal(run({ files: [f], comments: [APPROVE_HEAD()] }).state, 'failure', `${f}: needs JOSH-WORDS`);
-    assert.equal(run({ files: [f], comments: [APPROVE_HEAD(), comment(`OWNER-APPROVAL: ${HEAD}\n${WORDS}`, OWNER_LOGIN)] }).state, 'success', f);
+    assert.equal(run({ files: [f], comments: [APPROVE_HEAD()] }).state, 'failure', `${f}: needs JOSH-WORDS, or a tests check if it is a named test`);
+    // With a code file beside it, his words are needed again (31 Dec 2026: only documents or tests go without).
+    assert.equal(run({ files: [f, 'src/x.ts'], comments: [APPROVE_HEAD(), comment(`OWNER-APPROVAL: ${HEAD}\n${WORDS}`, OWNER_LOGIN)] }).state, 'success', f);
   }
   for (const f of ['test/hub.test.ts', 'test/restopper.test.ts', 'src/notarize.ts', 'test/secretary.test.ts', 'src/graphite.ts', 'docs/notary.md']) {
     assert.deepEqual(ownerWordsPaths([f], config), [], f);
@@ -1092,8 +1093,9 @@ test('review 2 must-fix 1: curly apostrophes and other refusals in JOSH-WORDS ne
 test('review 2 must-fix 2: agentStop, hub-filter-pins and the approval fixture generator are owner-words paths', () => {
   for (const f of ['test/agentStop.test.ts', 'test/hub-filter-pins.test.ts', 'test/generate-approval-fixture.py']) {
     assert.deepEqual(ownerWordsPaths([f], config), [f], f);
-    assert.equal(run({ files: [f], comments: [APPROVE_HEAD()] }).state, 'failure', `${f}: needs JOSH-WORDS`);
-    assert.equal(run({ files: [f], comments: [APPROVE_HEAD(), comment(`OWNER-APPROVAL: ${HEAD}\n${WORDS}`, OWNER_LOGIN)] }).state, 'success', f);
+    assert.equal(run({ files: [f], comments: [APPROVE_HEAD()] }).state, 'failure', `${f}: needs JOSH-WORDS, or a tests check if it is a named test`);
+    // With a code file beside it, his words are needed again (31 Dec 2026: only documents or tests go without).
+    assert.equal(run({ files: [f, 'src/x.ts'], comments: [APPROVE_HEAD(), comment(`OWNER-APPROVAL: ${HEAD}\n${WORDS}`, OWNER_LOGIN)] }).state, 'success', f);
   }
 });
 
@@ -1268,4 +1270,81 @@ test('shipped config has no duplicate paths, preserves JOSA-1705 hold, and cover
   ];
   assert.deepEqual(guardPaths(added, config), [...added].sort());
   assert.deepEqual(guardPaths(['src/opsDb.ts', 'src/hubActions.ts', 'src/voice.ts'], config), []);
+});
+
+// ---- Josh, 31 Dec 2026 20:23 and 20:24 AWST: recorded yes from any chat, polite sign-offs, tests and documents only ----
+const APPROVE_BY_TWO = `REVIEW: APPROVE ${HEAD}\nREVIEWER: agent-two`;
+const RULES_FILE = 'src/approvals.ts';
+const TALK = 'https://claude.ai/code/project/abc#cmsg_1';
+const NOON = Date.parse('2026-12-22T04:00:00Z'); // 12:00 AWST
+const appNote = (over = {}, { words = 'I approve the new approval checks', when = '22 Dec 2026 08:30', link = `JOSH-MESSAGE: ${TALK}`, first = `OWNER-APPROVAL: ${HEAD}` } = {}) => ({
+  body: `${first}\nJOSH-WORDS: "${words}" (${when} AWST)\n${link}`, author_association: 'CONTRIBUTOR',
+  user: { login: 'bigsimmo-agents[bot]', type: 'Bot' }, created_at: '2026-12-22T01:00:00Z', updated_at: '2026-12-22T01:00:00Z', ...over });
+const judged = (files, comments, now = NOON, extra = {}) => run({ files, comments, now, ...extra }).state;
+
+test('31 Dec: the agents App can record a yes with a link to his message, for 24 hours', () => {
+  const ok = comment(APPROVE_BY_TWO);
+  assert.equal(judged([RULES_FILE], [ok, appNote()]), 'success');
+  assert.equal(judged([RULES_FILE], [appNote()]), 'failure', 'still needs an independent review');
+  assert.equal(judged([RULES_FILE], [ok, appNote()], Date.parse('2026-12-23T00:30:00Z')), 'success', 'exactly 24 hours');
+  assert.equal(judged([RULES_FILE], [ok, appNote()], Date.parse('2026-12-23T00:31:00Z')), 'failure', 'after 24 hours');
+  for (const [why, note] of Object.entries({
+    'no link': appNote({}, { link: '' }), 'other site': appNote({}, { link: 'JOSH-MESSAGE: https://example.com/claude.ai/x' }),
+    'look-alike site': appNote({}, { link: 'JOSH-MESSAGE: https://claude.ai.example.com/x' }), 'indented link': appNote({}, { link: `  JOSH-MESSAGE: ${TALK}` }),
+    edited: appNote({ updated_at: '2026-12-22T02:00:00Z' }), 'before he spoke': appNote({}, { when: '22 Dec 2026 09:30' }),
+    refusal: appNote({}, { words: 'I approve it, but hold for now' }), 'other head': appNote({}, { first: `OWNER-APPROVAL: ${OLD}` }),
+    'no post time': appNote({ created_at: undefined, updated_at: undefined }),
+    'other bot': appNote({ user: { login: 'helper[bot]', type: 'Bot' } }), 'fake app': appNote({ user: { login: 'bigsimmo-agents[bot]', type: 'User' } }),
+    'reviews-only app': appNote({ user: { login: 'bigsimmo-reviewer[bot]', type: 'Bot', id: 371360510 } }),
+    'spoofed owner': appNote({ author_association: 'OWNER' }), collaborator: appNote({ user: { login: 'someone', type: 'User' }, author_association: 'COLLABORATOR' }),
+  })) assert.equal(judged([RULES_FILE], [ok, note]), 'failure', why);
+  const stale = appNote({}, { first: `JOSH-WORDS: "I approve this too" (20 Dec 2026 08:30 AWST)\nOWNER-APPROVAL: ${HEAD}` });
+  assert.equal(judged([RULES_FILE], [ok, stale]), 'failure', 'a fresh yes never carries a stale one');
+});
+test('31 Dec: the App never records a yes for the emergency stop or the patient filter', () => {
+  const ok = comment(APPROVE_BY_TWO);
+  for (const f of ['src/estop.ts', 'src/estopState.ts', 'src/agentStop.ts', 'src/vendor/patient-filter.mjs', 'src/vendor/sensitive-patterns.json', 'src/hubFilter.ts']) {
+    assert.deepEqual(stopOrFilterPaths([f]), [f], f);
+    assert.equal(judged([f, RULES_FILE], [ok, appNote()]), 'failure', f);
+    assert.equal(judged([f, RULES_FILE], [ok, comment(`OWNER-APPROVAL: ${HEAD}\n${WORDS}`, { ...OWNER_LOGIN })]), 'success', `${f}: his own post still counts`);
+  }
+  assert.deepEqual(stopOrFilterPaths([RULES_FILE, 'src/stopwatch.ts']), []);
+});
+test('31 Dec: the App can record an override with a link, but not for a stop or filter file', () => {
+  const self = comment(`SELF-REVIEW: PASS ${HEAD}\nREVIEWER: agent-one`);
+  const note = appNote({}, { first: `OWNER-OVERRIDE: ${HEAD}`, words: 'override review on PR 7' });
+  assert.equal(judged(GUARD, [self, note]), 'success');
+  assert.equal(judged(GUARD, [note]), 'failure', 'self-review still needed');
+  assert.equal(judged(GUARD, [self, note], NOON + 2 * 86_400_000), 'failure', 'after 24 hours');
+  assert.equal(judged([...GUARD, 'src/stop.ts'], [self, note]), 'failure');
+  assert.equal(judged(GUARD, [self, appNote({}, { first: `OWNER-OVERRIDE: ${HEAD}`, words: 'override review on PR 8' })]), 'failure', 'another PR');
+});
+test('31 Dec: a polite sign-off after an approval is no refusal; every real one still is', () => {
+  const words = (t) => comment(`OWNER-APPROVAL: ${HEAD}\nJOSH-WORDS: "${t}" (22 Dec 2026 08:30 AWST)`, { ...OWNER_LOGIN });
+  const go = (t) => hasOwnerWords([words(t)], [], HEAD);
+  for (const t of ['I approve merging PR 7. No need to ask me again.', 'Yes, merge PR 7. Don\u2019t ask again', 'Approve PR 7. No rush.', 'Go ahead with PR 7! No worries.']) {
+    assert.equal(go(t), true, t);
+    if (!/^Go/.test(t)) assert.equal(grantsOverride(t, 7), true, t);
+  }
+  for (const t of ['No worries', 'No. No rush.', 'Not yet. No rush.', 'No need to ask me again', 'I approve PR 7. No.', 'I approve PR 7. Hold on. No rush.',
+    'I approve PR 7? No worries.', 'I approve PR 7. No need to merge it.', 'I approve PR 7. No rush, wait for me.', 'I approve no worries',
+    'I approve PR 7. Don\u2019t merge it. No worries.', 'I approve PR 7. Never ask again.', 'I approve the emergency stop fix. No rush.']) assert.equal(go(t), false, t);
+});
+test('31 Dec: only documents or named tests need an independent review, not his words', () => {
+  const t = 'test/notary.test.ts';
+  const checked = (over) => comment(`${APPROVE_BY_TWO}\nTESTS-CHECKED: no test is easier to pass`, over);
+  assert.equal(judged([t], [checked()]), 'success');
+  assert.equal(judged([t, 'docs/notes.md'], [checked()]), 'success');
+  assert.equal(judged([t], []), 'failure', 'needs a review');
+  assert.equal(judged([t], [comment(APPROVE_BY_TWO)]), 'failure', 'reviewer must check the tests');
+  assert.equal(judged([t], [comment(`${APPROVE_BY_TWO}\nTESTS-CHECKED: one is easier to pass`)]), 'failure');
+  assert.equal(judged([t], [comment(`REVIEW: APPROVE ${HEAD}\nREVIEWER: agent-one\nTESTS-CHECKED: no test is easier to pass`)]), 'failure', 'own review');
+  assert.equal(judged([t], [checked(), comment(`REVIEW: CHANGES ${HEAD}\nREVIEWER: agent-two`)]), 'failure', 'changes asked for');
+  // Anything else in the change brings his words back: code, a renamed code file, rule files, clinical text, test data, workflows.
+  for (const f of [RULES_FILE, 'src/plain.ts', 'AGENTS.md', 'pc/skills/x/SKILL.md', 'clinical/doses.md', 'test/fixtures/data.json', '.github/workflows/test-x.yml', 'test/helper.mjs']) {
+    assert.equal(judged([t, f], [checked()]), 'failure', f);
+  }
+  const rev = (body) => ({ state: 'COMMENTED', commit_id: HEAD, submitted_at: '2026-12-22T01:00:00Z', body, author_association: 'CONTRIBUTOR', user: { login: 'bigsimmo-agents[bot]', type: 'Bot' } });
+  assert.equal(judged([t], [], NOON, { reviews: [rev(APPROVE_BY_TWO)] }), 'failure');
+  assert.equal(judged([t], [], NOON, { reviews: [rev(`${APPROVE_BY_TWO}\nTESTS-CHECKED: no test is easier to pass`)] }), 'success');
 });

@@ -3,7 +3,7 @@ import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
 import { verify } from "../src/approvals.ts";
-import { affirmative, explicitTargetConflict, isPlainApproval, norm, ownerOnly, parseAsk, withoutCourtesy } from "../src/notaryRules.ts";
+import { affirmative, explicitTargetConflict, isPlainApproval, norm, ownerOnly, parseAsk, recordTtlMs, withoutCourtesy } from "../src/notaryRules.ts";
 import worker, { notarise, type NotaryEnv } from "../src/notaryWorker.ts";
 
 // Synthetic ids and keys only.
@@ -117,7 +117,7 @@ it("signs one record for the owner's reply to an open ask, and the hub verifies 
     assert.equal(rec.risk, "low");
     assert.equal(rec.taken_by, "hermes-cloud");
     assert.equal(rec.question, "Restart the docling worker on the VM?");
-    assert.equal(Date.parse(rec.expires_at) - Date.parse(rec.said_at), 60 * 60_000);
+    assert.equal(Date.parse(rec.expires_at) - Date.parse(rec.said_at), 24 * 60 * 60_000);
     assert.ok(await verify(rec, { "notary-test": rawPublic }), "hub verify accepts the notary record");
     assert.equal(await verify({ ...rec, words: "yes and also delete prod" }, { "notary-test": rawPublic }), null);
   } finally { n.restore(); }
@@ -354,7 +354,7 @@ it("a hard line needs typed words naming the action and lasts 30 minutes", async
     await n.owner("yes rotate paperclip-api-key", n.replyTo(id));
     const [rec] = n.records();
     assert.equal(rec.risk, "hard_line");
-    assert.equal(Date.parse(rec.expires_at) - Date.parse(rec.said_at), 30 * 60_000);
+    assert.equal(Date.parse(rec.expires_at) - Date.parse(rec.said_at), 24 * 60 * 60_000);
   } finally { n.restore(); }
 });
 
@@ -881,5 +881,24 @@ it("measures MAX_PARSE_BYTES in UTF-8 bytes rather than UTF-16 code units", asyn
       n.db.prepare("SELECT bot_id, code FROM notary_events").all().map((r) => ({ ...(r as Record<string, unknown>) })),
       [{ bot_id: BOT, code: "body-too-large" }],
     );
+  } finally { n.restore(); }
+});
+
+it("a yes about the emergency stop or the patient filter keeps its short life; any other lasts 24 hours", async (t) => {
+  const HOUR = 60 * 60_000;
+  const ask = (target: string, question = "Go?") => ({ target, step: "deploy", question });
+  for (const x of ["patient-filter", "patientFilter.ts", "phi-guard", "estop-client", "hardstops", "stop-page", "sensitive-patterns"]) {
+    assert.equal(recordTtlMs("low", ask(x)), HOUR, x);
+    assert.equal(recordTtlMs("hard_line", ask(x)), HOUR / 2, x);
+  }
+  assert.equal(recordTtlMs("low", ask("worker", "Change the emergency stop?")), HOUR);
+  assert.equal(recordTtlMs("low", ask("docling-worker")), 24 * HOUR);
+  assert.equal(recordTtlMs("hard_line", ask("stopwatch-app")), 24 * HOUR);
+  t.mock.method(Date, "now", () => T0 + 10_000);
+  const n = setup();
+  try {
+    const id = await n.ask("Deploy the patient filter?\nApproval ref: target=filter-kit step=deploy");
+    await n.owner("yes, deploy filter-kit", n.replyTo(id));
+    for (const rec of n.records()) assert.ok(Date.parse(rec.expires_at) - Date.parse(rec.said_at) <= HOUR);
   } finally { n.restore(); }
 });
