@@ -528,7 +528,7 @@ const ID_DOSE =
   `|\\d{1,2}(?:[:.]\\d{1,2})?${ID_WS}{0,2}(?:g|l|am|pm)(?![A-Za-z]))`;
 // Where a Medicare number stops: its last digit (the person's place on the card) may follow a space, but a figure that starts
 // a dose ("1 2.5 mg", "1 5 or 10 mg", "1 1/2 tablets") is the dose, and is never taken as part of the number.
-const MEDICARE_NEXT_DOSE = `(?:${ID_DOSE}|\\d+[.,]\\d|(?:\\d{1,2}[ ])?\\d/\\d|\\d+[ ]?(?:or|and|to)[ ]?${ID_DOSE})`;
+const MEDICARE_NEXT_DOSE = `(?:${ID_DOSE}|\\d+[.,]\\d|(?:\\d{1,2}[ ])?\\d[/\\u2044]\\d|\\d+[ ]?[\\u00bc-\\u00be\\u2150-\\u215e]|\\d+[ ]?(?:or|and|to)[ ]?${ID_DOSE})`;
 const MEDICARE_LAST = `(?:\\d|[ /-](?!${MEDICARE_NEXT_DOSE})\\d)?`;
 const withMedicareLast = (re) => new RegExp(re.source.replace('LAST', MEDICARE_LAST), re.flags);
 const CORE_MEDICARE_RE = withMedicareLast(/\bmedicare(?:\s*(?:card|no\.?|num(?:ber)?|#|id))*\s*(?:is\s+)?(?:[:#-]\s*)?[2-6]\d{3}[ .-]?\d{5}[ .-]?\dLAST\b/gi);

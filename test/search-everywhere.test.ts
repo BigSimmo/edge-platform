@@ -258,6 +258,28 @@ describe("search_everywhere: filtering", () => {
     assert.match(out, /Lithium intro\..*Withheld: the library's copy.*Lithium end\./);
   });
 
+  it("shows a library passage with a lone form number, but drops only the result when the number is in its link or path", async () => {
+    const { env } = createEnv();
+    const form = "Form example: Medicare 2950 12345 1";
+    const out = await runSearchEverywhere(
+      env,
+      { query: "lithium", sources: ["clinical_rag"] },
+      {
+        client: "openclaw",
+        adapters: { clinical_rag: async () => [
+          { title: "Lithium form", snippet: form },
+          { title: "Lithium link", snippet: "Clean text", link: "https://example.test/?card=4111%201111%201111%201111" },
+          { title: "Lithium path", snippet: form, path: "TFN 123 456 782.pdf" },
+          { title: "Lithium clean", snippet: "Levels every 3 months" },
+        ] },
+        isEstopOn: noEstop,
+        audit: () => {},
+      } as never,
+    );
+    assert.deepEqual(out.results.map((r) => r.title).sort(), ["Lithium clean", "Lithium form"]);
+    assert.equal(checkObjectStoreSendPatientData(withoutLibraryForms(out)).blocked, false);
+  });
+
   it("never returns the hidden depression flowcharts from Public RAG, by any identifier", async () => {
     const { env } = createEnv();
     const text = "No: address the illness.";

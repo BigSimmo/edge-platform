@@ -435,8 +435,11 @@ export async function runSearchEverywhere(
         .flatMap(decodedSearchForms);
       const patientText = [String(raw.title ?? ""), String(raw.snippet ?? ""), String(raw.space ?? ""), ...fullFields].join("\n");
       // A lone bank or Medicare number on a guideline's form never hides the guideline (31 Dec 2026).
+      // That covers its title and text only: the same number in its link, id, path or space still hides the result.
       const patientCheck = checkStoreSendPatientData(patientText);
-      if (patientCheck.blocked && !(r.name === "clinical_rag" && onlyOwnNumbers(patientCheck))) {
+      const loneFormNumber = r.name === "clinical_rag" && onlyOwnNumbers(patientCheck)
+        && !checkStoreSendPatientData([String(raw.space ?? ""), ...fullFields].join("\n")).blocked;
+      if (patientCheck.blocked && !loneFormNumber) {
         dropped.patient += 1;
         continue;
       }
