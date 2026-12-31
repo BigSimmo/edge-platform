@@ -7,7 +7,7 @@ import { HELD_BY_STOP_ERROR, heldByStop, readStopGate } from "./estop";
 import { bridgeInboxAlerts, tellStuckAlerts, type BridgeRunResult } from "./alertBridge";
 import { collectHealth, evaluateHealthAlerts, type HealthAlertRun } from "./health";
 import { isHealthOnly } from "./alertEvents";
-import { runFunctionalProbes } from "./functionalProbes";
+import { heldPaidChecks, runFunctionalProbes } from "./functionalProbes";
 import { runRepairThenAlert } from "./incidents";
 import { isRetiredMonitorTarget } from "./monitorStatus";
 import { PC_LINK_TARGETS, failuresBeforeAlert } from "./pcLink";
@@ -891,12 +891,14 @@ export async function runMonitorCycle(
   /** Alert jobs that failed in this cycle, or stuck alerts Josh could not be told about. Fixed names only. */
   failedJobs: string[];
 }> {
+  const state = getHubState(env);
   const targets = await buildMonitorTargetsAsync(env);
+  // Unreadable means nothing is held back: a check that runs too often is better than one that never runs.
+  const held = heldPaidChecks(await Promise.resolve(state.getMonitorSnapshot?.()).catch(() => undefined) ?? [], Date.now());
   const results = [
     ...(await Promise.all(targets.map((t) => probeEndpoint(t, env)))),
-    ...(await runFunctionalProbes(env)),
+    ...(await runFunctionalProbes(env, held)),
   ];
-  const state = getHubState(env);
   const alertsSent: string[] = [];
   // Under ESTOP (or an unreadable ESTOP state) the engine does not act, so the old transition alerts stay on:
   // ESTOP stops actions, never observation or paging.
@@ -926,7 +928,7 @@ export async function runMonitorCycle(
   await logMonitorHistory(env, results);
   const failedJobs: string[] = [];
   if (engine) {
-    const incidents = await runRepairThenAlert(env, results, Date.now(), tooSoon); // never throws; skips itself under ESTOP
+    const incidents = await runRepairThenAlert(env, [...results, ...held], Date.now(), tooSoon); // never throws; skips itself under ESTOP
     if (!incidents || incidents.errors > 0) failedJobs.push("outage-alerts");
   }
 
