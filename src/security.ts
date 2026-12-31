@@ -300,6 +300,24 @@ export function assertSafePublicUrl(rawUrl: string): URL {
   return parsed;
 }
 
+// WA Health's public web pages (josh, 31 Dec 2026). Everything else under health.wa.gov.au stays blocked, its intranet included.
+const WA_HEALTH_PUBLIC_HOSTS = new Set(["www.health.wa.gov.au", "ww2.health.wa.gov.au"]);
+
+export function isWaHealthPublicUrl(url: URL): boolean {
+  return url.protocol === "https:" && url.port === "" && !url.username && !url.password && WA_HEALTH_PUBLIC_HOSTS.has(url.hostname);
+}
+
+/** For callers that only read a page with GET. A caller that sends anything uses assertSafePublicUrl. Check every redirect with it too. */
+export function assertSafeReadUrl(rawUrl: string): URL {
+  try {
+    const url = new URL(rawUrl.trim());
+    if (isWaHealthPublicUrl(url)) return url;
+  } catch {
+    // assertSafePublicUrl gives the reason.
+  }
+  return assertSafePublicUrl(rawUrl);
+}
+
 export interface CorePatientFilterResult {
   blocked: boolean;
   tier: "paperclip_write";
@@ -488,9 +506,27 @@ function unglueUuidAdjacentUmrns(text: string): string {
     .replace(GLUED_UMRN_AFTER_UUID_RE, "$1 $2");
 }
 
+// "WA, Perth" and "ADHD, Clozapine" look like SURNAME, Given but are not a person. Both halves must be on these short
+// lists: a place or scheme can be a surname ("PERTH, John"), and any other given word may be a name ("ADHD, Jane"). Given
+// words that are also first names (Victoria, Darwin, May) are left off on purpose.
+const NOT_SURNAME_SRC =
+  "ACT|ADHD|AHPRA|AUSTRALIA|BUNBURY|CAMHS|CBT|DSM|ECT|EMHS|FREMANTLE|FSH|ICD|JOONDALUP|KEMH|MBS|MHA|NDIS|NHMRC|NMHS|NSW|OCP|PBS|PCH|PERTH|PTSD|QLD|RANZCP|ROCKINGHAM|RPH|SCGH|SMHS|TAS|TGA|VIC|WA|WACHS";
+const NOT_GIVEN_NAME_SRC =
+  "Aripiprazole|Australia|Brisbane|Bunbury|Canberra|Clozapine|Fremantle|Guideline|Guidelines|Hospital|Inpatient|Inpatients|Involuntary|Joondalup|Lithium|Medication|Melbourne|Olanzapine|Outpatient|Outpatients|Paliperidone|Perth|Policy|Psychosis|Quetiapine|Queensland|Risperidone|Rockingham|Schizophrenia|Tasmania|Valproate";
+// Another capitalised word after the pair ("WA, Perth Jane") may be a name, so the pair is not skipped there.
+const NOT_A_PERSON_PAIR_SRC = `(?!(?:${NOT_SURNAME_SRC}),\\s*(?:${NOT_GIVEN_NAME_SRC})(?![\\p{L}'’-]|[\\s,]+\\p{Lu}))`;
+
 // Patient name patterns (case-sensitive Title Case after label or SURNAME, Given)
-const PATIENT_NAME_RE =
-  /(?:\b(?:[Pp]atient|PATIENT|[Pp]t|PT|[Nn]ame|NAME|[Cc]lient|CLIENT|[Ss]urname|SURNAME|[Gg]iven\s+[Nn]ame|[Rr][Ee])\s*[:#-]\s*[A-Z][a-z'’-]{1,24}(?:\s+[A-Z][a-z'’-]{1,24}){1,2}\b|\b[A-Z]{2,20},\s*[A-Z][a-z'’-]{1,20}\b)/g;
+const patientNameRe = (skip: string) => new RegExp(
+  /(?:\b(?:[Pp]atient|PATIENT|[Pp]t|PT|[Nn]ame|NAME|[Cc]lient|CLIENT|[Ss]urname|SURNAME|[Gg]iven\s+[Nn]ame|[Rr][Ee])\s*[:#-]\s*[A-Z][a-z'’-]{1,24}(?:\s+[A-Z][a-z'’-]{1,24}){1,2}\b|\bNOT_A_PERSON_PAIR[A-Z]{2,20},\s*[A-Z][a-z'’-]{1,20}\b)/.source.replace(
+    "NOT_A_PERSON_PAIR",
+    () => skip,
+  ),
+  "gu",
+);
+// Only the clinical-word rule skips a listed pair. Beside a birth date every pair counts: "WA, Perth. Jane Citizen DOB ...".
+const PATIENT_NAME_RE = patientNameRe("");
+const PATIENT_NAME_NOT_PLACE_RE = patientNameRe(NOT_A_PERSON_PAIR_SRC);
 
 // A lower-case name after a patient/name label ("Patient: jane citizen", "name: jane citizen"), the name
 // slot of BigSimmo/ai-rules' store_send rule `lowercase_name_plus_umrn` (sensitive-patterns.json), copied as is.
@@ -715,7 +751,7 @@ export const __proximityForTests = Object.freeze({
   rules: Object.freeze([
     { id: "any_umrn+lowercase_name", reA: ANY_UMRN_FOR_PROXIMITY_RE, reB: LOWERCASE_LABELLED_NAME_RE, maxDistance: S1A_PROXIMITY_CHARS },
     { id: "patient_name+dob", reA: PATIENT_NAME_RE, reB: DOB_RE, maxDistance: S1A_PROXIMITY_CHARS },
-    { id: "patient_name+clinical", reA: PATIENT_NAME_RE, reB: CLINICAL_DETAIL_RE, maxDistance: S1A_PROXIMITY_CHARS },
+    { id: "patient_name+clinical", reA: PATIENT_NAME_NOT_PLACE_RE, reB: CLINICAL_DETAIL_RE, maxDistance: S1A_PROXIMITY_CHARS },
   ]),
 });
 
@@ -871,7 +907,7 @@ export function checkStoreSendPatientData(text: string): PatientFilterResult {
     if (hasProximityMatch(candidate, PATIENT_NAME_RE, DOB_RE, S1A_PROXIMITY_CHARS)) {
       addReason("name_plus_dob");
     }
-    if (hasProximityMatch(candidate, PATIENT_NAME_RE, CLINICAL_DETAIL_RE, S1A_PROXIMITY_CHARS)) {
+    if (hasProximityMatch(candidate, PATIENT_NAME_NOT_PLACE_RE, CLINICAL_DETAIL_RE, S1A_PROXIMITY_CHARS)) {
       addReason("name_plus_clinical_detail");
     }
   }
@@ -1161,7 +1197,7 @@ export function validateWorkflowPayload(body: Record<string, unknown>): JobPaylo
       if (typeof raw !== "string" || !raw.trim()) {
         throw new Error("Each URL must be a non-empty string");
       }
-      return assertSafePublicUrl(raw).toString();
+      return assertSafeReadUrl(raw).toString();
     });
     const payload: JobPayload = { kind: "url-research", urls };
     if (typeof body.title === "string" && body.title.trim()) {

@@ -373,3 +373,53 @@ describe("B3 shared case parity: hub core check and stricter store_send egress",
     assert.ok(!JSON.stringify(redacted.value).includes("A1234567"));
   });
 });
+
+describe("SURNAME, Given: organisation and medicine or place pairs are not a person", () => {
+  const blocked = (text: string) => checkStoreSendPatientData(text).blocked;
+
+  it("passes a listed place, scheme or abbreviation followed by a listed medicine, place or ordinary word", () => {
+    for (const text of [
+      "Clinic list for WA, Perth: clozapine monitoring",
+      "Topics: ADHD, Clozapine and the lithium guideline",
+      "PBS, Lithium: prescribed quantity table",
+      "NSW, Queensland and WA inpatient rules",
+      "RANZCP, Guideline on schizophrenia",
+    ]) {
+      assert.deepEqual(checkStoreSendPatientData(text).reasons, [], text);
+    }
+  });
+
+  it("still catches every pair that could be a real name", () => {
+    for (const text of [
+      "PERTH, John admitted", "ADHD, Jane prescribed lithium", "WA, Victoria admitted", "LITHGOW, Perth admitted",
+      "CITIZEN, Clozapine admitted", "WA, Perth Jane admitted", "WA, Perth, Jane admitted", "WA, Perth-Jane admitted",
+      "BUNBURY, April DOB 01/02/1990", "PERTH, John DOB 01/02/1990", "WA,\nJane admitted", "WA, Perth: CITIZEN, Jane admitted",
+      "\u0420ERTH, John admitted", "WA, Pe\u200brth-Jane admitted", "ADHD, Lithiuma admitted", "Patient: Perth Bunbury admitted",
+    ]) {
+      assert.equal(blocked(text), true, text);
+    }
+  });
+
+  it("a listed pair never hides a person with a birth date after it", () => {
+    for (const mark of [". ", " - ", ": ", " (", "; ", " \u2013 "]) {
+      assert.equal(blocked(`Clinic at WA, Perth${mark}Jane Citizen DOB 01/02/1990`), true, mark);
+    }
+  });
+
+  it("keeps name plus number, name plus birth date and labelled names for place and medicine-like surnames", () => {
+    for (const [given, surname] of [
+      ["Jane", "Citizen"], ["John", "Perth"], ["Jessica", "Ward"], ["April", "West"], ["Paul", "Lithgow"], ["Ada", "Valpro"],
+      ["Mark", "Albany"], ["Rose", "Bunbury"], ["Tas", "Fremantle"],
+    ]) {
+      for (const text of [
+        `Patient: ${given} ${surname} UMRN A1234567`,
+        `Patient: ${given} ${surname} DOB 01/02/1990`,
+        `Patient: ${given} ${surname} admitted`,
+        `${surname.toUpperCase()}, ${given} UMRN A1234567`,
+        `${surname.toUpperCase()}, ${given} DOB 01/02/1990`,
+      ]) {
+        assert.equal(blocked(text), true, text);
+      }
+    }
+  });
+});

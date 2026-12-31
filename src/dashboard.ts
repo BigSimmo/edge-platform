@@ -1,7 +1,7 @@
 import type { Env, IntakeMessage, JobPayload } from "./types";
 import { collectHealth, renderHealthHtml } from "./health";
 import {
-  assertSafePublicUrl,
+  assertSafeReadUrl,
   jsonResponse,
   parseBoundedJsonObject,
   redactSecrets,
@@ -626,7 +626,7 @@ export async function handleDashboardRoute(request: Request, env: Env, url: URL)
     }
     let safeUrl: string;
     try {
-      safeUrl = assertSafePublicUrl(body.url).toString();
+      safeUrl = assertSafeReadUrl(body.url).toString();
     } catch (err) {
       return jsonResponse(
         { error: "invalid_url", detail: err instanceof Error ? err.message : "Invalid URL" },
