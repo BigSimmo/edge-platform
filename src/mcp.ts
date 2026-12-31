@@ -44,7 +44,7 @@ import {
   validateReadonlyPcCommand,
 } from "./clientPolicy";
 import { resolveAccessAndBridgeAuth } from "./monitor";
-import { SEARCH_EVERYWHERE_TOOL, buildCloudSearchAdapters, runSearchEverywhere } from "./searchEverywhere";
+import { SEARCH_EVERYWHERE_TOOL, buildCloudSearchAdapters, runSearchEverywhere, withoutLibraryForms } from "./searchEverywhere";
 import { readBoundedText } from "./directSearch";
 
 export function getAiGatewayInfo(env: Env) {
@@ -970,7 +970,7 @@ export async function handleMcp(request: Request, env: Env): Promise<Response> {
       const phiCheck =
         typeof output === "string"
           ? checkStoreSendPatientData(rawText)
-          : checkObjectStoreSendPatientData(output);
+          : checkObjectStoreSendPatientData(toolName === "search_everywhere" ? withoutLibraryForms(output) : output);
       const text = phiCheck.blocked
         ? JSON.stringify({
             blocked: true,

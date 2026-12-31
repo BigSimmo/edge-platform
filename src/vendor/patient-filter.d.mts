@@ -1,5 +1,5 @@
 // Type declarations for vendored BigSimmo/ai-rules patient-filter.mjs
-// Source: BigSimmo/ai-rules main @ 6a474fb40539d2dca43a7346b6e5792d261dd0e4
+// Source: BigSimmo/ai-rules 5cf30ead2d040a702cbb19f59525fc6cfe406f3d (PR 1005)
 
 export interface PatientFilterPolicySpec {
   schema_version?: string;

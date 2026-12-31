@@ -16,8 +16,10 @@ import {
   isExcludedSearchPath,
   runSearchEverywhere,
   type SearchAdapter,
+  withoutLibraryForms,
   type SearchAuditLine,
 } from "../src/searchEverywhere.ts";
+import { checkObjectStoreSendPatientData } from "../src/security.ts";
 import type { ClientProfileId, Env } from "../src/types.ts";
 
 function createMemoryKV() {
@@ -225,6 +227,23 @@ describe("search_everywhere: filtering", () => {
     assert.deepEqual(queries, ["lithium monitoring"]);
   });
 
+  it("shows a library passage with a lone Medicare or bank number, and still hides one that names a patient (31 Dec 2026)", async () => {
+    const { env } = createEnv();
+    const search = async (text: string) => {
+      const fakeEnv = { ...env, OAUTH_KV: withLibraryHides(env.OAUTH_KV), PUBLIC_RAG_SEARCH: { search: async () => ({ chunks: [{ text, item: { key: "guides/lithium.pdf", metadata: { privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 } } }] }) } } as unknown as Env;
+      const { adapters } = buildCloudSearchAdapters(fakeEnv);
+      return JSON.stringify(await runSearchEverywhere(
+        fakeEnv,
+        { query: "lithium", sources: ["clinical_rag"] },
+        { client: "openclaw", adapters, isEstopOn: noEstop, audit: () => {} },
+      ));
+    };
+    for (const own of ["Medicare 2950 12345 1", "BSB 062-000 account no 12345678"]) {
+      assert.match(await search(`Lithium levels every 3 months. Form example: ${own}`), /every 3 months/, own);
+    }
+    assert.ok(!(await search("Lithium levels for Jane Citizen Medicare 2950 12345 1")).includes("Jane Citizen"));
+  });
+
   it("replaces a wrong library passage with a pointer to the original, and keeps the text around it", async () => {
     const { env } = createEnv();
     const text = "Lithium intro.\nFor atrial fibrillation: ≥50 mL/min - 150mg twice daily, <75 years & ≤49 mL/min - 110mg twice daily.\nLithium end.";
@@ -237,6 +256,28 @@ describe("search_everywhere: filtering", () => {
     ));
     assert.ok(!out.includes("75 years"));
     assert.match(out, /Lithium intro\..*Withheld: the library's copy.*Lithium end\./);
+  });
+
+  it("shows a library passage with a lone form number, but drops only the result when the number is in its link or path", async () => {
+    const { env } = createEnv();
+    const form = "Form example: Medicare 2950 12345 1";
+    const out = await runSearchEverywhere(
+      env,
+      { query: "lithium", sources: ["clinical_rag"] },
+      {
+        client: "openclaw",
+        adapters: { clinical_rag: async () => [
+          { title: "Lithium form", snippet: form },
+          { title: "Lithium link", snippet: "Clean text", link: "https://example.test/?card=4111%201111%201111%201111" },
+          { title: "Lithium path", snippet: form, path: "TFN 123 456 782.pdf" },
+          { title: "Lithium clean", snippet: "Levels every 3 months" },
+        ] },
+        isEstopOn: noEstop,
+        audit: () => {},
+      } as never,
+    );
+    assert.deepEqual(out.results.map((r) => r.title).sort(), ["Lithium clean", "Lithium form"]);
+    assert.equal(checkObjectStoreSendPatientData(withoutLibraryForms(out)).blocked, false);
   });
 
   it("never returns the hidden depression flowcharts from Public RAG, by any identifier", async () => {
@@ -451,6 +492,22 @@ describe("search_everywhere: MCP wiring and client allow-list", () => {
     assert.equal(anon.result.tools.some((t: { name: string }) => t.name === "search_everywhere"), false);
     const denied = await call(env, "pc-operator", "tools/call", { name: "search_everywhere", arguments: { query: "x" } });
     assert.equal(denied.error.code, -32003);
+  });
+
+  it("a library form number never hides, or is hidden by, an unrelated result, and the exemption stays with that passage", () => {
+    const form = { source: "clinical_rag", title: "Lithium guideline", snippet: "Form example: Medicare 2950 12345 1" };
+    const blocked = (results: unknown[], extra = {}) =>
+      checkObjectStoreSendPatientData(withoutLibraryForms({ query: "lithium", results, ...extra })).blocked;
+    assert.equal(blocked([form]), false);
+    assert.equal(blocked([form, { source: "calendar_personal", title: "Jane Citizen", snippet: "" }]), false);
+    const card = "4111 1111 1111 1111";
+    assert.equal(blocked([form, { source: "supermemory", title: "Note", snippet: "", space: card }]), true);
+    assert.equal(blocked([{ ...form, link: `https://example.test/?c=${card}` }]), true);
+    assert.equal(blocked([form], { note: card }), true);
+    assert.equal(blocked([{ ...form, snippet: "Jane Citizen Medicare 2950 12345 1" }]), true);
+    assert.equal(blocked([{ ...form, source: "notion" }]), true);
+    assert.equal(checkObjectStoreSendPatientData({ medicareNumber: 2950123451 }).blocked, true);
+    assert.equal(checkObjectStoreSendPatientData({ run_id: 2950123451 }).blocked, false);
   });
 
   it("end to end: mail split by mailbox, patient record dropped, excluded sources never fetched", async () => {
