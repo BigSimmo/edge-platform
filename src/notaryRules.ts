@@ -794,6 +794,9 @@ export function checkTelegramSource(ev: OwnerEvent, ask: Ask, ownerIds: Set<stri
 
 // Deletes, spending, keys, clinical and patient matters, guards, stops and messages. Shared with ai-rules channel_approval.py.
 const NEEDS_REPLY_RE = /\b(?:delet|purg|drop|wip(?:e|ing)|eras|destroy|spend|pay(?:s|ment|ing)?\b|buy|purchas|cost|billing|password|secret|token|keys?\b|credential|clinical|patient|guards?\b|filter|estop|emergency|send|email|mail|publish|public\b)/;
+export function needsReply(ask: Pick<Ask, "target" | "step" | "question">): boolean {
+  return NEEDS_REPLY_RE.test(norm(`${ask.target} ${ask.step} ${ask.question}`));
+}
 
 /** check_event for Telegram. Returns "low" | "hard_line" or throws Declined. */
 export function checkTelegramEvent(ev: OwnerEvent, ask: Ask, ownerIds: Set<string>, nowMs: number): "low" | "hard_line" {
@@ -808,7 +811,7 @@ export function checkTelegramEvent(ev: OwnerEvent, ask: Ask, ownerIds: Set<strin
   // my typed words." An emoji alone says nothing by itself, so it still needs a Reply.
   // An ask that touches what he keeps for his own words also needs one, even when its agent didn't mark it as a hard line.
   const linked = directReply || (!hard && !ev.replyTo && pendingCount === 1 && /[a-z]/.test(norm(ev.text))
-    && !NEEDS_REPLY_RE.test(norm(`${ask.target} ${ask.step} ${ask.question}`)));
+    && !needsReply(ask));
   if (linked && everydayYes(ev.text, ask)) {
     if (explicitTargetConflict(ev.text, ask)) throw new Declined("target-mismatch");
     return "low";

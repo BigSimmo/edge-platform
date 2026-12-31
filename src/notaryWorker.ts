@@ -16,7 +16,7 @@
 
 import { canonicalJson } from "./approvals";
 import {
-  affirmative, AGENTS, awst, checkTelegramEvent, Declined, HARD_TTL_MS, isoUtc, LOW_TTL_MS, meansStop, meantYes, parseAsk, recordTtlMs, withdraws,
+  affirmative, AGENTS, awst, checkTelegramEvent, Declined, HARD_TTL_MS, isoUtc, LOW_TTL_MS, meansStop, meantYes, needsReply, parseAsk, recordTtlMs, withdraws,
   type Ask, type OwnerEvent,
 } from "./notaryRules";
 
@@ -338,12 +338,12 @@ async function bindAsk(db: D1Database, env: NotaryEnv, botId: string, chatId: st
   if (!unlinked && (!replied || typeof replied !== "object")) return "not-a-reply";
   let row: AskRow | null;
   if (unlinked) {
-    // Typed without Reply: it can only answer the one question waiting. A question voided since still counts as waiting,
-    // so withdrawing one of two can't turn an unclear yes into an answer to the other.
+    // Typed without Reply: it can only answer the one question waiting. A question voided or expired since he
+    // wrote still counts as waiting, so losing one of two can't turn an unclear yes into an answer to the other.
     const rows = (await db.prepare(`SELECT * FROM notary_asks WHERE bot_id = ? AND chat_id = ?
-      AND status IN ('open', 'void') AND expires_at_ms > ? LIMIT 2`).bind(botId, chatId, nowMs).all<AskRow>()).results ?? [];
+      AND status IN ('open', 'void') AND expires_at_ms > ? LIMIT 2`).bind(botId, chatId, Number(msg?.date) * 1000).all<AskRow>()).results ?? [];
     if (rows.length > 1) return "several-waiting";
-    row = rows[0]?.status === "open" ? rows[0] : null;
+    row = rows[0]?.status === "open" && Number(rows[0].expires_at_ms) > nowMs ? rows[0] : null;
     if (!row) return "not-a-reply";
     const other = await db.prepare(`SELECT 1 AS w FROM notary_events WHERE bot_id = ? AND code = ? AND at_ms >= ? AND at_ms <= ?`)
       .bind(botId, OTHER_QUESTION, Number(row.asked_at_ms), Number(msg?.date) * 1000).first("w");
@@ -542,7 +542,7 @@ async function noteInbound(db: D1Database, env: NotaryEnv, botId: string, agent:
   let risk: "low" | "hard_line";
   try {
     risk = checkTelegramEvent(ev, ask, owners, nowMs);
-    if (unlinked && risk !== "low") throw new Declined("hard-line-needs-reply");
+    if (unlinked && (risk !== "low" || needsReply(ask))) throw new Declined("hard-line-needs-reply");
   } catch (err) {
     const code = err instanceof Declined ? err.code : "check-error";
     await logEvent(db, botId, code, nowMs);

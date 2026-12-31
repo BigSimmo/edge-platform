@@ -117,6 +117,18 @@ it("a yes without Reply counts for nothing when it could mean something else", a
   await dropped.say("yes");
   assert.equal(dropped.count(), 0);
 
+  // One of two questions runs out before a slow agent collects his answer.
+  const lapsed = setup();
+  await lapsed.ask();
+  lapsed.now += 3600_000;
+  await lapsed.ask(SECOND);
+  lapsed.now += 22 * 3600_000;
+  const waiting = { update_id: 900, message: { message_id: 900, date: lapsed.now / 1000, chat: { id: OWNER, type: "private" },
+    from: { id: OWNER, is_bot: false }, text: "yes" } };
+  lapsed.now += 90 * 60_000;
+  await lapsed.see("getUpdates", [waiting]);
+  assert.equal(lapsed.count(), 0);
+
   // The bot has put something else to him since, by a new message or an edit.
   for (const other of ["Want a summary?", "Reply yes to see the log."]) {
     const chat = setup();
@@ -154,6 +166,7 @@ it("a yes without Reply counts for nothing when it could mean something else", a
     [ASK, "\u{1F44D}", {}],
     [ASK, "yes?", {}],
     [ASK, "yes, restart the relay", {}],
+    ["Publish the docs?\nApproval ref: target=docs-site step=publish", "yes, publish docs-site", {}],
     ["Buy the extra storage purchase?\nApproval ref: target=storage step=purchase", "yes", {}],
     ["Buy the extra storage purchase?\nApproval ref: target=storage step=purchase", "yes, purchase storage", {}],
   ];
