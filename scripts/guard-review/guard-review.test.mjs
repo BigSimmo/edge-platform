@@ -1273,6 +1273,7 @@ test('shipped config has no duplicate paths, preserves JOSA-1705 hold, and cover
 // ---- Josh, 31 Dec 2026 20:23 and 20:24 AWST: recorded yes from any chat, polite sign-offs, tests and documents only ----
 const APPROVE_BY_TWO = `REVIEW: APPROVE ${HEAD}\nREVIEWER: agent-two`;
 const RULES_FILE = 'src/approvals.ts';
+const GUARD_TEST = 'scripts/guard-review/guard-review.test.mjs';
 const TALK = 'https://claude.ai/code/project/abc#cmsg_1';
 const NOON = Date.parse('2026-12-22T04:00:00Z'); // 12:00 AWST
 const appNote = (over = {}, { words = 'I approve the new approval checks', when = '22 Dec 2026 08:30', link = `JOSH-MESSAGE: ${TALK}`, first = `OWNER-APPROVAL: ${HEAD}` } = {}) => ({
@@ -1283,6 +1284,7 @@ const judged = (files, comments, now = NOON, extra = {}) => run({ files, comment
 test('31 Dec: the agents App can record a yes with a link to his message, for 24 hours', () => {
   const ok = comment(APPROVE_BY_TWO);
   assert.equal(judged([RULES_FILE], [ok, appNote()]), 'success');
+  assert.equal(judged([RULES_FILE, GUARD_TEST], [ok, appNote()]), 'success', 'with its own test');
   assert.equal(judged([RULES_FILE], [appNote()]), 'failure', 'still needs an independent review');
   assert.equal(judged([RULES_FILE], [ok, appNote()], Date.parse('2026-12-23T00:30:00Z')), 'success', 'exactly 24 hours');
   assert.equal(judged([RULES_FILE], [ok, appNote()], Date.parse('2026-12-23T00:31:00Z')), 'failure', 'after 24 hours');
@@ -1338,7 +1340,7 @@ test('31 Dec: only documents or named tests need an independent review, not his 
   const t = 'test/notary.test.ts';
   const checked = (over) => comment(`${APPROVE_BY_TWO}\nTESTS-CHECKED: no test is easier to pass`, over);
   assert.equal(judged([t], [checked()]), 'success');
-  assert.equal(judged([t, 'docs/notes.md'], [checked()]), 'success');
+  assert.equal(judged(['docs/notes.md'], []), 'success', 'documents alone need neither');
   assert.equal(judged([t], []), 'failure', 'needs a review');
   assert.equal(judged([t], [comment(APPROVE_BY_TWO)]), 'failure', 'reviewer must check the tests');
   assert.equal(judged([t], [comment(`${APPROVE_BY_TWO}\nTESTS-CHECKED: one is easier to pass`)]), 'failure');
@@ -1349,7 +1351,7 @@ test('31 Dec: only documents or named tests need an independent review, not his 
   assert.equal(judged([t], [older], NOON, { sameDiff: [OLD] }), 'failure', 'tests may have changed since the older head');
   // Anything else in the change brings his words back: code, a renamed code file, rule files, clinical text, test data, workflows.
   for (const f of [RULES_FILE, 'src/plain.ts', 'AGENTS.md', 'pc/skills/x/SKILL.md', 'clinical/doses.md', 'test/fixtures/data.json', '.github/workflows/test-x.yml', 'test/helper.mjs',
-    'cloud-line-files.txt', 'pc/shared-browser-block.md', '.claude/agents/x.md', 'core.md', 'docs/lithium-dosing.md', 'docs/agent-rules.md', 'api.spec.json', 'deploy.e2e.sh']) {
+    'cloud-line-files.txt', 'pc/shared-browser-block.md', '.claude/agents/x.md', 'core.md', 'docs/lithium-dosing.md', 'docs/agent-rules.md', 'docs/guard-review.md', 'docs/money-and-limits.md', 'README.md', 'api.spec.json', 'deploy.e2e.sh']) {
     assert.equal(judged([t, f], [checked()]), 'failure', f);
   }
   const rev = (body) => ({ state: 'COMMENTED', commit_id: HEAD, submitted_at: '2026-12-22T01:00:00Z', body, author_association: 'CONTRIBUTOR', user: { login: 'bigsimmo-agents[bot]', type: 'Bot' } });

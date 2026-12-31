@@ -160,16 +160,10 @@ export const isDocOrTest = (path) => {
   return /\.(md|txt|rst)$/.test(base)
     || /^test[-_].*\.(mjs|cjs|js|ts|py)$/.test(base) || /\.(test|spec|e2e)\.[a-z0-9]+$/.test(base) || /_test\.py$/.test(base);
 };
-// Narrower than isDocOrTest, for going without Josh's words: a named test in a test language, or a document under docs/ or a
-// README or changelog. Never a rule, prompt or skill that agents follow, nor clinical text.
-const NOT_JUST_A_NOTE = /agent|claude|gemini|codex|cursor|skill|prompt|instruction|rule|polic|standing|core\.md|clinic|dos(?:e|ing|age)|medic|drug|prescri|guideline|treat|therap/i;
-export const needsNoWords = (path) => {
-  if (!isDocOrTest(path)) return false;
-  const low = path.toLowerCase();
-  const base = low.split('/').pop();
-  if (/^test[-_].*\.(mjs|cjs|js|ts|py)$|\.(test|spec|e2e)\.(mjs|cjs|js|jsx|ts|tsx)$|_test\.py$/.test(base)) return true;
-  return (/^docs\/.*\.(md|rst)$/.test(low) || /^(readme|changelog)\.(md|rst)$/.test(base)) && !NOT_JUST_A_NOTE.test(low);
-};
+// Narrower than isDocOrTest, for going without Josh's words: only a named test in a test language. A change to documents alone
+// never needed his words; a document beside a protected test does, because it may be the rule text that agents follow.
+export const needsNoWords = (path) => isDocOrTest(path)
+  && /^test[-_].*\.(mjs|cjs|js|ts|py)$|\.(test|spec|e2e)\.(mjs|cjs|js|jsx|ts|tsx)$|_test\.py$/.test(path.toLowerCase().split('/').pop());
 export function neverReviewed(path, config) {
   const low = path.toLowerCase();
   const named = [...(config.paths || []), ...(config.topPaths || [])].some((p) => p.toLowerCase() === low)
@@ -240,7 +234,7 @@ export function parseApproval(body) {
   return null;
 }
 
-// On an owner-words path, a PR that changes only documents or named tests needs an independent review but not Josh's words
+// On an owner-words path, a PR that changes only named tests needs an independent review but not Josh's words
 // (Josh, 31 Dec 2026 20:24 AWST). The reviewer must say, on its own line, that no test was made easier to pass.
 const TESTS_CHECKED_RE = /^TESTS-CHECKED: no test is easier to pass$/;
 const testsChecked = (body) => lines(body).some((l) => TESTS_CHECKED_RE.test(l));
@@ -348,7 +342,7 @@ const REFUSAL_RE = /\?|n't\b|\b(?:no|not|nope|dont|wont|cant|cannot|never|stop|w
 const POLITE_END_RE = /[.!]\s+(?:no worries|no rush|no problem|no need to ask(?: me)? again|(?:you )?don't need to ask(?: me)? again|don't ask(?: me)? again)[.!]?\s*$/i;
 const GRANT_WORD_RE = /^(?:(?:yes|yep|yeah|ok|okay)\b[,.!]?\s*)?(?:please )?(?:i(?: hereby)? (?:approve|override|(?:give|grant))|approved?|override|merge|go ahead|permission granted|you have my)\b/i;
 // With any condition, exclusion or second thought in the rest, nothing is dropped and the whole text is judged as before.
-const POLITE_UNSURE_RE = /\b(?:if|when|after|unless|until|till|once|tomorrow|tonight|later|before|first|pending|provided|assuming|but|only|except|excluding|without|apart|skip|close|closing|leave|ignore|instead|nothing|none|neither|nor|disagree|withdraw|abort|undo|revert|avoid|keep|yet|maybe|perhaps|unsure|review|test|comment|read)\b/i;
+const POLITE_UNSURE_RE = /\b(?:if|when|after|unless|until|till|once|tomorrow|tonight|later|before|first|pending|provided|assuming|but|only|except|excluding|without|apart|skip(?:ping)?|clos(?:e|ing)|leave|ignore|instead|nothing|none|neither|nor|disagree|withdraw|abort|undo|revert|avoid|keep|yet|maybe|perhaps|unsure|review|test|comment|read)\b/i;
 export const withoutPoliteEnd = (text) => {
   const t = plainQuotes(text).trim();
   const rest = t.replace(POLITE_END_RE, '.');
@@ -383,7 +377,7 @@ export function appRecordedYes(c, now = Date.now()) {
   return spoken.length > 0 && spoken.every((at) => at <= posted && now - at <= OWNER_WORDS_MS);
 }
 // Wide on purpose: a match only means the note must come from Josh's own account, as before.
-const STOP_OR_FILTER_RE = /stop|filter|phi|patient|u?mrn|medicare|sensitive|upload[-_]?scan|guard[-_]?proxy|memory[-_]?guard|security|privacy|redact|client[-_]?policy|text[-_]?key|share[-_]?check/i;
+const STOP_OR_FILTER_RE = /stop|filter|phi|patient|u?mrn|medicare|sensitive|upload[-_]?scan|guard[-_]?proxy|memory[-_]?guard|security|privacy|redact|client[-_]?policy|text[-_]?key|share[-_]?check|ops[-_]?common/i;
 export const stopOrFilterPaths = (files) => files.filter((f) => STOP_OR_FILTER_RE.test(f));
 // Every protected file in the change must also be on the short `appYesPaths` list, so a stop or filter file under any other
 // name (the guard proxy, a security module) is left out too. A missing list means none.
@@ -391,7 +385,7 @@ export function appMayRecord(files, config) {
   if (stopOrFilterPaths(files).length) return false;
   const listed = new Set((config.appYesPaths || []).map((p) => p.toLowerCase()));
   const guarded = new Set([...guardPaths(files, config), ...topPaths(files, config), ...ownerWordsPaths(files, config)]);
-  return [...guarded].every((f) => listed.has(f.toLowerCase()));
+  return [...guarded].every((f) => listed.has(f.toLowerCase()) || needsNoWords(f)); // stop and filter tests were left out above
 }
 
 export function hasOwnerWords(comments, reviews, head, cutoff = '', { allowApp = false, now = Date.now() } = {}) {
@@ -777,7 +771,7 @@ export function evaluate({ pr, files, comments, reviews, config, sameDiff = [], 
   const cutoff = changesCutoff(comments, reviews);
   const reviewer = commentApproval(comments, head, author, authorAgent, cutoff, opts)
     || reviewApproval(reviews, head, author, authorAgent, cutoff, opts);
-  // Documents or named tests only, on an owner-words path: an independent check of the tests at this exact head is enough. No
+  // Named tests only, on an owner-words path: an independent check of the tests at this exact head is enough. No
   // carry-over here, because edits to tests don't end an older approval.
   const testsOnly = needsOwnerWords.length > 0 && files.every(needsNoWords);
   const strict = { ...opts, requireTestsChecked: true };
@@ -816,7 +810,7 @@ export function evaluate({ pr, files, comments, reviews, config, sameDiff = [], 
     return { state: 'success', description: reviewer ? clip(`low risk; independent approval for ${headSha.slice(0, 12)} by ${reviewer}`) : 'low risk; no high-risk path or RISK line' };
   }
   if (needsOwnerWords.length > 0) {
-    if (testsReviewer) return { state: 'success', description: clip(`only documents or tests; independent approval by ${testsReviewer} for ${headSha.slice(0, 12)}`) };
+    if (testsReviewer) return { state: 'success', description: clip(`only tests; independent approval by ${testsReviewer} for ${headSha.slice(0, 12)}`) };
     if (!reviewer) {
       return { state: 'failure', description: clip(`owner-words path (${needsOwnerWords[0]}); needs independent REVIEW: APPROVE <head sha> + JOSH-WORDS`) };
     }
