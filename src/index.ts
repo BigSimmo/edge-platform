@@ -17,7 +17,7 @@ import { collectHealth } from "./health";
 import { resolvePaperclipKeySource } from "./paperclipKey";
 import {
   PayloadTooLargeError,
-  assertSafePublicUrl,
+  assertSafeReadUrl,
   checkCorePatientData,
   jsonResponse,
   matchesClinicalPolicy,
@@ -480,7 +480,7 @@ export default {
       }
       const { url: rawUrl, ...options } = body;
       try {
-        assertSafePublicUrl(rawUrl as string);
+        assertSafeReadUrl(rawUrl as string);
       } catch (err) {
         return jsonResponse(
           { error: "invalid_url", detail: err instanceof Error ? err.message : "Invalid URL" },

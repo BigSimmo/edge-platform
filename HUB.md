@@ -217,10 +217,18 @@ the fixed upstream `api.telegram.org` unchanged. The notary reads the responses:
   it. Owner-only switches (ESTOP, pause, resume) are never asks.
 - An update fetched with `getUpdates` counts only if it is from an allowlisted owner id
   (`NOTARY_OWNER_TELEGRAM_IDS`), in his private chat, not forwarded, edited or from a bot, sent after the ask and no
-  more than 10 minutes before the notary sees it, and is a reply to the ask whose attached copy (sender, text, edit
-  date) matches what the notary recorded. It is then checked with the `channel_approval` rules (affirmative, no
+  more than 24 hours before the notary sees it (10 minutes for an emoji, a hard line, or a stop, filter, email or command ask), and
+  is a reply to the ask whose attached copy (sender, text, edit
+  date) matches what the notary recorded, or a typed yes to the only ask waiting. It is then checked with the `channel_approval` rules (affirmative, no
   negation, hard lines need typed words naming the action) and signed into one record in the `approvals` table,
-  valid from when he said it (1 hour, hard line 30 minutes). A plain yes that replies to nothing is never signed.
+  valid from when he said it (24 hours for an ordinary yes; 1 hour for the short kinds above, hard line 30 minutes). A typed yes needs no Reply when
+  only one ask is waiting and it comes straight after that ask: Telegram's next message number, at least five seconds
+  later, with no other message edited since (an edit is recorded before it is sent, and isn't sent if it can't be). Before signing one, the notary answers the ask itself (so he sees
+  what his yes was taken for) and compares the copy Telegram returns; if the ask was deleted or changed, or Telegram can't be asked, nothing is signed; hard lines and anything about deletes, spending, keys,
+  patients, guards, stops or messages, and two-part steps, still need one. A direct reply to an ordinary ask may use everyday words
+  ("yes merge it when green"; `test/fixtures/everyday_yes_cases.json` lists what counts). An answer that names one half of a two-part
+  step ("yes restart it" to restart-and-clear-cache) is refused. With more than one
+  question waiting, or anything else sent since, a yes without Reply is never signed, even if it is fetched again later.
 - Taking it back: editing the yes, or replying "no" to the same ask, deletes the record, marks the ask revoked and
   leaves a tombstone, so the original yes is never signed later even if it is fetched again (as far as the agent lets
   the notary see those updates). This is best effort: an agent that already fetched the record,

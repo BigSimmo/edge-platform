@@ -61,8 +61,9 @@ it("accepts Josh's own typed explicit permission when it names the asked PR or a
   assert.equal(affirmative("I give explicit permission to merge PR 12", "pr-12 merge"), true);
 });
 
-it("still requires a named target when explicit permission is not a direct reply", () => {
-  assert.equal(result("you have my explicit permission", {}, { replyTo: "" }), "not-linked-to-request");
+it("requires a named target when permission is not a direct reply and another question is waiting", () => {
+  assert.equal(result("you have my explicit permission", { pendingCount: 2 }, { replyTo: "" }), "ambiguous-pending");
+  assert.equal(result("you have my explicit permission", {}, { replyTo: "" }), "low", "the only question waiting (Josh, 31 Dec 2026)");
 });
 
 it("rejects quoted, relayed, forwarded, bot, and unverified permission", () => {

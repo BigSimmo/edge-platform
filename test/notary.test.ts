@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
 import { verify } from "../src/approvals.ts";
-import { affirmative, explicitTargetConflict, isPlainApproval, norm, ownerOnly, parseAsk, recordTtlMs, withoutCourtesy } from "../src/notaryRules.ts";
+import { affirmative, checkTelegramEvent, Declined, explicitTargetConflict, isPlainApproval, norm, ownerOnly, parseAsk, recordTtlMs, withdraws, withoutCourtesy } from "../src/notaryRules.ts";
 import worker, { notarise, type NotaryEnv } from "../src/notaryWorker.ts";
 
 // Synthetic ids and keys only.
@@ -45,13 +45,16 @@ function setup(bots: Record<string, string> = { [BOT]: "hermes-cloud" }) {
   const db = new DatabaseSync(":memory:");
   const env: NotaryEnv = {
     OPS_DB: d1(db), NOTARY_SIGNING_KEY: seed.toString("base64"), NOTARY_KEY_ID: "notary-test",
-    NOTARY_BOTS: JSON.stringify(bots), NOTARY_OWNER_TELEGRAM_IDS: String(OWNER),
+    NOTARY_BOTS: JSON.stringify(bots), NOTARY_OWNER_TELEGRAM_IDS: String(OWNER), NOTARY_YES_WITHOUT_REPLY: "on",
   };
   let nextReply: unknown = { ok: true, result: [] };
   const calls: string[] = [];
   const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     calls.push(String(input));
+    // The notary's own note, answering a question: Telegram returns its copy of that question.
+    const note = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+    if (note?.reply_parameters) return Response.json({ ok: true, result: { reply_to_message: sent.get(note.reply_parameters.message_id) } });
     return new Response(JSON.stringify(nextReply), { status: 200, headers: { "content-type": "application/json", "content-length": "1" } });
   }) as typeof fetch;
   const pending: Promise<unknown>[] = [];
@@ -224,13 +227,16 @@ it("calls only api.telegram.org for allowlisted bots, rejects unknown bots with 
   } finally { known.restore(); }
 });
 
-it("a plain yes that replies to nothing is never signed (it could belong to anything)", async (t) => {
+it("a plain yes that replies to nothing answers only the one question waiting (Josh, 31 Dec 2026)", async (t) => {
   t.mock.method(Date, "now", () => T0 + 10_000);
   const n = setup();
   try {
-    await n.ask(ASK);
     await n.owner("yes");
-    assert.equal(n.records().length, 0);
+    assert.equal(n.records().length, 0, "nothing was asked");
+    await n.ask(ASK);
+    n.tick(5000);
+    await n.owner("yes");
+    assert.equal(n.records().length, 1);
   } finally { n.restore(); }
 });
 
@@ -279,18 +285,53 @@ it("refuses a reply whose replied-to message claims another sender", async (t) =
   } finally { n.restore(); }
 });
 
-it("refuses an old yes the agent held back, and a yes sent before the ask", async (t) => {
+it("counts a typed yes fetched late for 24 hours, but not an emoji or an emergency stop answer", async (t) => {
   let now = T0 + 10_000;
   t.mock.method(Date, "now", () => now);
-  const n = setup();
-  try {
-    const id = await n.ask(ASK);
-    const held = n.update("yes", n.replyTo(id));
-    now = T0 + 20 * 3600_000;
-    await n.call("getUpdates", { ok: true, result: [held] });
-    assert.equal(n.records().length, 0);
-    assert.ok(n.events().includes("stale-answer"));
-  } finally { n.restore(); }
+  const fetchLate = async (ask: string, words: string, hours: number) => {
+    now = T0 + 10_000;
+    const n = setup();
+    try {
+      const id = await n.ask(ask);
+      const held = n.update(words, n.replyTo(id));
+      now = T0 + hours * 3600_000;
+      await n.call("getUpdates", { ok: true, result: [held] });
+      return { records: n.records(), late: n.events().includes("stale-answer") };
+    } finally { n.restore(); }
+  };
+  const ok = await fetchLate(ASK, "yes", 20);
+  assert.equal(ok.records.length, 1);
+  assert.equal(Date.parse(ok.records[0].expires_at) - Date.parse(ok.records[0].said_at), 24 * 3600_000);
+  assert.equal((await fetchLate(ASK, "yes", 25)).records.length, 0);
+  for (const [ask, words] of [[ASK, "\u{1F44D}"], [ASK.replace("?", " after the patient filter change?"), "yes"]] as const) {
+    const r = await fetchLate(ask, words, 1);
+    assert.equal(r.records.length, 0);
+    assert.ok(r.late);
+  }
+});
+
+it("a stop typed later still withdraws a yes that both reached the notary late", async (t) => {
+  let now = T0 + 10_000;
+  t.mock.method(Date, "now", () => now);
+  for (const [stopAfterMin, stop, left] of [[20, "no wait, don't", 0], [60, "stop", 0], [60, "thanks", 1], [119, "no wait", 0]] as const) {
+    now = T0 + 10_000;
+    const n = setup();
+    try {
+      const id = await n.ask(ASK);
+      const yes = n.update("yes", n.replyTo(id));
+      now += stopAfterMin * 60_000;
+      const later = n.update(stop);
+      later.message.date = Math.floor(now / 1000);
+      now = T0 + 2 * 3600_000;
+      await n.call("getUpdates", { ok: true, result: [yes, later] });
+      assert.equal(n.records().length, left, `${stop} after ${stopAfterMin} minutes`);
+    } finally { n.restore(); }
+  }
+});
+
+it("refuses a yes sent before the ask", async (t) => {
+  let now = T0 + 10_000;
+  t.mock.method(Date, "now", () => now);
   now = T0 + 10_000;
   const m = setup();
   try {
@@ -924,4 +965,38 @@ it("a yes about the emergency stop or the patient filter keeps its short life; a
     assert.equal(recs.length, 1);
     assert.equal(Date.parse(recs[0].expires_at) - Date.parse(recs[0].said_at), HOUR);
   } finally { m.restore(); }
+});
+
+it("a yes in everyday words counts, and anything unclear does not (same table as ai-rules)", () => {
+  type Row = { target: string; step: string; question: string; hard_line: string | null };
+  const table = JSON.parse(readFileSync(new URL("./fixtures/everyday_yes_cases.json", import.meta.url), "utf8")) as
+    { asks: Record<string, Row>; cases: { ask: string; reply: string; expect: string }[] };
+  const read = (text: string, row: Row, replyTo?: string, pendingCount = 1) => {
+    const ask = { ...row, hardLine: row.hard_line, requestId: "req1", chatId: String(OWNER), askedAtMs: T0, askedBy: "hermes-cloud", pendingCount };
+    const ev = { chatId: String(OWNER), chatType: "private", senderId: String(OWNER), messageId: "42", text, sentAtMs: T0 + 5000,
+      forwarded: false, viaBot: false, edited: false, replyTo };
+    try { return checkTelegramEvent(ev, ask, new Set([String(OWNER)]), T0 + 6000); }
+    catch (err) { if (err instanceof Declined) return "no"; throw err; }
+  };
+  const wrong = table.cases.filter((c) => read(c.reply, table.asks[c.ask], "req1") !== (c.expect === "yes" ? "low" : "no"));
+  assert.deepEqual(wrong, []);
+  const merge = table.asks.merge;
+  assert.equal(read("yes to all recommendations", merge), "low", "the only question waiting");
+  assert.equal(read("yes to all recommendations", merge, undefined, 2), "no", "not a reply, and two are waiting");
+  assert.equal(read("yes merge it when green", merge, "req1", 2), "low");
+  assert.equal(withdraws("yes, sounds good, carry on", merge), false, "a plain yes again takes nothing back");
+  for (const said of ["yes merge it when green", "go ahead and ship it, carry on", "ok hold it"]) assert.equal(withdraws(said, merge), true, said);
+  assert.equal(withdraws("yes merge PR 13 when green", merge), true);
+  assert.equal(withdraws("yes to all recommendations", { ...merge, hardLine: "secrets" }), true);
+});
+
+it("signs an everyday yes with his exact words, condition included", async (t) => {
+  t.mock.method(Date, "now", () => T0 + 10_000);
+  const n = setup();
+  try {
+    const id = await n.ask("Merge PR 12?\nApproval ref: target=BigSimmo/demo-app#12 step=merge");
+    await n.owner("yes merge it when green", n.replyTo(id));
+    await n.owner("yes, sounds good, carry on", n.replyTo(id));
+    assert.deepEqual(n.records().map((r) => [r.words, r.risk]), [["yes merge it when green", "low"]]);
+  } finally { n.restore(); }
 });

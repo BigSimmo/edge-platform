@@ -10,8 +10,8 @@ import type { Env } from "./types";
  */
 export type AgentAnswer = "answering" | "failing" | "unproven";
 /** What the hub page shows for an agent that sends no check-in of its own. `last_run_at` is its newest Paperclip run. */
-export interface AgentWork { name: string; answer: AgentAnswer; state: "parked" | "paused" | "asleep" | "quiet" | "error" | "waiting" | "running" | null; last_run_at: string | null }
-export interface AgentAnswers { at: number; agents: Record<string, AgentAnswer>; rows?: AgentWork[] }
+export interface AgentWork { name: string; answer: AgentAnswer; state: "parked" | "paused" | "asleep" | "quiet" | "error" | "waiting" | "running" | null; last_run_at: string | null; /** Newest thing it did in Paperclip, for an agent with no recent run. */ active_at?: string | null }
+export interface AgentAnswers { at: number; agents: Record<string, AgentAnswer>; rows?: AgentWork[]; /** Whether the PC is on, as the health check sees it. Both false means unknown. */ pc?: { on: boolean; off: boolean; since: string | null } }
 
 const KEY = "agent-answers:v1";
 /** Rewritten on change or at this age; ignored once older than twice this. */
@@ -34,7 +34,7 @@ function workOf(a: AgentHealth): AgentWork {
     : a.asleep ? "asleep" : a.status === "running" ? "running"
     // Silent or not known is not "quiet": the page shows it as unknown.
     : answer === "unproven" && !a.silent && a.status !== "unknown" ? "quiet" : null;
-  return { name: a.name, answer, state, last_run_at: a.lastHeartbeatAt };
+  return { name: a.name, answer, state, last_run_at: a.lastHeartbeatAt, ...(a.activeAt ? { active_at: a.activeAt } : {}) };
 }
 
 /** Called from the scheduled check. When Paperclip can't be read nothing is saved, so the old copy simply ages out. */
@@ -42,8 +42,12 @@ export async function saveAgentAnswers(env: Env, report: HealthReport, nowMs = D
   if (!env.OAUTH_KV || !report.agents.ok) return;
   const agents = Object.fromEntries(report.agents.items.map((a) => [norm(a.name), answerOf(a)]));
   const prev = await read(env);
-  if (prev?.rows && nowMs - prev.at < REFRESH_MS && JSON.stringify(prev.agents) === JSON.stringify(agents)) return;
-  await env.OAUTH_KV.put(KEY, JSON.stringify({ at: nowMs, agents, rows: report.agents.items.map(workOf) } satisfies AgentAnswers));
+  const rows = report.agents.items.map(workOf);
+  const pc = { on: report.pcOn === true, off: report.pcOff === true, since: report.pcOffSince ?? null };
+  // What the page shows as each agent's state. A new run time alone isn't worth a write.
+  const shown = (r: AgentWork[] | undefined, p: AgentAnswers["pc"]) => JSON.stringify([(r ?? []).map((x) => [x.name, x.state, x.active_at]), p]);
+  if (prev?.rows && nowMs - prev.at < REFRESH_MS && JSON.stringify(prev.agents) === JSON.stringify(agents) && shown(prev.rows, prev.pc) === shown(rows, pc)) return;
+  await env.OAUTH_KV.put(KEY, JSON.stringify({ at: nowMs, agents, rows, pc } satisfies AgentAnswers));
 }
 
 async function read(env: Env): Promise<AgentAnswers | null> {
