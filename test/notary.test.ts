@@ -3,7 +3,7 @@ import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
 import { verify } from "../src/approvals.ts";
-import { affirmative, explicitTargetConflict, isPlainApproval, norm, ownerOnly, parseAsk, withoutCourtesy } from "../src/notaryRules.ts";
+import { affirmative, explicitTargetConflict, isPlainApproval, norm, ownerOnly, parseAsk, recordTtlMs, withoutCourtesy } from "../src/notaryRules.ts";
 import worker, { notarise, type NotaryEnv } from "../src/notaryWorker.ts";
 
 // Synthetic ids and keys only.
@@ -117,7 +117,7 @@ it("signs one record for the owner's reply to an open ask, and the hub verifies 
     assert.equal(rec.risk, "low");
     assert.equal(rec.taken_by, "hermes-cloud");
     assert.equal(rec.question, "Restart the docling worker on the VM?");
-    assert.equal(Date.parse(rec.expires_at) - Date.parse(rec.said_at), 60 * 60_000);
+    assert.equal(Date.parse(rec.expires_at) - Date.parse(rec.said_at), 24 * 60 * 60_000);
     assert.ok(await verify(rec, { "notary-test": rawPublic }), "hub verify accepts the notary record");
     assert.equal(await verify({ ...rec, words: "yes and also delete prod" }, { "notary-test": rawPublic }), null);
   } finally { n.restore(); }
@@ -331,7 +331,7 @@ it("never registers an owner-only ask (resume, unpause, ESTOP), including casefo
   assert.equal(parseAsk(echo)?.question, "Note: Approval ref: target=x step=y appears here.");
 });
 
-it("a hard line needs typed words naming the action and lasts 30 minutes", async (t) => {
+it("a hard line needs typed words naming the action and lasts 24 hours", async (t) => {
   t.mock.method(Date, "now", () => T0 + 10_000);
   const hard = "Rotate the paperclip api key?\nApproval ref: target=paperclip-api-key step=rotate";
   let n = setup();
@@ -354,7 +354,7 @@ it("a hard line needs typed words naming the action and lasts 30 minutes", async
     await n.owner("yes rotate paperclip-api-key", n.replyTo(id));
     const [rec] = n.records();
     assert.equal(rec.risk, "hard_line");
-    assert.equal(Date.parse(rec.expires_at) - Date.parse(rec.said_at), 30 * 60_000);
+    assert.equal(Date.parse(rec.expires_at) - Date.parse(rec.said_at), 24 * 60 * 60_000);
   } finally { n.restore(); }
 });
 
@@ -882,4 +882,39 @@ it("measures MAX_PARSE_BYTES in UTF-8 bytes rather than UTF-16 code units", asyn
       [{ bot_id: BOT, code: "body-too-large" }],
     );
   } finally { n.restore(); }
+});
+
+it("a yes about the emergency stop or the patient filter keeps its short life; any other lasts 24 hours", async (t) => {
+  const HOUR = 60 * 60_000, YES = "yes, deploy it";
+  const ask = (target: string, question = "Go?") => ({ target, step: "deploy", question, hardLine: null });
+  for (const x of ["patient-filter", "patientFilter.ts", "phi-guard", "estop-client", "hardstops", "stop-page", "sensitive-patterns", "PHIFilter", "patientfilter", "paperclip-upload-scan", "mrn-mask", "guard-proxy", "name-mask", "halt-switch", "scrubber", "anonymiser"]) {
+    assert.equal(recordTtlMs("low", ask(x), YES), HOUR, x);
+    assert.equal(recordTtlMs("hard_line", ask(x), YES), HOUR / 2, x);
+  }
+  assert.equal(recordTtlMs("low", ask("worker", "Change the emergency stop?"), YES), HOUR);
+  assert.equal(recordTtlMs("hard_line", { ...ask("worker"), hardLine: "patient-data" }, YES), HOUR / 2);
+  assert.equal(recordTtlMs("low", ask("docling-worker"), YES), 24 * HOUR);
+  assert.equal(recordTtlMs("hard_line", ask("backup-bucket"), YES), 24 * HOUR);
+  // An emoji, an email or a command keeps the earlier limits too.
+  assert.equal(recordTtlMs("low", ask("docling-worker"), "\u{1F44D}"), HOUR);
+  for (const x of ["\u{1F44D} thanks", "thanks \u{1F44D}\u{1F3FD}", "\u2705 please", "\u{1F44D} thank you!", "cheers \u{1F44C}"]) assert.equal(recordTtlMs("low", ask("docling-worker"), x), HOUR, x);
+  for (const x of ["\u{1F44D} yes", "yes thanks \u{1F44D}", "go ahead", "ok"]) assert.equal(recordTtlMs("low", ask("docling-worker"), x), 24 * HOUR, x);
+  for (const step of ["send-email", "admin-run", `cmd:${"a".repeat(64)}`]) assert.equal(recordTtlMs("hard_line", { ...ask("worker"), step }, YES), HOUR / 2, step);
+  t.mock.method(Date, "now", () => T0 + 10_000);
+  const n = setup();
+  try {
+    const id = await n.ask("Deploy the patient filter?\nApproval ref: target=filter-kit step=deploy");
+    await n.owner("yes, deploy filter-kit", n.replyTo(id));
+    const recs = n.records();
+    assert.equal(recs.length, 1);
+    assert.equal(Date.parse(recs[0].expires_at) - Date.parse(recs[0].said_at), HOUR / 2);
+  } finally { n.restore(); }
+  const m = setup();
+  try {
+    const id = await m.ask(ASK);
+    await m.owner("\u{1F44D} thanks", m.replyTo(id));
+    const recs = m.records();
+    assert.equal(recs.length, 1);
+    assert.equal(Date.parse(recs[0].expires_at) - Date.parse(recs[0].said_at), HOUR);
+  } finally { m.restore(); }
 });

@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { evaluate, guardPaths, loadConfig, parseApproval, processPr, main, paged, diffSignature, sameDiffHeads, compareHeads, cleanMergeHeads, topPaths, neverReviewed, harmlessPatch, hasOwnerWords, ownerWordsPaths, independentVerdicts, camelTokens, trustedCommenter, REVIEW_APP } from './guard-review.mjs';
+import { evaluate, guardPaths, loadConfig, parseApproval, processPr, main, paged, diffSignature, sameDiffHeads, compareHeads, cleanMergeHeads, topPaths, neverReviewed, harmlessPatch, hasOwnerWords, ownerWordsPaths, independentVerdicts, camelTokens, trustedCommenter, REVIEW_APP, stopOrFilterPaths, grantsOverride } from './guard-review.mjs';
 
 const config = loadConfig();
 const HEAD = 'a'.repeat(40);
@@ -1268,4 +1268,109 @@ test('shipped config has no duplicate paths, preserves JOSA-1705 hold, and cover
   ];
   assert.deepEqual(guardPaths(added, config), [...added].sort());
   assert.deepEqual(guardPaths(['src/opsDb.ts', 'src/hubActions.ts', 'src/voice.ts'], config), []);
+});
+
+// ---- Josh, 31 Dec 2026 20:23 and 20:24 AWST: recorded override from any chat, polite sign-offs, tests only ----
+const APPROVE_BY_TWO = `REVIEW: APPROVE ${HEAD}\nREVIEWER: agent-two`;
+const RULES_FILE = 'scripts/guard-review/guard-review.mjs';
+const REPO = 'edge-platform';
+const TALK = 'https://claude.ai/code/project/chan_0123456789abcdef#cmsg_1';
+const NOON = Date.parse('2026-12-22T04:00:00Z'); // 12:00 AWST
+const LISTED = '.github/workflows/listed.yml';
+const listing = { ...config, appYesPaths: [LISTED, 'src/plain.ts'] };
+const YES = `I approve ${REPO} PR 7`;
+const appNote = (over = {}, { words = YES, when = '22 Dec 2026 08:30', link = `JOSH-MESSAGE: ${TALK}`, first = `OWNER-OVERRIDE: ${HEAD}` } = {}) => ({
+  body: `${first}\nJOSH-WORDS: "${words}" (${when} AWST)\n${link}`, author_association: 'CONTRIBUTOR',
+  user: { login: 'bigsimmo-agents[bot]', type: 'Bot' }, created_at: '2026-12-22T01:00:00Z', updated_at: '2026-12-22T01:00:00Z', ...over });
+const judged = (files, comments, now = NOON, extra = {}) => run({ files, comments, now, ...extra }).state;
+const selfOk = comment(`SELF-REVIEW: PASS ${HEAD}\nREVIEWER: agent-one`);
+const inRepo = (body = 'AUTHOR-AGENT: agent-one') => ({ ...pr(body), base: { repo: { name: REPO } } });
+const viaApp = (note, { files = [LISTED], now = NOON, notes = [selfOk], cfg = listing, body } = {}) => judged(files, [...notes, note], now, { config: cfg, pr: inRepo(body) });
+
+test('31 Dec: the agents App can record an override with a link, for 24 hours, on listed files only', () => {
+  assert.equal(viaApp(appNote()), 'success');
+  assert.equal(viaApp(appNote(), { files: [LISTED, 'pc/x.test.mjs', 'docs/notes.md'] }), 'success', 'with a test and a document');
+  assert.equal(viaApp(appNote(), { files: ['src/plain.ts'], body: 'AUTHOR-AGENT: agent-one\nRISK: high' }), 'success');
+  assert.equal(viaApp(appNote(), { notes: [] }), 'failure', 'self-review still needed');
+  assert.equal(viaApp(appNote(), { now: Date.parse('2026-12-23T00:30:00Z') }), 'success', 'exactly 24 hours');
+  assert.equal(viaApp(appNote(), { now: Date.parse('2026-12-23T00:31:00Z') }), 'failure', 'after 24 hours');
+  assert.equal(viaApp(appNote(), { cfg: { ...config, appYesPaths: undefined } }), 'failure', 'no list means none');
+  for (const [why, note] of Object.entries({
+    'no link': appNote({}, { link: '' }), 'indented link': appNote({}, { link: `  JOSH-MESSAGE: ${TALK}` }),
+    edited: appNote({ updated_at: '2026-12-22T02:00:00Z' }), 'before he spoke': appNote({}, { when: '22 Dec 2026 09:30' }),
+    'other head': appNote({}, { first: `OWNER-OVERRIDE: ${OLD}` }), 'no post time': appNote({ created_at: undefined, updated_at: undefined }),
+    'other bot': appNote({ user: { login: 'helper[bot]', type: 'Bot' } }), 'fake app': appNote({ user: { login: 'bigsimmo-agents[bot]', type: 'User' } }),
+    'reviews-only app': appNote({ user: { login: 'bigsimmo-reviewer[bot]', type: 'Bot', id: 371360510 } }),
+    'spoofed owner': appNote({ author_association: 'OWNER' }), collaborator: appNote({ user: { login: 'someone', type: 'User' }, author_association: 'COLLABORATOR' }),
+    'a refusal in the same note': appNote({}, { first: `JOSH-WORDS: "Don't merge it" (22 Dec 2026 08:40 AWST)\nOWNER-OVERRIDE: ${HEAD}` }),
+    'a plain no in the same note': appNote({}, { first: `JOSH-WORDS: "No" (22 Dec 2026 08:40 AWST)\nOWNER-OVERRIDE: ${HEAD}` }),
+    'an unreadable quote in the same note': appNote({}, { first: `JOSH-WORDS: "Do not merge" (22 Dec 2026, 8:40am AWST)\nOWNER-OVERRIDE: ${HEAD}` }),
+    'a stale yes in the same note': appNote({}, { first: `JOSH-WORDS: "${YES}" (20 Dec 2026 08:30 AWST)\nOWNER-OVERRIDE: ${HEAD}` }),
+  })) assert.equal(viaApp(note), 'failure', why);
+  for (const link of ['https://example.com/claude.ai/x', 'https://claude.ai.example.com/chat/0123456789abcdef0', 'https://claude.ai/new', 'https://claude.ai/', 'https://claude.ai/chat/', 'https://chatgpt.com/', 'https://t.me/anychannel', 'https://t.me/anychannel/1', 'http://t.me/c/1/2',
+    'https://claude.ai/chat/?x=0123456789abcdef', 'https://claude.ai/code/?returnTo=0123456789abcdef', 'https://claude.ai/chat/../x/0123456789abcdef0']) {
+    assert.equal(viaApp(appNote({}, { link: `JOSH-MESSAGE: ${link}` })), 'failure', link);
+  }
+  for (const link of ['https://chatgpt.com/c/0123456789abcdef0', 'https://t.me/c/123/45']) assert.equal(viaApp(appNote({}, { link: `JOSH-MESSAGE: ${link}` })), 'success', link);
+});
+test('31 Dec: an App note needs a clear yes that names this repo and PR', () => {
+  for (const words of [YES, `Yes, merge ${REPO} PR 7`, `I approve merging BigSimmo/${REPO} PR #7. No rush.`]) assert.equal(viaApp(appNote({}, { words })), 'success', words);
+  for (const words of ['Thanks', 'What is on my calendar today', `I approve ${REPO} PR 99 only`, `I approve ${REPO} PR 99`, 'I approve PR 7', 'I approve other-repo PR 7', `I approve ${REPO} PR 70`,
+    'Maybe later', 'Yes once the tests pass', 'Do nothing yet', 'Approval pending', 'Hang fire', 'Not yet', `${YES} once the tests pass`, `${YES}?`, `${YES}, but hold for now`, `${YES} later`,
+    `${YES} as soon as CI is green`, `Josh said: ${YES}`, `${YES} subject to Codex. No worries.`, `I approve testing ${REPO} PR 7`, `${REPO} PR 7`]) {
+    assert.equal(viaApp(appNote({}, { words })), 'failure', words);
+  }
+});
+test('31 Dec: the App never records a yes for stop, filter, approval or merge-check files, even if one is listed', () => {
+  const ok = comment(APPROVE_BY_TWO);
+  const stops = ['pc/estop.mjs', 'pc/hardstops.mjs', 'pc/worker/patient-filter.mjs', 'x/sensitive-patterns.json', 'vm/services/paperclip-guard-proxy.mjs', 'pc/supermemory_guard.py', 'pc/PHIFilter.mjs', 'pc/mask-names.mjs', 'pc/halt.mjs'];
+  for (const f of stops) assert.deepEqual(stopOrFilterPaths([f]), [f], f);
+  for (const f of [...stops, RULES_FILE, 'scripts/guard-review/guard-review.config.json', '.github/workflows/guard-review.yml', 'pc/adapters/owner-approval.mjs', 'src/approvals.ts', 'src/estopState.test.ts']) {
+    const cfg = { ...config, appYesPaths: [LISTED, f] };
+    for (const first of [`OWNER-OVERRIDE: ${HEAD}`, `OWNER-APPROVAL: ${HEAD}`]) {
+      const files = [f, LISTED];
+      assert.equal(viaApp(appNote({}, { first }), { files, cfg }), 'failure', f);
+      if (ownerWordsPaths([f], config).length) assert.equal(viaApp(appNote({}, { first }), { files, cfg, notes: [ok, selfOk] }), 'failure', `${f}, reviewed`);
+    }
+  }
+  assert.equal(judged([RULES_FILE], [ok, comment(`OWNER-APPROVAL: ${HEAD}\n${WORDS}`, { ...OWNER_LOGIN })]), 'success', 'his own post still counts');
+  // Any file that is not on the list keeps the App out, whatever it is called.
+  for (const f of ['pc/worker/paperclip-pc-worker.mjs', 'src/other.ts', 'AGENTS.md', 'pc/x-helpers.mjs']) assert.equal(viaApp(appNote(), { files: [LISTED, f] }), 'failure', f);
+  // The real list never holds a protected-rules file.
+  for (const f of config.appYesPaths) assert.deepEqual([stopOrFilterPaths([f]), ownerWordsPaths([f], config)], [[], []], f);
+});
+test('31 Dec: a polite sign-off after a plain approval is no refusal; every real one still is', () => {
+  const words = (t) => comment(`OWNER-APPROVAL: ${HEAD}\nJOSH-WORDS: "${t}" (22 Dec 2026 08:30 AWST)`, { ...OWNER_LOGIN });
+  const go = (t) => hasOwnerWords([words(t)], [], HEAD);
+  for (const t of ['I approve merging PR 7. No need to ask me again.', 'Yes, merge PR 7. Don\u2019t ask again', 'Approve PR 7. No rush.']) {
+    assert.equal(go(t), true, t);
+    assert.equal(grantsOverride(t, 7), true, t);
+  }
+  for (const t of ['No worries', 'No. No rush.', 'Not yet. No rush.', 'No need to ask me again', 'I approve PR 7. No.', 'I approve PR 7. Hold on. No rush.',
+    'I approve PR 7? No worries.', 'I approve PR 7. No need to merge it.', 'I approve PR 7. No rush, wait for me.', 'I approve no worries',
+    'I approve PR 7. Don\u2019t merge it. No worries.', 'I approve PR 7. Never ask again.', 'I approve the emergency stop fix. No rush.', 'I approve the ESTOP change. No rush.',
+    'Merge PR 7 once the tests pass. No rush.', 'Go ahead and close PR 7. No worries.', 'I approve nothing. No worries.', 'Approve PR 7 but later. No rush.',
+    'I approve PR 7 as soon as CI is green. No rush.', 'I approve PR 7 subject to Codex. No worries.', 'I give up. No worries.', 'I approve waiting. No rush.', 'I approve skipping PR 7. No rush.']) assert.equal(go(t), false, t);
+});
+test('31 Dec: only named tests need an independent review, not his words', () => {
+  const t = 'test/notary.test.ts';
+  const checked = (over) => comment(`${APPROVE_BY_TWO}\nTESTS-CHECKED: no test is easier to pass`, over);
+  assert.equal(judged([t], [checked()]), 'success');
+  assert.equal(judged(['docs/notes.md'], []), 'success', 'documents alone need neither');
+  assert.equal(judged([t], []), 'failure', 'needs a review');
+  assert.equal(judged([t], [comment(APPROVE_BY_TWO)]), 'failure', 'reviewer must check the tests');
+  assert.equal(judged([t], [comment(`${APPROVE_BY_TWO}\nTESTS-CHECKED: one is easier to pass`)]), 'failure');
+  assert.equal(judged([t], [comment(`REVIEW: APPROVE ${HEAD}\nREVIEWER: agent-one\nTESTS-CHECKED: no test is easier to pass`)]), 'failure', 'own review');
+  assert.equal(judged([t], [checked(), comment(`REVIEW: CHANGES ${HEAD}\nREVIEWER: agent-two`)]), 'failure', 'changes asked for');
+  assert.equal(judged([t], [comment(APPROVE_BY_TWO), comment(`OWNER-APPROVAL: ${HEAD}\n${WORDS}`, { ...OWNER_LOGIN })]), 'success', 'his own words still do');
+  const older = comment(`REVIEW: APPROVE ${OLD}\nREVIEWER: agent-two\nTESTS-CHECKED: no test is easier to pass`);
+  assert.equal(judged([t], [older], NOON, { sameDiff: [OLD] }), 'failure', 'tests may have changed since the older head');
+  // Anything else in the change brings his words back: code, a renamed code file, rule files, clinical text, test data, workflows.
+  for (const f of [RULES_FILE, 'src/plain.ts', 'AGENTS.md', 'pc/skills/x/SKILL.md', 'clinical/doses.md', 'test/fixtures/data.json', '.github/workflows/test-x.yml', 'test/helper.mjs', 'vm/switchboard/test-gateway.mjs', 'test/notaryHelpers.test.ts', 'test/test-notaryFixture.mjs', 'pc/adapters/tests/test_helpers.py', 'pc/adapters/tests/test_utils.py', 'pc/adapters/tests/test_fixtures.py', 'test/test-data.mjs', 'test/data.test.mjs',
+    'cloud-line-files.txt', 'pc/shared-browser-block.md', '.claude/agents/x.md', 'core.md', 'docs/lithium-dosing.md', 'docs/agent-rules.md', 'docs/guard-review.md', 'docs/money-and-limits.md', 'README.md', 'api.spec.json', 'deploy.e2e.sh']) {
+    assert.equal(judged([t, f], [checked()]), 'failure', f);
+  }
+  const rev = (body) => ({ state: 'COMMENTED', commit_id: HEAD, submitted_at: '2026-12-22T01:00:00Z', body, author_association: 'CONTRIBUTOR', user: { login: 'bigsimmo-agents[bot]', type: 'Bot' } });
+  assert.equal(judged([t], [], NOON, { reviews: [rev(APPROVE_BY_TWO)] }), 'failure');
+  assert.equal(judged([t], [], NOON, { reviews: [rev(`${APPROVE_BY_TWO}\nTESTS-CHECKED: no test is easier to pass`)] }), 'success');
 });
