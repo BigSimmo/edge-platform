@@ -118,7 +118,7 @@ describe("job list cache", () => {
     return { m, get: async (k: string, t?: string) => { const v = m.get(k); return v === undefined ? null : t === "json" ? JSON.parse(v) : v; }, put: async (k: string, v: string) => void m.set(k, v) };
   };
   const env = (store: ReturnType<typeof kv>) => ({ OAUTH_KV: store, PAPERCLIP_PUBLIC_URL: "https://paperclip.example.test", PAPERCLIP_SPEND_HUB_ISSUE_ID: "issue", PAPERCLIP_API_KEY: "test-key" }) as unknown as Env;
-  const docs: Record<string, string> = { agents, projects: agents, "windows-m-z": windows, "hub-jobs": catalogue([{ id: "claude-brief", name: "Morning brief" }]) };
+  const docs: Record<string, string> = { agents, projects: agents, "windows-m-z": windows, "hub-jobs": catalogue([{ id: "claude-brief", name: "Morning brief" }]), "hub-jobs-claude": catalogue([{ id: "claude-brief", result: "ok" }], "2026-12-31T01:00:00Z") };
   const serve = (down: string[] = []) => {
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const key = String(input instanceof Request ? input.url : input).split("/").pop()!;
@@ -134,6 +134,7 @@ describe("job list cache", () => {
     const good = await jobsForHub(e, AT);
     assert.equal(good.known, true);
     assert.equal(good.old, false);
+    assert.equal(good.items.find((j) => j.id === "claude-brief")?.result, "ok");
     assert.equal(good.error, undefined, "a missing readings document is normal");
     assert.equal(good.counts.working + good.counts.attention + good.counts.unknown + good.counts.off, good.items.length);
     serve(["agents"]);

@@ -4,8 +4,8 @@
  *  1. The schedule directory documents a daily job writes (agents, projects, windows-m-z).
  *  2. `hub-jobs`, a private catalogue: plain names, purposes, and a dated reading for jobs the directory can't see.
  *     It is kept in Paperclip, never here, because this repository is public.
- *  3. `hub-jobs-readings`, optional and short: newer dated readings for catalogue jobs, so a weekly update
- *     needn't rewrite the whole catalogue.
+ *  3. `hub-jobs-readings` (the PC's) and `hub-jobs-claude`, optional and short: newer dated readings for catalogue
+ *     jobs, so an update needn't rewrite the whole catalogue.
  * Nothing is invented: a run that only started, or that no source has read, never shows as working.
  */
 import type { Env } from "./types";
@@ -21,7 +21,8 @@ const DAY = 24 * HOUR;
 /** The directory is written once a day, so two missed days means its readings are old. */
 export const DIRECTORY_OLD_MS = 50 * HOUR;
 export const CATALOGUE_KEY = "hub-jobs";
-export const READINGS_KEY = "hub-jobs-readings";
+/** One document per writer, so the PC's daily reading and the weekly Claude one can't overwrite each other. */
+export const READINGS_KEYS: readonly string[] = ["hub-jobs-readings", "hub-jobs-claude"];
 const GUESS_NOTE = "What it does is read from its name, not confirmed";
 const DIRECTORY_KEYS = ["agents", "projects", "windows-m-z"] as const;
 
@@ -257,7 +258,7 @@ export async function buildJobs(env: Env, now = Date.now()): Promise<JobsCache> 
       const r = await fetchTarget("paperclip-hub", `${base}/api/issues/${encodeURIComponent(issue)}/documents/${doc}`, {
         method: "GET", redirect: "manual", headers: { authorization: `Bearer ${key}`, accept: "application/json" }, signal: AbortSignal.timeout(20_000),
       }, env);
-      if (r.status === 404 && doc === READINGS_KEY) { await r.body?.cancel?.().catch(() => {}); return null; }
+      if (r.status === 404 && READINGS_KEYS.includes(doc)) { await r.body?.cancel?.().catch(() => {}); return null; }
       if (!r.ok) { await r.body?.cancel?.().catch(() => {}); errors.push(`${doc}: HTTP ${r.status}`); return null; }
       const text = await readCappedText(r, MAX_BODY_BYTES);
       const v: unknown = text === null ? null : JSON.parse(text);
@@ -265,7 +266,9 @@ export async function buildJobs(env: Env, now = Date.now()): Promise<JobsCache> 
       return v.body;
     } catch { errors.push(`${doc}: read failed`); return null; }
   };
-  const [catalogueBody, readingsBody, ...bodies] = await Promise.all([read(CATALOGUE_KEY), read(READINGS_KEY), ...DIRECTORY_KEYS.map(read)]);
+  const [catalogueBody, readingBodies, bodies] = await Promise.all([
+    read(CATALOGUE_KEY), Promise.all(READINGS_KEYS.map(read)), Promise.all(DIRECTORY_KEYS.map(read)),
+  ]);
   const directories = bodies.flatMap((b, i) => {
     if (b === null) return [];
     const d = parseDirectory(b);
@@ -274,9 +277,12 @@ export async function buildJobs(env: Env, now = Date.now()): Promise<JobsCache> 
   });
   const described = catalogueBody === null ? null : parseCatalogue(catalogueBody);
   if (catalogueBody !== null && !described) errors.push(`${CATALOGUE_KEY}: unreadable`);
-  const readings = readingsBody === null ? null : parseCatalogue(readingsBody);
-  if (readingsBody !== null && !readings) errors.push(`${READINGS_KEY}: unreadable`);
-  const catalogue = withReadings(described, readings);
+  let catalogue = described;
+  readingBodies.forEach((b, i) => {
+    const readings = b === null ? null : parseCatalogue(b);
+    if (b !== null && !readings) errors.push(`${READINGS_KEYS[i]}: unreadable`);
+    catalogue = withReadings(catalogue, readings);
+  });
   return {
     built_at: now,
     directory_at: directories.length ? Math.min(...directories.map((d) => d.at!)) : null,
