@@ -798,6 +798,15 @@ export function needsReply(ask: Pick<Ask, "target" | "step" | "question">): bool
   return NEEDS_REPLY_RE.test(norm(`${ask.target} ${ask.step} ${ask.question}`));
 }
 
+/** "yes, restart it" to an ask to restart and clear the cache names part of the step. Josh, 31 Dec 2026: "a yes to part of a
+ * request approves only that part", and a record covers its whole step, so such a yes approves nothing here. */
+export function namesOnlyPart(text: string, step: string): boolean {
+  const said = new Set(norm(text).split(" "));
+  const parts = norm(step).split(/ (?:and|then|plus) /).map((p) => p.split(" ").filter((w) => !["it", "the", "then"].includes(w)));
+  const named = parts.filter((p) => p.some((w) => said.has(w))).length;
+  return parts.length > 1 && named > 0 && named < parts.length;
+}
+
 /** check_event for Telegram. Returns "low" | "hard_line" or throws Declined. */
 export function checkTelegramEvent(ev: OwnerEvent, ask: Ask, ownerIds: Set<string>, nowMs: number): "low" | "hard_line" {
   checkTelegramSource(ev, ask, ownerIds, nowMs);
@@ -812,6 +821,7 @@ export function checkTelegramEvent(ev: OwnerEvent, ask: Ask, ownerIds: Set<strin
   // An ask that touches what he keeps for his own words also needs one, even when its agent didn't mark it as a hard line.
   const linked = directReply || (!hard && !ev.replyTo && pendingCount === 1 && /[a-z]/.test(norm(ev.text))
     && !needsReply(ask));
+  if (namesOnlyPart(ev.text, ask.step)) throw new Declined("names-only-part");
   if (linked && everydayYes(ev.text, ask)) {
     if (explicitTargetConflict(ev.text, ask)) throw new Declined("target-mismatch");
     return "low";

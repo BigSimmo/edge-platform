@@ -50,8 +50,11 @@ function setup(bots: Record<string, string> = { [BOT]: "hermes-cloud" }) {
   let nextReply: unknown = { ok: true, result: [] };
   const calls: string[] = [];
   const realFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     calls.push(String(input));
+    // The notary's own note, answering a question: Telegram returns its copy of that question.
+    const note = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+    if (note?.reply_parameters) return Response.json({ ok: true, result: { reply_to_message: sent.get(note.reply_parameters.message_id) } });
     return new Response(JSON.stringify(nextReply), { status: 200, headers: { "content-type": "application/json", "content-length": "1" } });
   }) as typeof fetch;
   const pending: Promise<unknown>[] = [];

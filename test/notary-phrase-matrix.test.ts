@@ -34,6 +34,12 @@ function makeD1(db: DatabaseSync) {
   } as unknown as D1Database;
 }
 
+/** The notary answers a question itself before signing a yes typed without Reply; Telegram returns its copy of that question. */
+function telegramCopy(shown: Map<number, unknown>, init?: RequestInit): Response | null {
+  const note = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+  return note?.reply_parameters ? Response.json({ ok: true, result: { reply_to_message: shown.get(note.reply_parameters.message_id) } }) : null;
+}
+
 it("passes the shared approval phrase matrix identically to ai-rules", () => {
   const owner = String(MATRIX.synthetic_owner_id);
   const owners = new Set([owner]);
@@ -137,11 +143,14 @@ it("drives unlinked refusal and direct-reply target-mismatch matrix cases throug
       const pending: Promise<unknown>[] = [];
       const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p); }, passThroughOnException() {} } as unknown as ExecutionContext;
       let nextReply: unknown = { ok: true, result: [] };
-      globalThis.fetch = (async () => new Response(JSON.stringify(nextReply), {
+      const shown = new Map<number, unknown>();
+      globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => telegramCopy(shown, init) ?? new Response(JSON.stringify(nextReply), {
         status: 200, headers: { "content-type": "application/json", "content-length": "1" },
       })) as typeof fetch;
       const call = async (method: string, reply: unknown) => {
         nextReply = reply;
+        const seen = (reply as { result?: { message_id?: number } }).result;
+        if (seen?.message_id) shown.set(seen.message_id, seen);
         const res = await worker.fetch(new Request(`https://notary.example/bot${token}/${method}`, { method: "POST", body: "{}" }), env, ctx);
         await res.text();
         await Promise.all(pending.splice(0));
@@ -409,11 +418,14 @@ it("a yes without Reply reaches only a question he was plainly shown last (revie
       const pending: Promise<unknown>[] = [];
       const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p); }, passThroughOnException() {} } as unknown as ExecutionContext;
       let nextReply: unknown = { ok: true, result: [] };
-      globalThis.fetch = (async () => new Response(JSON.stringify(nextReply), {
+      const shown = new Map<number, unknown>();
+      globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => telegramCopy(shown, init) ?? new Response(JSON.stringify(nextReply), {
         status: 200, headers: { "content-type": "application/json", "content-length": "1" },
       })) as typeof fetch;
       const call = async (method: string, reply: unknown) => {
         nextReply = reply;
+        const seen = (reply as { result?: { message_id?: number } }).result;
+        if (seen?.message_id) shown.set(seen.message_id, seen);
         const res = await worker.fetch(new Request(`https://notary.example/bot${token}/${method}`, { method: "POST", body: "{}" }), env, ctx);
         await res.text();
         await Promise.all(pending.splice(0));
@@ -546,11 +558,14 @@ it("a thank-you after the yes withdraws nothing, and courtesy stays narrow (revi
       const pending: Promise<unknown>[] = [];
       const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p); }, passThroughOnException() {} } as unknown as ExecutionContext;
       let nextReply: unknown = { ok: true, result: [] };
-      globalThis.fetch = (async () => new Response(JSON.stringify(nextReply), {
+      const shown = new Map<number, unknown>();
+      globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => telegramCopy(shown, init) ?? new Response(JSON.stringify(nextReply), {
         status: 200, headers: { "content-type": "application/json", "content-length": "1" },
       })) as typeof fetch;
       const call = async (method: string, reply: unknown) => {
         nextReply = reply;
+        const seen = (reply as { result?: { message_id?: number } }).result;
+        if (seen?.message_id) shown.set(seen.message_id, seen);
         const res = await worker.fetch(new Request(`https://notary.example/bot${token}/${method}`, { method: "POST", body: "{}" }), env, ctx);
         await res.text();
         await Promise.all(pending.splice(0));

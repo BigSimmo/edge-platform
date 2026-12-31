@@ -36,16 +36,20 @@ function setup() {
     OPS_DB: d1(db), NOTARY_SIGNING_KEY: createHash("sha256").update("synthetic").digest("base64"),
     NOTARY_BOTS: JSON.stringify({ [BOT]: "hermes-cloud" }), NOTARY_OWNER_TELEGRAM_IDS: String(OWNER),
   };
+  const sent = new Map<number, Msg>();   // the bot's messages as Telegram holds them now
   const told: { chatId: string; replyTo: number; text: string }[] = [];
   let failing = false;
   let id = 100;
   const n = {
-    db, env, told, now: T0,
+    db, env, told, sent, now: T0,
     fail(on: boolean) { failing = on; },
     async see(method: string, result: unknown) {
+      const seen = result as Msg;
+      if (method !== "getUpdates") sent.set(seen.message_id, seen);
       await notarise(env, BOT, method, JSON.stringify({ ok: true, result }), n.now, async (chatId, replyTo, text) => {
         if (failing) throw new Error("offline");
         told.push({ chatId, replyTo, text });
+        return { message_id: ++id, reply_to_message: sent.get(replyTo) };
       });
     },
     async ask(text = ASK, extra: Msg = {}) {
@@ -84,16 +88,52 @@ it("an accepted yes, a no, and ordinary chat bring no notice", async () => {
 
 it("a yes without Reply answers the only question waiting, and he is told which and how to undo it (Josh, 31 Dec 2026)", async () => {
   const n = setup();
-  await n.ask();
+  const ask = await n.ask();
   const yes = await n.say("yes");
   assert.equal(n.count(), 1);
   assert.equal(n.told.length, 1);
-  assert.deepEqual([n.told[0].chatId, n.told[0].replyTo], [String(OWNER), yes.message.message_id]);
-  assert.match(n.last(), /Taken as your yes to: Restart the docling worker on the VM\?\n\(restart docling-worker\)\n.*"no"/);
+  assert.deepEqual([n.told[0].chatId, n.told[0].replyTo], [String(OWNER), ask.message_id]);
+  assert.match(n.last(), /Taking your yes as the answer to this question\. .*"no"/);
   await n.see("getUpdates", [yes]);
   assert.equal(n.told.length, 1, "the same update again says nothing more");
   await n.say("no");
   assert.equal(n.count(), 0, "a no without Reply takes it back");
+});
+
+it("a yes without Reply is signed only once Telegram confirms the question still stands as recorded", async () => {
+  for (const [what, change] of [
+    ["deleted", (n) => n.sent.clear()],
+    ["edited", (n, ask) => n.sent.set(ask.message_id, { ...ask, text: "Never mind.", edit_date: n.now / 1000 + 1 })],
+  ] as [string, (n: ReturnType<typeof setup>, ask: Msg) => void][]) {
+    const n = setup();
+    change(n, await n.ask());
+    const yes = await n.say("yes");
+    assert.equal(n.count(), 0, what);
+    assert.match(n.last(), /didn't check out/);
+    await n.see("getUpdates", [yes]);
+    assert.equal(n.count(), 0, `${what}, fetched again`);
+  }
+  const offline = setup();
+  await offline.ask();
+  offline.fail(true);
+  const yes = await offline.say("yes");
+  assert.equal(offline.count(), 0, "nothing is signed while Telegram can't be asked");
+  offline.fail(false);
+  await offline.see("getUpdates", [yes]);
+  assert.equal(offline.count(), 1, "the same answer counts once it can");
+});
+
+it("a yes to part of a two-part step approves nothing, with or without Reply (Josh, 31 Dec 2026)", async () => {
+  const both = "Restart the worker and clear its cache?\nApproval ref: target=worker step=restart-and-clear-cache";
+  for (const [answer, count] of [["yes restart worker", 0], ["yes clear the cache", 0], ["yes restart and clear cache", 1], ["yes", 1]] as const) {
+    for (const replied of [true, false]) {
+      const n = setup();
+      const ask = await n.ask(both);
+      await n.say(answer, replied ? ask : undefined);
+      assert.equal(n.count(), count, `${answer}, Reply ${replied}`);
+      if (answer === "yes restart worker") assert.match(n.last(), /only part/);
+    }
+  }
 });
 
 it("a yes without Reply counts for nothing when it could mean something else", async () => {
@@ -130,14 +170,14 @@ it("a yes without Reply counts for nothing when it could mean something else", a
   assert.equal(lapsed.count(), 0);
 
   // The bot has put something else to him since, by a new message or an edit.
-  for (const other of ["Want a summary?", "Reply yes to see the log."]) {
+  for (const other of ["Want a summary?", "Reply yes to see the log.", "I can show the logs now.", "The backup has finished."]) {
     const chat = setup();
     const ask = await chat.ask();
     chat.now += 5000;
     await chat.ask(other);
     await chat.say("yes");
     assert.equal(chat.count(), 0, other);
-    assert.match(chat.last(), /More than one question is waiting/);
+    assert.match(chat.last(), /something else since/);
     await chat.say("yes", ask);
     assert.equal(chat.count(), 1, "a Reply still counts");
   }
@@ -149,13 +189,14 @@ it("a yes without Reply counts for nothing when it could mean something else", a
   await old.say("yes");
   assert.equal(old.count(), 0);
 
-  // Progress news is not a question; his answer still counts, however long the question has waited.
-  const news = setup();
-  await news.ask();
-  await news.ask("The backup has finished.");
-  news.now += 5 * 3600_000;
-  await news.say("yes, go ahead");
-  assert.equal(news.count(), 1);
+  // The draft of the question itself is not another message, and his answer counts however long it has waited.
+  const drafted = setup();
+  const draft = await drafted.ask("Restart the");
+  drafted.now += 2000;
+  await drafted.see("editMessageText", { ...draft, text: ASK, edit_date: drafted.now / 1000 });
+  drafted.now += 5 * 3600_000;
+  await drafted.say("yes, go ahead");
+  assert.equal(drafted.count(), 1);
 
   // A reply to another message, a quote, a forward, an emoji alone and a hard line all need his Reply to the question.
   const strict: [string, string, Msg][] = [
@@ -257,12 +298,12 @@ it("only the owner in his private chat is told, and a failed notice is tried aga
 it("the notice goes straight to Telegram through the same bot and leaves the agent's reply unchanged", async (t) => {
   const n = setup();
   t.mock.method(Date, "now", () => T0 + 5000);
-  await n.ask();
+  const ask = await n.ask();
   const body = JSON.stringify({ ok: true, result: [{ update_id: 1, message: { message_id: 7, date: T0 / 1000 + 1, chat: { id: OWNER, type: "private" }, from: { id: OWNER }, text: "yes" } }] });
   const sent: { url: string; body: string }[] = [];
   t.mock.method(globalThis, "fetch", (async (url: RequestInfo | URL, init?: RequestInit) => {
     sent.push({ url: String(url), body: typeof init?.body === "string" ? init.body : "" });
-    return new Response(body, { headers: { "content-type": "application/json" } });
+    return new Response(String(url).endsWith("/sendMessage") ? JSON.stringify({ ok: true, result: { reply_to_message: ask } }) : body, { headers: { "content-type": "application/json" } });
   }) as typeof fetch);
   const pending: Promise<unknown>[] = [];
   const ctx = { waitUntil: (p: Promise<unknown>) => { pending.push(p); } } as unknown as ExecutionContext;
@@ -272,8 +313,25 @@ it("the notice goes straight to Telegram through the same bot and leaves the age
   assert.equal(sent.length, 2);
   assert.equal(sent[1].url, `https://api.telegram.org/bot${BOT}:${TOKEN}/sendMessage`);
   const notice = JSON.parse(sent[1].body);
-  assert.deepEqual(notice.reply_parameters, { message_id: 7, allow_sending_without_reply: true });
+  assert.deepEqual(notice.reply_parameters, { message_id: ask.message_id, allow_sending_without_reply: true });
   assert.equal(notice.chat_id, String(OWNER));
+  assert.equal(n.count(), 1);
+});
+
+it("a photo, poll or copied message sent since the question makes a yes without Reply unclear", async (t) => {
+  for (const [method, count] of [["sendPhoto", 0], ["sendPoll", 0], ["copyMessage", 0], ["editMessageCaption", 0], ["sendChatAction", 1], ["getMe", 1]] as const) {
+    const n = setup();
+    await n.ask();
+    n.now += 5000;
+    t.mock.method(Date, "now", () => n.now);
+    t.mock.method(globalThis, "fetch", (async () => new Response('{"ok":true,"result":{}}', { headers: { "content-type": "application/json" } })) as typeof fetch);
+    const pending: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => { pending.push(p); } } as unknown as ExecutionContext;
+    await worker.fetch(new Request(`https://notary.example/bot${BOT}:${TOKEN}/${method}`), n.env, ctx);
+    await Promise.all(pending);
+    await n.say("yes");
+    assert.equal(n.count(), count, method);
+  }
 });
 
 it("recognises an intended yes without treating a no or a question as one", () => {

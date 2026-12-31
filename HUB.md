@@ -222,10 +222,12 @@ the fixed upstream `api.telegram.org` unchanged. The notary reads the responses:
   date) matches what the notary recorded, or a typed yes to the only ask waiting. It is then checked with the `channel_approval` rules (affirmative, no
   negation, hard lines need typed words naming the action) and signed into one record in the `approvals` table,
   valid from when he said it (24 hours for an ordinary yes; 1 hour for the short kinds above, hard line 30 minutes). A typed yes needs no Reply when
-  only one ask is waiting and the bot has asked nothing else since; hard lines and anything about deletes, spending, keys,
+  only one ask is waiting and the bot has sent nothing else since. Before signing one, the notary answers the ask itself (so he sees
+  what his yes was taken for) and compares the copy Telegram returns; if the ask was deleted or changed, or Telegram can't be asked, nothing is signed; hard lines and anything about deletes, spending, keys,
   patients, guards, stops or messages still need one. A direct reply to an ordinary ask may use everyday words
-  ("yes merge it when green"; `test/fixtures/everyday_yes_cases.json` lists what counts). With more than one
-  question waiting, a yes without Reply is never signed, even if it is fetched again later.
+  ("yes merge it when green"; `test/fixtures/everyday_yes_cases.json` lists what counts). An answer that names one half of a two-part
+  step ("yes restart it" to restart-and-clear-cache) is refused. With more than one
+  question waiting, or anything else sent since, a yes without Reply is never signed, even if it is fetched again later.
 - Taking it back: editing the yes, or replying "no" to the same ask, deletes the record, marks the ask revoked and
   leaves a tombstone, so the original yes is never signed later even if it is fetched again (as far as the agent lets
   the notary see those updates). This is best effort: an agent that already fetched the record,
