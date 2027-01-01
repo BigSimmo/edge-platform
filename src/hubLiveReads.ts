@@ -489,7 +489,7 @@ async function myWeek(env: Env, days: number, now: () => number, limitMs: number
 // ---------------------------------------------------------------------------------------------------------------------
 // Tasks
 
-interface Task { id: string; title: string; project: string; labels: string[]; due: string | null; due_at: string | null; priority: number; recurring: boolean; parked?: true }
+interface Task { id: string; title: string; project: string; labels: string[]; due: string | null; due_at: string | null; priority: number; recurring: boolean; deadline?: string; parked?: true }
 interface Done { id: string; title: string; project: string; at: string }
 
 /** Title, project and labels as they may be shown. */
@@ -506,13 +506,14 @@ function taskWords(row: Record<string, unknown>, labels: string[]) {
 }
 
 function openTask(row: Record<string, unknown>): { row: Task; held: boolean } {
-  const { id, labels, due, due_at: dueAt, priority, recurring, parked } = row;
+  const { id, labels, due, due_at: dueAt, priority, recurring, deadline, parked } = row;
   if (!isId(id) || !Array.isArray(labels) || !labels.every(isText) || typeof recurring !== "boolean" || ![1, 2, 3, 4].includes(priority as number) || !optionalFlag(parked)) throw new Error("task_row_unknown");
   if (due !== null) perthMidnight(String(due));
+  if (deadline !== undefined) perthMidnight(String(deadline));
   const at = dueAt === null ? null : perthTime(dueAt);
   if (dueAt !== null && at === null) throw new Error("task_row_unknown");
   const words = taskWords(row, labels);
-  return { held: words.blocked, row: { id, title: words.title, project: words.project, labels: words.labels, due: due as string | null, due_at: at, priority: priority as number, recurring, ...(parked === true ? { parked: true as const } : {}) } };
+  return { held: words.blocked, row: { id, title: words.title, project: words.project, labels: words.labels, due: due as string | null, due_at: at, priority: priority as number, recurring, ...(deadline === undefined ? {} : { deadline: String(deadline) }), ...(parked === true ? { parked: true as const } : {}) } };
 }
 
 function doneTask(row: Record<string, unknown>): { row: Done; held: boolean } {
@@ -558,6 +559,7 @@ async function todos(env: Env, now: () => number, limitMs: number, storeLimitMs:
       read_at: new Date(now()).toISOString(),
       items: items.kept,
       done: done?.kept ?? null,
+      ...(data.can_change === true ? { can_change: true } : {}),
       ...(leftOut(data.truncated) || items.cut || done?.cut ? { truncated: true } : {}),
       ...(partial ? { partial } : {}),
       ...(withheld ? { withheld } : {}),

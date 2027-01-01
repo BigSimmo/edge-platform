@@ -154,19 +154,19 @@ export async function captureLine(env: Env, body: Record<string, unknown>, nowMs
   const get = () => db.prepare("SELECT * FROM today_captures WHERE id = ?").bind(id).first<Capture>();
   const added = await db.prepare("INSERT OR IGNORE INTO today_captures (id, text, kind, created_at, status) VALUES (?, ?, ?, ?, ?)").bind(id, text, kind, nowMs, kind === "keep" ? "kept" : "check").run();
   if (added.meta.changes && kind !== "keep") {
-    const r = await fileCapture(env, id, text, kind, nowMs);
+    const r = await fileCapture(env, id, text, kind, nowMs, body.plain === true);
     if (r?.status !== "check") await db.prepare("UPDATE today_captures SET status = ?, ref = ?, filed_at = ? WHERE id = ? AND status = 'check'").bind(r?.status ?? "new", r?.ref ?? null, r ? nowMs : null, id).run();
   }
   return (await get())!;
 }
 
 /** Null means it waits for the twice-daily filing job. "check" means it may already have arrived, so look before filing it again. */
-async function fileCapture(env: Env, id: string, text: string, kind: string, nowMs: number): Promise<{ status: string; ref: string | null } | null> {
+async function fileCapture(env: Env, id: string, text: string, kind: string, nowMs: number, plain = false): Promise<{ status: string; ref: string | null } | null> {
   const gate = await readStopGate(env, nowMs).catch(() => null);
   if (!gate || gate.stopped || gate.corrupt) return null;
   if (kind === "todo") {
     if (!env.GATEWAY_READS?.addTodo) return null;
-    const r = (await env.GATEWAY_READS.addTodo({ text }).catch(() => null)) as { ok?: unknown; ref?: unknown; sent?: unknown } | null;
+    const r = (await env.GATEWAY_READS.addTodo(plain ? { text, plain } : { text }).catch(() => null)) as { ok?: unknown; ref?: unknown; sent?: unknown } | null;
     if (r?.ok === true) return { status: "filed", ref: clean(r.ref, 80) || null };
     return r?.sent === false ? null : { status: "check", ref: null };
   }
@@ -180,6 +180,24 @@ async function fileCapture(env: Env, id: string, text: string, kind: string, now
 
 async function dropCapture(env: Env, body: Record<string, unknown>): Promise<void> {
   await (await todayDb(env)).prepare("UPDATE today_captures SET status = 'dropped' WHERE id = ?").bind(idOf(body.id)).run();
+}
+
+const TODO_ID = /^[A-Za-z0-9]{1,40}$/;
+const dayOrNone = (v: unknown): v is string | null => v === null || (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(perthAt(v, "00:00")));
+/** Ticks off, un-ticks or moves one of his own to-dos. Only his own sign-in reaches this, and the emergency stop holds it. */
+async function changeTodo(env: Env, body: Record<string, unknown>, nowMs = Date.now()): Promise<void> {
+  const { do: op, id, due, date } = body;
+  if (typeof id !== "string" || !TODO_ID.test(id) || (op !== "done" && op !== "reopen" && op !== "move")) throw new TodayError("invalid_body");
+  if ((op !== "reopen" && !dayOrNone(due)) || (op === "move" && !dayOrNone(date))) throw new TodayError("invalid_body");
+  const gate = await readStopGate(env, nowMs).catch(() => null);
+  if (!gate || gate.stopped || gate.corrupt) throw new TodayError("stopped", 409);
+  if (!env.GATEWAY_READS?.changeTodo) throw new TodayError("todo_sign_in_needed", 409);
+  const ask = { op, id, ...(op === "reopen" ? {} : { due: due as string | null }), ...(op === "move" ? { date: date as string | null } : {}) } as const;
+  const r = (await env.GATEWAY_READS.changeTodo(ask).catch(() => null)) as { ok?: unknown; sent?: unknown; why?: unknown } | null;
+  if (r?.ok === true) return;
+  // Only a clear "not sent" is called a refusal. Anything else may have happened, so the page reads the list again.
+  if (r?.sent !== false) throw new TodayError("todo_unsure", 502);
+  throw new TodayError(r.why === "changed" || r.why === "repeats" || r.why === "gone" || r.why === "sign_in_needed" ? `todo_${r.why}` : "todo_unavailable", 409);
 }
 
 /** Owner only, for reading as well: the list can hold personal lines. */
@@ -196,6 +214,7 @@ export async function handleHubToday(request: Request, env: Env): Promise<Respon
       else if (body?.op === "undo") await undoAnswer(env, body);
       else if (body?.op === "capture") await captureLine(env, body);
       else if (body?.op === "drop") await dropCapture(env, body);
+      else if (body?.op === "todo") await changeTodo(env, body);
       else throw new TodayError("invalid_body");
     }
     return jsonResponse(await listToday(env), 200, headers);
