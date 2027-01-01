@@ -54,6 +54,12 @@ describe("new systems", () => {
     await put(env, item());
     assert.equal((await one(env)).want, "off", "a system that comes back keeps his setting");
   });
+  it("files each system under one of the page's own headings", async () => {
+    const env = makeEnv();
+    await put(env, item({ category: "Clinical and law" }), item({ id: "no-heading" }));
+    assert.deepEqual([(await one(env)).category, (await one(env, "no-heading")).category], ["Clinical and law", "Other"]);
+    await assert.rejects(put(env, item({ category: "Misc" })), /must be one of/);
+  });
   it("shows a change an agent must make as waiting until that agent reports it, and refuses a stale report", async () => {
     const env = makeEnv();
     await put(env, item({ id: "referral-tracker", name: "Referral tracker", kind: "agent", state: "off" }));

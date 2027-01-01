@@ -16,6 +16,8 @@ import type { Env } from "./types";
  */
 export const HUB_SYSTEMS_PATH = "/hub-api/systems";
 const MAX_OPEN = 60;
+/** The headings on the page, in this order. */
+const CATEGORIES = ["Clinical and law", "Work", "Email", "To-dos and reminders", "Other"];
 type State = "on" | "off";
 const isState = (v: unknown): v is State => v === "on" || v === "off";
 
@@ -35,7 +37,7 @@ async function systemsDb(env: Env): Promise<D1Database> {
   return db;
 }
 
-interface Card { name: string; what: string; when: string; off_means: string; made: string; temporary: boolean; review: string; link: string | null }
+interface Card { name: string; category: string; what: string; when: string; off_means: string; made: string; temporary: boolean; review: string; link: string | null }
 interface Row {
   id: string; kind: "self" | "agent"; card: string; put_at: number; want: State; want_at: number;
   actual: State | null; actual_at: number | null; asked_at: number | null; asked_answer: State | null; closed_at: number | null;
@@ -78,8 +80,10 @@ function readCard(id: string, v: Record<string, unknown>): Card {
   const name = words("name", v.name, 80, true);
   if (hasProtectedWording(id, name)) throw bad(name, "is a safety part, a key or a backup, so it can't have an ordinary switch");
   if (v.temporary !== undefined && typeof v.temporary !== "boolean") throw bad("temporary", "must be true or false");
+  const category = v.category ?? "Other";
+  if (typeof category !== "string" || !CATEGORIES.includes(category)) throw bad("category", `must be one of: ${CATEGORIES.join(", ")}`);
   return {
-    name, what: words("what", v.what, 240, true), when: words("when", v.when, 80, true), off_means: words("off_means", v.off_means, 300, true),
+    name, category, what: words("what", v.what, 240, true), when: words("when", v.when, 80, true), off_means: words("off_means", v.off_means, 300, true),
     made: dayOf("made", v.made), temporary: v.temporary === true, review: dayOf("review", v.review), link: linkOf(v.link),
   };
 }
@@ -94,7 +98,7 @@ export async function listSystems(env: Env, nowMs = Date.now()): Promise<Record<
   const db = await systemsDb(env), all = await rows(db);
   const names = new Map(all.map((r) => [r.id, (JSON.parse(r.card) as Card).name]));
   const log = (await db.prepare("SELECT at, system, state, who, why FROM new_systems_log ORDER BY id DESC LIMIT 20").all<{ at: number; system: string; state: State; who: string; why: string }>()).results ?? [];
-  return { now: nowMs, systems: all.map(view), changes: log.flatMap((l) => (names.has(l.system) ? [{ at: l.at, name: names.get(l.system), state: l.state, who: l.who, why: l.why }] : [])) };
+  return { now: nowMs, categories: CATEGORIES, systems: all.map(view), changes: log.flatMap((l) => (names.has(l.system) ? [{ at: l.at, name: names.get(l.system), state: l.state, who: l.who, why: l.why }] : [])) };
 }
 
 async function setWant(db: D1Database, id: string, state: unknown, who: string, why: string, nowMs: number): Promise<void> {
@@ -137,7 +141,7 @@ export const isSystemsItem = (args: Record<string, unknown>): boolean => args.so
  * - {op:"list"}: everything, with `waiting: true` where an agent still has to make his change.
  * - {op:"applied", id, state}: the change was made and checked. Refused if he has changed his mind since.
  * - {op:"switch", id, state, because}: only when Josh said so in chat; `because` is shown to him.
- * - {op:"put", items:[{id, kind, name, what, when, off_means, state, made?, temporary?, review?, link?}]}: add or reword. `state` counts only the first time.
+ * - {op:"put", items:[{id, kind, category, name, what, when, off_means, state, made?, temporary?, review?, link?}]}: add or reword. `state` counts only the first time.
  * - {op:"close", id}: take it off the list. It does not stop anything by itself.
  */
 export async function systemsOp(env: Env, raw: string, nowMs = Date.now()): Promise<Record<string, unknown>> {
