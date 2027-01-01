@@ -90,3 +90,54 @@ it("keeps a single in-flight read and its result through heartbeat redraws", asy
   assert.equal(next.work, first.work);
   assert.equal(draw().work.children[0].t, "Work heading");
 });
+
+it("keeps the last good work headings through busy, partial and failed reads, for at most a day", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-27T17:00:00Z") });
+  const code = HUB_JS.slice(HUB_JS.indexOf("const personalStamp="), HUB_JS.indexOf("const ncCard="));
+  const h = (tag: string, props: object, ...children: unknown[]) => ({
+    tag, ...props, children,
+    addEventListener(event: string, fn: Function) { Object.assign(this, { [event]: fn }); },
+    replaceChildren(...next: unknown[]) { this.children = next; },
+  });
+  let reply: any;
+  const { personalCard, personalControls } = new Function("h", "getJ", code + "return { personalCard, personalControls };")(
+    h, async () => { if (reply instanceof Error) throw reply; return { work: reply }; });
+  const button = personalCard("mail", "Personal mail", []).children[0].children[1];
+  const read = async (work: any) => {
+    reply = work;
+    await button.click();
+    return personalControls.get("mail").workStatus.children.map((p: any) => p.t).join(" | ") as string;
+  };
+  const ok = (subjects: string[], over: object = {}) => ({
+    state: "ok", read_at: new Date().toISOString(), flagged: [],
+    unread: subjects.map((subject) => ({ subject, at: new Date().toISOString() })), ...over,
+  });
+
+  assert.match(await read(ok(["Roster"])), /Roster/);
+  for (const bad of [{ state: "pc_off" }, { state: "unavailable" }, new Error("busy"), undefined, ok([], { partial: true }), ok(["Other"], { partial: true })]) {
+    const shown = await read(bad);
+    assert.match(shown, /showing headings as of 28\/12\/26.*Perth.*Roster/);
+    assert.doesNotMatch(shown, /Other|Unread · None listed/);
+  }
+  const empty = await read(ok([]));
+  assert.match(empty, /Unread · None listed/);
+  assert.doesNotMatch(empty, /Roster/);
+  assert.match(await read({ state: "pc_off" }), /PC offline · showing headings as of .*None listed/);
+
+  await read(ok(["Audit"]));
+  await read({ state: "pc_off" });
+  t.mock.timers.tick(86_400_000 - 1);
+  assert.match(personalControls.get("mail").workStatus.children.map((p: any) => p.t).join(" "), /Audit/);
+  t.mock.timers.tick(1);
+  assert.deepEqual(personalControls.get("mail").workStatus.children.map((p: any) => p.t), ["PC offline"]);
+
+  await read(ok(["Rota"]));
+  t.mock.timers.tick(86_400_000);
+  assert.deepEqual(personalControls.get("mail").workStatus.children.map((p: any) => p.t), ["Headings expired · select Refresh above."]);
+
+  // A mailbox that is always partial still keeps its rows; switching work mail off clears them.
+  await read(ok(["Handover"], { partial: true }));
+  assert.match(await read({ state: "pc_off" }), /Handover/);
+  assert.deepEqual(await read({ state: "off" }), "Switched off");
+  assert.deepEqual(await read({ state: "pc_off" }), "PC offline");
+});
