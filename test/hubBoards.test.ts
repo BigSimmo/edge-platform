@@ -87,3 +87,11 @@ it("agents can't read his trackers through the read-only query tool either", () 
     assert.throws(() => validateReadOnlySelectSql(q, 1), /not readable/, q);
   }
 });
+
+it("the models list keeps its known parts and needs an everyday model", async () => {
+  const env = { OPS_DB: memoryD1() } as unknown as Env, put = (rows: unknown[]) => boardsOp(env, JSON.stringify({ op: "put", board: "models", rows }));
+  await put([{ agent: "codex", everyday: "big-1", quick: "small-1", extra: "x" }]);
+  const list = await boardsOp(env, '{"op":"list"}') as { boards: { models: { rows: unknown[] } } };
+  assert.deepEqual(list.boards.models.rows, [{ agent: "codex", everyday: "big-1", quick: "small-1", helpers: "", note: "" }]);
+  await assert.rejects(put([{ agent: "codex" }]), /everyday is needed/);
+});
