@@ -6,6 +6,7 @@
  *     It is kept in Paperclip, never here, because this repository is public.
  *  3. `hub-jobs-readings` (the PC's) and `hub-jobs-claude`, optional and short: newer dated readings for catalogue
  *     jobs, so an update needn't rewrite the whole catalogue.
+ *  4. The PC's daily reading of its own scheduled tasks, posted with the registry status and kept in KV.
  * Nothing is invented: a run that only started, or that no source has read, never shows as working.
  */
 import type { Env } from "./types";
@@ -13,6 +14,7 @@ import { redactSecrets, resolveSecret } from "./security";
 import { fetchTarget, readCappedText } from "./monitor";
 
 export const JOBS_CACHE_KEY = "cache:hub-jobs:v1";
+export const PC_JOBS_KEY = "hub:pc-jobs:v1";
 const REFRESH_MS = 30 * 60 * 1000;
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_JOBS = 600;
@@ -174,6 +176,21 @@ export function usualGapMs(when: string | null): number | null {
   return /day|daily/.test(w) ? DAY : null;
 }
 
+const taskId = (task: string) => `pc-${task.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`.slice(0, 80);
+
+/** The PC's posted task list as a readings document. Names become catalogue IDs, so no task name is stored. Bad rows are left out. */
+export function pcReadings(raw: unknown, now: number): { version: 1; checked: string; jobs: { id: string; last?: string; result: JobResult; off: boolean }[] } | null {
+  if (!Array.isArray(raw) || raw.length > MAX_JOBS) return null;
+  const jobs = raw.flatMap((r) => {
+    if (!isObj(r) || typeof r.task !== "string" || r.task.length > 200 || typeof r.off !== "boolean") return [];
+    if (typeof r.result !== "string" || !["ok", "failed", "running", "never"].includes(r.result)) return [];
+    const last = time(r.last);
+    if (last !== null && last > now + HOUR) return [];
+    return [{ id: taskId(r.task), ...(last === null ? {} : { last: new Date(last).toISOString() }), result: r.result as JobResult, off: r.off }];
+  });
+  return jobs.length ? { version: 1, checked: new Date(now).toISOString(), jobs } : null;
+}
+
 export function parseCatalogue(body: string): { at: number | null; jobs: CatalogueJob[] } | null {
   const block = body.match(/```json\s*([\s\S]*?)```/)?.[1] ?? body;
   let v: unknown;
@@ -184,7 +201,7 @@ export function parseCatalogue(body: string): { at: number | null; jobs: Catalog
     if (!isObj(j)) return [];
     // A Windows task may give only its task name; a purpose guessed from a name says so.
     const task = typeof j.task === "string" ? j.task : null;
-    const id = typeof j.id === "string" ? j.id : task ? `pc-${task.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`.slice(0, 80) : "";
+    const id = typeof j.id === "string" ? j.id : task ? taskId(task) : "";
     if (!/^[a-z0-9][a-z0-9_-]{2,79}$/.test(id) || seen.has(id)) return [];
     seen.add(id);
     return [{ ...(task ? { where: "Your PC" } : {}), ...(j.guess === true ? { note: GUESS_NOTE } : {}), ...j, id } as CatalogueJob];
@@ -199,7 +216,7 @@ export function withReadings(catalogue: ReturnType<typeof parseCatalogue>, readi
   return {
     at: catalogue.at,
     jobs: catalogue.jobs.map((j) => {
-      const r = byId.get(j.id);
+      const r = byId.get(j.id) ?? (typeof j.task === "string" ? byId.get(taskId(j.task)) : undefined);
       const at = time(r?.checked) ?? readings.at;
       if (!r || at === null || at <= (time(j.checked) ?? catalogue.at ?? 0)) return j;
       return { ...j, last: r.last ?? j.last, result: r.result, off: r.off ?? j.off, note: r.note ?? j.note, checked: new Date(at).toISOString() };
@@ -283,6 +300,8 @@ export async function buildJobs(env: Env, now = Date.now()): Promise<JobsCache> 
     if (b !== null && !readings) errors.push(`${READINGS_KEYS[i]}: unreadable`);
     catalogue = withReadings(catalogue, readings);
   });
+  const pc = await env.OAUTH_KV?.get(PC_JOBS_KEY).catch(() => { errors.push("pc jobs: read failed"); return null; });
+  if (pc) catalogue = withReadings(catalogue, parseCatalogue(pc));
   return {
     built_at: now,
     directory_at: directories.length ? Math.min(...directories.map((d) => d.at!)) : null,

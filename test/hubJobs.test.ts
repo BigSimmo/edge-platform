@@ -1,6 +1,6 @@
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { DIRECTORY_OLD_MS, JOBS_CACHE_KEY, cronWords, jobsForHub, joinJobs, parseCatalogue, parseDirectory, readState, refreshJobsIfDue, scheduleWords, usualGapMs, withReadings } from "../src/hubJobs.ts";
+import { DIRECTORY_OLD_MS, JOBS_CACHE_KEY, PC_JOBS_KEY, cronWords, jobsForHub, joinJobs, parseCatalogue, parseDirectory, pcReadings, readState, refreshJobsIfDue, scheduleWords, usualGapMs, withReadings } from "../src/hubJobs.ts";
 import { didNothing, withOtherEvidence } from "../src/hub.ts";
 import type { Env } from "../src/types.ts";
 
@@ -107,6 +107,9 @@ describe("short catalogue rows and later readings", () => {
     assert.equal(at("2026-12-01T00:00:00Z", [{ id: "job-one", result: "failed" }])[0].result, "ok");
     assert.equal(at("2027-01-04T00:00:00Z", [{ id: "job-one" }])[0].result, undefined);
     assert.equal(withReadings(base, null), base);
+    const ownId = parseCatalogue(catalogue([{ id: "pc-example", task: "Example_Copy", result: "ok" }]));
+    const posted = pcReadings([{ task: "Example_Copy", result: "failed", off: false }], AT);
+    assert.equal(withReadings(ownId, parseCatalogue(JSON.stringify(posted)))!.jobs[0].result, "failed", "a task is matched even when its catalogue ID was chosen by hand");
   });
 });
 
@@ -126,6 +129,18 @@ describe("job list cache", () => {
       return down.includes(key) ? new Response("no", { status: 503 }) : Response.json({ key, body: docs[key] });
     }) as typeof fetch;
   };
+  it("lays the PC's own newer results over the list", async () => {
+    const store = kv(), e = env(store), was = docs["hub-jobs"];
+    docs["hub-jobs"] = catalogue([{ task: "Nightly_Copy", name: "Nightly copy", result: "ok" }]);
+    try {
+      serve();
+      await store.put(PC_JOBS_KEY, JSON.stringify(pcReadings([{ task: "Nightly_Copy", last: "2026-12-31T00:30:00Z", result: "failed", off: false }, { task: "Private thing", result: "ok", off: false }], AT)));
+      await refreshJobsIfDue(e, AT);
+      const items = (await jobsForHub(e, AT)).items;
+      assert.deepEqual(items.filter((j) => j.id === "pc-nightly-copy").map((j) => [j.name, j.result, j.last_run]), [["Nightly copy", "failed", "2026-12-31T00:30:00.000Z"]]);
+      assert.equal(items.some((j) => j.id === "pc-private-thing"), false, "a task the catalogue doesn't describe is never shown");
+    } finally { docs["hub-jobs"] = was; }
+  });
   it("reads once per half hour, keeps the last good list, and says when it is old", async () => {
     const store = kv(), e = env(store);
     serve();
