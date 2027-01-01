@@ -2,7 +2,7 @@
 // numbers and passwords or keys, and let everything else through. It never refuses. Names, dates of birth, diagnoses,
 // doses and unlabelled codes pass unchanged. Kept in step with light_filter.py (light-cases.json tests both).
 // Not used for: public shared links, the clinical library's holds, email masking.
-import { findCoreSpans } from './patient-filter.mjs';
+import { findCoreSpans } from './light-finder.mjs';
 
 export const NUMBER_HIDDEN = '[patient number hidden]';
 export const MEDICARE_HIDDEN = '[Medicare number hidden]';
@@ -40,7 +40,7 @@ const CLIENT_ONLY_RE = /(?<![A-Za-z0-9])(?:patients?|pts?)(?![A-Za-z0-9])[^\n]{0
 const SECRET_LABEL = String.raw`(?:password|passcode|passphrase|passwd|pwd|pin|secret|api[ _-]?key|secret[ _-]?key|access[ _-]?token|auth[ _-]?token|private[ _-]?key)`;
 const COLUMNS = [
   ['number', new RegExp(String.raw`^\W*${LABEL}s?\W*$|^\W*UR\W*$`, 'i'), /(?<![A-Za-z0-9])[A-Za-z]?\d{5,10}(?![A-Za-z0-9]|-[0-9A-Fa-f]{4}-)/g],
-  ['medicare', /^\W*medicare(?:[ ]+(?:card|no|num|number))*\W*$/i, /(?<!\d)[2-6]\d{3}[ -]?\d{5}[ -]?\d(?:[/-]?\d(?![\d.,]*\d|[ ]?[/-][ ]?\d|(?:[ ]\d{3})*[ -]?(?:mg|mcg|ug|microg(?:rams?)?|micrograms?|milligrams?|grams?|g|kg|ml|l|mmol|iu|u|units?|tabs?|tablets?|caps?|capsules?|puffs?|drops?|sprays?|patch(?:es)?|amps?|ampoules?|wafers?|vials?|lozenges?|sachets?|suppositor(?:y|ies)|pills?|doses?|times|x|hourly|hours?|hrs?|h|days?|daily|weeks?|weekly|months?|mane|nocte|bd|tds|qid|od|prn|%)(?![A-Za-z])))?(?!\d)/gi],
+  ['medicare', /^\W*medicare(?:[ ]+(?:card|no|num|number))*\W*$/i, /(?<!\d)[2-6]\d{3}[ .-]?\d{5}[ .-]?\d(?:[/-]?\d(?![\d.,]*\d|[ ]?[/-][ ]?\d|(?:[ ]\d{3})*[ -]?(?:mg|mcg|ug|microg(?:rams?)?|micrograms?|milligrams?|grams?|g|kg|ml|l|mmol|iu|u|units?|tabs?|tablets?|caps?|capsules?|puffs?|drops?|sprays?|patch(?:es)?|amps?|ampoules?|wafers?|vials?|lozenges?|sachets?|suppositor(?:y|ies)|pills?|doses?|times|x|hourly|hours?|hrs?|h|days?|daily|weeks?|weekly|months?|mane|nocte|bd|tds|qid|od|prn|%)(?![A-Za-z])))?(?!\d)/gi],
   ['secret', new RegExp(String.raw`^\W*${SECRET_LABEL}s?\W*$`, 'i'), /(?<!\S)(?=\S{0,200}\d)(?!\[)\S{4,200}(?!\S)/g],
 ];
 // "API key: 9f8a7b6c", "Password: hunter2": a labelled value with a digit in it.
@@ -103,8 +103,8 @@ function plainView(text) {
 }
 
 // Tables: a column under a label, or a label with its value in the next cell. Bars, tabs and commas all count.
-const MEDICARE_VALUE_RE = /(?<!\d)[2-6]\d{3}[ -]?\d{5}[ -]?\d(?:[/-]?\d(?![\d.,]*\d|[ ]?[/-][ ]?\d|(?:[ ]\d{3})*[ -]?(?:mg|mcg|ug|microg(?:rams?)?|micrograms?|milligrams?|grams?|g|kg|ml|l|mmol|iu|u|units?|tabs?|tablets?|caps?|capsules?|puffs?|drops?|sprays?|patch(?:es)?|amps?|ampoules?|wafers?|vials?|lozenges?|sachets?|suppositor(?:y|ies)|pills?|doses?|times|x|hourly|hours?|hrs?|h|days?|daily|weeks?|weekly|months?|mane|nocte|bd|tds|qid|od|prn|%)(?![A-Za-z])))?(?!\d)/i;
-const MEDICARE_RE = /\bmedicare\b[^\n]{0,60}?(?<!\d)([2-6]\d{3}[ -]?\d{5}[ -]?\d(?:[/-]?\d(?![\d.,]*\d|[ ]?[/-][ ]?\d|(?:[ ]\d{3})*[ -]?(?:mg|mcg|ug|microg(?:rams?)?|micrograms?|milligrams?|grams?|g|kg|ml|l|mmol|iu|u|units?|tabs?|tablets?|caps?|capsules?|puffs?|drops?|sprays?|patch(?:es)?|amps?|ampoules?|wafers?|vials?|lozenges?|sachets?|suppositor(?:y|ies)|pills?|doses?|times|x|hourly|hours?|hrs?|h|days?|daily|weeks?|weekly|months?|mane|nocte|bd|tds|qid|od|prn|%)(?![A-Za-z])))?)(?!\d)/gid;
+const MEDICARE_VALUE_RE = /(?<!\d)[2-6]\d{3}[ .-]?\d{5}[ .-]?\d(?:[/-]?\d(?![\d.,]*\d|[ ]?[/-][ ]?\d|(?:[ ]\d{3})*[ -]?(?:mg|mcg|ug|microg(?:rams?)?|micrograms?|milligrams?|grams?|g|kg|ml|l|mmol|iu|u|units?|tabs?|tablets?|caps?|capsules?|puffs?|drops?|sprays?|patch(?:es)?|amps?|ampoules?|wafers?|vials?|lozenges?|sachets?|suppositor(?:y|ies)|pills?|doses?|times|x|hourly|hours?|hrs?|h|days?|daily|weeks?|weekly|months?|mane|nocte|bd|tds|qid|od|prn|%)(?![A-Za-z])))?(?!\d)/i;
+const MEDICARE_RE = /\bmedicare\b[^\n]{0,60}?(?<!\d)([2-6]\d{3}[ .-]?\d{5}[ .-]?\d(?:[/-]?\d(?![\d.,]*\d|[ ]?[/-][ ]?\d|(?:[ ]\d{3})*[ -]?(?:mg|mcg|ug|microg(?:rams?)?|micrograms?|milligrams?|grams?|g|kg|ml|l|mmol|iu|u|units?|tabs?|tablets?|caps?|capsules?|puffs?|drops?|sprays?|patch(?:es)?|amps?|ampoules?|wafers?|vials?|lozenges?|sachets?|suppositor(?:y|ies)|pills?|doses?|times|x|hourly|hours?|hrs?|h|days?|daily|weeks?|weekly|months?|mane|nocte|bd|tds|qid|od|prn|%)(?![A-Za-z])))?)(?!\d)/gid;
 function tableSpans(text) {
   const spans = [];
   for (const mark of ['|', '\t', ',']) {

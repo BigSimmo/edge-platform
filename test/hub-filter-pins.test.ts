@@ -42,7 +42,7 @@ describe("hub fails closed when the canonical filter throws", () => {
     // Node's ESM loader requires file:// URLs (not bare Windows drive paths) for --import and dynamic import().
     const hooksUrl = new URL("./mock-cf-workers.mjs", import.meta.url).href;
     const mcpUrl = new URL("../src/mcp.ts", import.meta.url).href;
-    const vendorUrl = new URL("../src/vendor/light/patient-filter.mjs", import.meta.url).href;
+    const vendorUrl = new URL("../src/vendor/light/light-finder.mjs", import.meta.url).href;
     const script = `
       import assert from 'node:assert/strict';
       import { registerHooks } from 'node:module';

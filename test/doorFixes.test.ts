@@ -204,6 +204,7 @@ describe("shared files (A1-SEC-03)", () => {
       { filename: "b.txt", content_base64: b64(Buffer.from(`\uFEFF${line}`, "utf16le")) },
       { filename: "notes", content_base64: b64(line) },
       { filename: "bold.md", content: "**Patient:** Jane Citizen <DOB 01/02/1980>" },
+      { filename: "brackets.md", content: "**Patient:** <Jane Citizen> DOB 01/02/1980" },
       { filename: "bold.html", content: "<p><b>Patient:</b> Jane Citizen</p><p>DOB 01/02/1980</p>", content_type: "text/html" },
       { filename: "c.txt", content_base64: b64(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(line)])) },
       { filename: "d.txt", content_base64: b64(Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(line)])) },

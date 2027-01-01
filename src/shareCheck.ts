@@ -199,7 +199,9 @@ const NAME_THEN_DOB_RE = /(?<![A-Za-z])[A-Z][A-Za-z'\u2019-]{1,40},?[ ]{1,4}[A-Z
 const plainReadings = (text: string) => {
   const unmarked = (t: string) => t.replace(/[*_#|`~\\>]+/g, " ").replace(/[ \t]+/g, " ");
   const bare = text.replace(/<\/?[A-Za-z][^<>\n]{0,300}>/g, " ").replace(/&(?:nbsp|#160|#xa0);/gi, " ").replace(/&(?:colon|#58|#x3a);/gi, ":");
-  return [text, unmarked(text), bare, unmarked(bare), bare.replace(/[*_`~\\]+/g, "")];
+  // Names or dates can sit inside angle brackets that aren't HTML, or beside ones that are.
+  const opened = text.replace(/<\/?(?:a|b|i|u|p|br|div|span|strong|em|mark|code|pre|t[dhr]|table|li|ul|ol|h[1-6])(?=[\s>\/])[^<>\n]{0,300}>/gi, " ").replace(/</g, " ");
+  return [text, unmarked(text), bare, unmarked(bare), bare.replace(/[*_`~\\]+/g, ""), unmarked(opened)];
 };
 
 /** Public share links keep the strict check and still refuse (Josh, 1 Jan 2027). */
