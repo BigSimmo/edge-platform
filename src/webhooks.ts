@@ -400,7 +400,7 @@ async function resolveCloudflareWebhookSecret(env: Env): Promise<string> {
 const PROTECTED_CHECK = /secret|security|leak|credential|guard|codeql|backup|restore|patient|phi\b|e-?stop|deploy/i;
 
 /** One finished check in a signed delivery: a stable name for it when it ran on the default branch, and whether it passed. */
-function finishedCheck(request: Request, body: Record<string, unknown>): { onDefault: boolean; key: string | null; passed: boolean } | null {
+async function finishedCheck(request: Request, body: Record<string, unknown>): Promise<{ onDefault: boolean; key: string | null; passed: boolean } | null> {
   const event = (request.headers.get("x-github-event") || "").trim().toLowerCase();
   if (event !== "workflow_run" && event !== "check_run" && event !== "check_suite") return null;
   const nested = asRecord(body[event]);
@@ -414,7 +414,9 @@ function finishedCheck(request: Request, body: Record<string, unknown>): { onDef
   const id = event === "workflow_run" ? nested?.workflow_id : asRecord(nested?.app)?.id;
   const known = onDefault && Number.isSafeInteger(repo?.id) && Number.isSafeInteger(id);
   const name = event === "check_run" ? `:${asString(nested?.name).slice(0, 100)}` : "";
-  return { onDefault, key: known ? `${repo?.id}:${event}:${id}:${branch}${name}` : null, passed: asString(nested?.conclusion).toLowerCase() === "success" };
+  // Hashed, because the branch and the check's name are anyone's wording and the key is stored.
+  const key = known ? await sha256Hex(`${repo?.id}:${event}:${id}:${branch}${name}`) : null;
+  return { onDefault, key, passed: asString(nested?.conclusion).toLowerCase() === "success" };
 }
 
 /** Cloudflare's own fields (data.tunnel_id, data.new_status), never its wording. Null for anything else, which stays instant. */
@@ -649,7 +651,7 @@ export async function handleWebhook(request: Request, env: Env, source: string):
     }
   }
 
-  const finished = typedSource === "github" && !dryRun ? finishedCheck(request, body) : null;
+  const finished = typedSource === "github" && !dryRun ? await finishedCheck(request, body) : null;
   if (finished?.key) {
     if (finished.passed) await state.noteCheckFailure(finished.key, false).catch(() => {});
     else check.githubWorkflowAlertKey = finished.key;

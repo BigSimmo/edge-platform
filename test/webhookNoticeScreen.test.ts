@@ -1,6 +1,6 @@
 // Incoming service notices are screened before they are stored, queued, assessed or sent. All details are made up.
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { buildGithubAlertEvent } from "../src/alertEvents.ts";
@@ -117,7 +117,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
     }
   }
   const everything = (json?: unknown) => JSON.stringify({ hub: dump(hubDb), ops: dump(opsDb), kv: [...kv], queued, sent, prompts, logs, json });
-  return { env, state, hubDb, opsDb, queued, sent, prompts, logs, post, everything };
+  return { env, state, hubDb, opsDb, queued, sent, prompts, logs, post, everything, storage };
 }
 
 const pr = (title: string, extra: Record<string, unknown> = {}) => ({
@@ -427,7 +427,7 @@ describe("repeated GitHub check failures", () => {
       { "x-github-event": "workflow_run", "x-github-delivery": `00000000-0000-4000-8000-${String(n).padStart(12, "0")}` });
   };
   const checkRun = (f: ReturnType<typeof fixture>, name: string, head_branch: string) =>
-    f.post("github", { action: "completed", repository: { full_name: REPO, default_branch: "main" },
+    f.post("github", { action: "completed", repository: { id: 7, full_name: REPO, default_branch: "main" },
       check_run: { id: ++n, name, status: "completed", conclusion: "failure", app: { id: 9 }, check_suite: { head_branch } } },
     { "x-github-event": "check_run", "x-github-delivery": `00000000-0000-4000-8000-${String(n).padStart(12, "0")}` });
 
@@ -443,9 +443,16 @@ describe("repeated GitHub check failures", () => {
     await workflow(f, "Secret scan", { conclusion: "success" });
     await workflow(f, "Secret scan");
     assert.equal(f.sent.length, 5, "a new failure after a pass");
-    const key = "7:workflow_run:5:main";
+    const key = createHash("sha256").update("7:workflow_run:5:main").digest("hex");
     assert.equal(await f.state.checkFailureTold(key), true);
     assert.equal(await f.state.checkFailureTold(key, Date.now() + 25 * 3_600_000), false);
+  });
+
+  it("keeps no wording from a check's name in what it stores", async () => {
+    const f = fixture();
+    for (let i = 0; i < 2; i++) await checkRun(f, DETAILS, "main");
+    assert.equal([...f.storage.keys()].filter((k) => /^check-failing:[0-9a-f]{64}$/.test(k)).length, 1);
+    assert.doesNotMatch(f.everything() + JSON.stringify([...f.storage]), LEAK);
   });
 
   it("knows a default branch that isn't called main", async () => {
