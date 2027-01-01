@@ -70,7 +70,7 @@ test("the server's line keeps the cloud agents reachable when the PC's line is d
   assert.equal(await f.send(withCloud(true)), 204);
   const view = await readSwitchboardAgents(f.env, now);
   assert.equal(view?.cloud_line_up, true);
-  assert.deepEqual(view?.agents.filter((a) => a.reachable).map((a) => a.id), ["hermes-cloud", "openclaw-cloud", "openclaw-local", "paperclip"]);
+  assert.deepEqual(view?.agents.filter((a) => a.reachable).map((a) => a.id), ["antigravity", "claude-cli", "codex", "grok-bot", "hermes-cloud", "hermes-local", "openclaw-cloud", "openclaw-local", "paperclip"]);
   // Without the field, only the PC's line counts.
   const old = fixture();
   assert.equal(await old.send(JSON.stringify(body)), 204);

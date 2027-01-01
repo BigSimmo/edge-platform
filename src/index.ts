@@ -68,6 +68,7 @@ import { handleIncomingEmail, ingestStructuredEmail } from "./email";
 import { handleHubLiveRead, isLiveReadPath } from "./hubLiveReads";
 import { LIBRARY_REVIEW_PATH, handleLibraryReview } from "./hubLibraryReview";
 import { HUB_MAP_PATH, handleHubMap, refreshHubMap } from "./hubMap";
+import { HUB_TODAY_PATH, flushDecisionRound, handleHubToday } from "./hubToday";
 import { HUB_TRACKERS_PATH, handleHubTrackers } from "./hubTrackers";
 import { handleVoiceNote } from "./voice";
 import { checkWatchers, listWatchers } from "./watchers";
@@ -226,6 +227,7 @@ export default {
       if (isLiveReadPath(path)) return await handleHubLiveRead(request, env);
       if (path === HUB_MAP_PATH) return await handleHubMap(request, env);
       if (path === LIBRARY_REVIEW_PATH) return await handleLibraryReview(request, env);
+      if (path === HUB_TODAY_PATH) return await handleHubToday(request, env);
       if (path === HUB_TRACKERS_PATH) return await handleHubTrackers(request, env);
       if ((method === "GET" || method === "HEAD") && path === "/hub-api/digest") {
         const auth = await verifyHubAuth(request, env);
@@ -1139,6 +1141,11 @@ export default {
     // For a failure the next run can't show again: a lost alert, or a step that runs only once an hour.
     let failNow = false;
     // Optional morning digest. Separate from the run the outside watch waits on, so a slow send cannot delay that ping.
+    ctx.waitUntil(
+      flushDecisionRound(env, controller.scheduledTime).catch((err) => {
+        console.log(`[decision-round] failed: ${err instanceof Error ? err.message : String(err)}`);
+      }),
+    );
     ctx.waitUntil(
       flushCommandDigest(env, controller.scheduledTime, Date.now()).catch((err) => {
         console.log(`[command-digest] failed: ${err instanceof Error ? err.message : String(err)}`);
