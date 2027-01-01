@@ -20,8 +20,8 @@ const reasons = new Set([
   "host unavailable", "line down", "line closed", "revoked", "answer timeout", "delivery unknown", "too long",
 ]);
 
-/** Agents the always-on server can answer for. The PC's line answers for them too, except Paperclip. */
-const CLOUD_LINE: ReadonlySet<string> = new Set(["hermes-cloud", "openclaw-cloud", "openclaw-local", "paperclip"]);
+/** Agents the always-on server can answer for, since 2 Jan 2027: all but Dot. The PC's line answers for them too, except Paperclip. */
+const CLOUD_LINE: ReadonlySet<string> = new Set(ids.filter((id) => id !== "dot"));
 
 interface AgentReport {
   id: string;
