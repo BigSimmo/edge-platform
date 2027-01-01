@@ -134,6 +134,10 @@ describe("short catalogue rows and later readings", () => {
     const shown = joinJobs([], { at: AT, jobs: [two] })[0];
     assert.deepEqual([shown.name, shown.result, shown.note], ["Two", "ok", "Proof: 9 files copied"]);
   });
+  it("keeps updating when a catalogue note is not text", () => {
+    const base = parseCatalogue(catalogue([{ id: "job-one", name: "One", result: "ok", note: 3 }], "2027-01-01T00:00:00Z"));
+    assert.equal(withReadings(base, parseCatalogue(catalogue([{ id: "job-one", result: "failed" }], "2027-01-04T00:00:00Z")))!.jobs[0].result, "failed");
+  });
   it("matches a posted task to an ID chosen by hand", () => {
     const ownId = parseCatalogue(catalogue([{ id: "pc-example", task: "Example_Copy", result: "ok" }]));
     const posted = pcReadings([{ task: "Example_Copy", result: "failed", off: false }], AT);

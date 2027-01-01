@@ -228,7 +228,7 @@ export function withReadings(catalogue: ReturnType<typeof parseCatalogue>, readi
       const at = time(r?.checked) ?? readings.at;
       if (!r || at === null || at <= (time(j.checked) ?? catalogue.at ?? 0)) return j;
       // Proof of an earlier good run says nothing about a later bad one.
-      const note = r.result !== "ok" && j.note?.startsWith("Proof: ") ? undefined : j.note;
+      const note = r.result !== "ok" && typeof j.note === "string" && j.note.startsWith("Proof: ") ? undefined : j.note;
       return { ...j, when: r.when ?? j.when, last: r.last ?? j.last, result: r.result, off: r.off ?? j.off, note: r.note ?? note, checked: new Date(at).toISOString() };
     }), ...added],
   };
