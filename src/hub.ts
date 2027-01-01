@@ -25,6 +25,7 @@ import { HUB_MAP_PATH } from "./hubMap.ts";
 import { HUB_TRACKERS_PATH } from "./hubTrackers.ts";
 import { buildCapabilityMap } from "./hubCapabilities";
 import { actionsEnabled, handleHubAction } from "./hubActions";
+import { handleHubMailAction, MAIL_ACTION_PATH } from "./hubMailActions";
 import { askResponse } from "./hubAsk";
 import type { Env, InboxStuckBreakdown } from "./types";
 import { handleAdminAuditCheckin } from "./adminAudit";
@@ -921,7 +922,7 @@ export function hubHostRouteAllowed(method: string, path: string): boolean {
   if (path === HUB_SYSTEMS_PATH) return method === "GET" || method === "POST";
   if (path === LIBRARY_REVIEW_PATH) return method === "GET" || method === "POST";
   if (path === HUB_TODAY_PATH) return method === "GET" || method === "POST";
-  if (path === "/hub-api/search" || path === "/hub-api/action") return method === "POST";
+  if (path === "/hub-api/search" || path === "/hub-api/action" || path === MAIL_ACTION_PATH) return method === "POST";
   if (isLiveReadPath(path) || path === HUB_MAP_PATH || path === HUB_TRACKERS_PATH) return method === "GET";
   if (method !== "GET" && method !== "HEAD") return false;
   return (
@@ -953,6 +954,7 @@ export async function handleHubRoute(request: Request, env: Env, url: URL, auth:
   if (url.pathname === "/hub-api/search") return handleHubSearch(request, env);
   if (url.pathname === ALERTS_PAGE_PATH || url.pathname === ALERTS_API_PATH) return handleAlertSettingsRoute(request, env, url.pathname);
   if (url.pathname === HUB_SETTINGS_PATH) return handleHubSettingsRoute(request, env);
+  if (url.pathname === MAIL_ACTION_PATH) return handleHubMailAction(request, env);
   if (url.pathname === "/hub-api/action") return handleHubAction(request, env, (e) => buildHubSummary(e) as Promise<Record<string, any>>);
   if (url.pathname === "/hub-api/ask" && (request.method === "GET" || request.method === "HEAD")) {
     return request.method === "HEAD" ? new Response(null, { headers: { "cache-control": "no-store" } }) : askResponse((await buildHubSummary(env)) as Record<string, any>, url.searchParams.get("q"));

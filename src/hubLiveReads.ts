@@ -29,6 +29,8 @@ export const WEEK_SWITCH_KEY = "hub:v2:week";
 export const ROSTER_KEY = "hub:v2:roster";
 export const TODOS_SWITCH_KEY = "hub:v2:todos";
 export const MAIL_SWITCH_KEY = "hub:v2:mail";
+/** Done, Archive and Flag on the Mail page (src/hubMailActions.ts). Off unless exactly "on". */
+export const MAIL_ACTIONS_SWITCH_KEY = "hub:v2:mail-actions";
 
 export const SOURCE_LIMIT_MS = 10_000;
 export const GATEWAY_LIMIT_MS = 12_000;
@@ -689,7 +691,9 @@ async function mail(env: Env, now: () => number, limitMs: number, storeLimitMs: 
     const accounts: Record<MailAccount | "wa_health", AccountView> = { ...own.accounts, wa_health: { state: work.view.state, ...(work.view.partial ? { partial: true } : {}) } };
     // One mailbox is enough for a real answer; each of the others says for itself why it is missing.
     const ok = Object.values(accounts).some((account) => account.state === "ok");
+    const actions = await readStore(env, MAIL_ACTIONS_SWITCH_KEY, storeLimitMs) === "on";
     return {
+      ...(actions ? { actions } : {}),
       state: ok ? "ok" : "unavailable", read_at: ok ? readAt : null, accounts,
       flagged: [...own.flagged, ...work.flagged], unread: [...own.unread, ...work.unread], waiting: own.waiting, drafts: own.drafts,
       work: work.view, ...(withheld ? { withheld } : {}),

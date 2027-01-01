@@ -418,6 +418,8 @@ export interface GatewayReads {
   /** Adds one to-do and can do nothing else. Absent until Josh has given that sign-in. `sent: false` means it certainly was not added. */
   addTodo?(args: { text: string }): Promise<unknown>;
   mail(): Promise<unknown>;
+  /** Done, Archive, Flag or Undo on one personal message (src/hubMailActions.ts). Never sends or deletes. */
+  mailAction?(args: { action: string; account: string; id: string; undo?: string }): Promise<unknown>;
   /** Which of the owner's sign-ins work right now: states only. Absent until the gateway that has it is live. */
   connections?(): Promise<unknown>;
   /** The private library, by title. For the signed-in owner page alone: an agent's key must never reach it. */
