@@ -304,11 +304,8 @@ export function showLibraryChunks(hides: LibraryHides | null, stored: unknown): 
   return { chunks: clean.chunks, complete: hidden === 0 && !clean.changed && !unread, hidden };
 }
 
-/**
- * The tool gateway's hides, which read each passage's whole document and the main library's copy of it. A line can look
- * fine in a passage and be hidden there. There is no way round this check: no answer means no passages.
- */
-export async function checkInGateway(env: Env, chunks: Chunk[]): Promise<Chunk[]> {
+/** What the gateway lets each passage show, in order: null is not at all. No full answer means an error, so nothing is shown. */
+async function gatewayTexts(env: Env, chunks: Chunk[]): Promise<Array<string | null>> {
   if (chunks.length === 0) return [];
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
@@ -324,12 +321,39 @@ export async function checkInGateway(env: Env, chunks: Chunk[]): Promise<Chunk[]
       if (!isRecord(row) || typeof row.at !== "number" || !chunks[row.at] || texts.has(row.at) || typeof row.text !== "string") throw new LibraryUncheckedError();
       texts.set(row.at, row.text);
     }
-    return chunks.flatMap((chunk, at) => (texts.has(at) ? [{ ...chunk, text: texts.get(at) }] : []));
+    return chunks.map((_, at) => texts.get(at) ?? null);
   } catch {
     throw new LibraryUncheckedError();
   } finally {
     if (timer !== null) clearTimeout(timer);
   }
+}
+
+/** `text` without the lines of `stored` that are missing from `kept`. */
+function withoutHidden(text: string, stored: string, kept: string): string {
+  const before = new Set(stored.split("\n"));
+  const after = new Set(kept.split("\n"));
+  const out: string[] = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim() || !before.has(line) || after.has(line)) out.push(line);
+    else if (out[out.length - 1] !== PASSAGE_NOTICE) out.push(PASSAGE_NOTICE);
+  }
+  return out.join("\n");
+}
+
+/**
+ * The tool gateway's hides, which read each passage's whole document and the main library's copy of it, as well as the
+ * hub's own. A line can look fine in a passage and be hidden there. There is no way round this check: no answer means no
+ * passages. The hub's rules run on the stored words too, because some need to see a wrong sentence split over two passages.
+ */
+export async function checkInGateway(env: Env, hides: LibraryHides | null, chunks: Chunk[]): Promise<Chunk[]> {
+  const texts = await gatewayTexts(env, chunks);
+  const own = hides === null ? chunks : cleaned(chunks, hides).chunks;
+  const checked = chunks.flatMap((chunk, at) => {
+    const text = texts[at];
+    return text === null ? [] : [{ ...chunk, text: withoutHidden(text, String(chunk.text), String(own[at].text)) }];
+  });
+  return hides === null ? checked : cleaned(checked, hides).chunks;
 }
 
 /**
@@ -351,6 +375,5 @@ export async function searchLibrary(hides: LibraryHides | null, limit: number, s
     const longer = visible(chunksOf(second)).slice(0, limit);
     if (longer.length > shown.length) shown = longer;
   }
-  const checked = await checkInGateway(env, shown);
-  return hides === null ? checked : cleaned(checked, hides).chunks;
+  return checkInGateway(env, hides, shown);
 }

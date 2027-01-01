@@ -273,4 +273,13 @@ describe("the library's private list of wrong pages", () => {
       reply([{ at: 0 }]), reply([{ at: 0, text: "a" }, { at: 0, text: "b" }]), reply([{ at: "0", text: "a" }]),
     ]) await assert.rejects(ask(bad), /couldn't be checked against their full documents/);
   });
+
+  it("still sees wrong wording split over two passages when the gateway has already cut one of them", async () => {
+    const item = pubItem({ key: "Wombat_Guide.md" });
+    const pair = [{ text: "Give 900 mg of", item }, { text: "eucalyptus daily.\nThen give 40 mg of gum oil.", item }];
+    const cut = { checkPublicPassages: async () => ({ state: "ok", passages: [{ at: 0, text: "Give 900 mg of" }, { at: 1, text: "[Withheld: made up]\nThen give 40 mg of gum oil." }] }) };
+    const shown = await searchLibrary(hides, 5, async () => ({ chunks: pair }), { GATEWAY_READS: cut } as unknown as Env);
+    assert.doesNotMatch(shown.map((c) => c.text).join("\n"), /900 mg|eucalyptus|40 mg/);
+    assert.match(String(shown[1].text), /^\[Withheld: /);
+  });
 });

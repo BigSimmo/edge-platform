@@ -419,7 +419,7 @@ async function handleRagCommand(env: Env, question: string): Promise<{ blocked?:
     // The same goes for one written with a wrong passage in view.
     if (!answersOff) {
       const shown = showLibraryChunks(hides, res.chunks);
-      const checked = await checkInGateway(env, shown.chunks.filter((chunk) => typeof chunk.text === "string"));
+      const checked = await checkInGateway(env, hides, shown.chunks.filter((chunk) => typeof chunk.text === "string"));
       const same = checked.length === shown.chunks.length && checked.every((chunk, i) => chunk.text === shown.chunks[i].text);
       if (!shown.complete || !same || shown.chunks.length === 0) res = shown.hidden > 0 ? await passagesOnly() : { chunks: checked };
       const choices = Array.isArray(res.choices) ? res.choices : [];
