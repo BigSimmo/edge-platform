@@ -167,6 +167,24 @@ describe("hub mail action buttons", () => {
     }
   });
 
+  it("keeps a changed or uncertain row, and its Undo, through a refresh", async () => {
+    const row = (id: string) => ({ account: "personal", id, subject: "Fixture", who: "Someone", at: "x" });
+    const p = page([{ ok: true, id: "graph:m2", undo: "v1:aa:bb" }, { ok: true, id: "graph:m3" }, null]);
+    await p.press("Done");
+    p.box.show({ actions: true, state: "ok", unread: [], flagged: [] });
+    assert.deepEqual(p.buttons().map((b) => b.textContent), ["Undo"]);
+    p.box.show({ actions: true, state: "ok", unread: [row("graph:m2")], flagged: [] });
+    assert.deepEqual(p.buttons().map((b) => b.textContent), ["Undo"]);
+    await p.press("Undo");
+    p.box.show({ actions: true, state: "ok", unread: [row("graph:m3")], flagged: [] });
+    assert.deepEqual(p.buttons().map((b) => b.textContent), ["Done", "Archive", "Flag"]);
+    await p.press("Archive");
+    p.box.show({ actions: true, state: "ok", unread: [row("graph:m3")], flagged: [] });
+    assert.equal(p.buttons().length, 0);
+    p.box.show(null);
+    assert.equal(p.words().includes("Fixture"), false);
+  });
+
   it("shows nothing while switched off", () => {
     const p = page([]);
     p.box.show({ state: "ok", unread: [], flagged: [] });
