@@ -80,7 +80,7 @@ export async function actionIdempotencyKey(id: string, verb: string, nowMs: numb
   return `hub-action-${(await sha256Hex(`${id}|${verb}|${Math.floor(nowMs / 3600000)}`)).slice(0, 40)}`;
 }
 
-async function createPaperclipTask(env: Env, task: { title: string; description: string }, idempotencyKey: string): Promise<CreateResult> {
+export async function createPaperclipTask(env: Env, task: { title: string; description: string }, idempotencyKey: string): Promise<CreateResult> {
   const apiKey = await resolveSecret(env.PAPERCLIP_API_KEY, env.SS_PAPERCLIP_API_KEY);
   const companyId = (env.PAPERCLIP_COMPANY_ID || "").trim();
   if (!apiKey || !companyId) return { ok: false, error: "paperclip_not_configured" };

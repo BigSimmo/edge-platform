@@ -46,7 +46,7 @@ function spyFetch(): string[] {
 describe("hub settings: the store", () => {
   it("starts as today, keeps a change and records it", async () => {
     const env = makeEnv();
-    assert.deepEqual(await hubSettings(env), { quiet_start: "21:00", quiet_end: "07:00", morning_message: "on", morning_brief: "on", brief_mail: "on", job_guidelines: "on", job_docs: "on" });
+    assert.deepEqual(await hubSettings(env), { quiet_start: "21:00", quiet_end: "07:00", decision_1: "07:30", decision_2: "17:30", morning_message: "on", morning_brief: "on", brief_mail: "on", job_guidelines: "on", job_docs: "on" });
     await set(env, "quiet_end", "09:00");
     const list = (await listHubSettings(env)) as any;
     assert.equal(list.settings.quiet_end, "09:00");
