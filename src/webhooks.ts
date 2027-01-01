@@ -415,7 +415,7 @@ async function finishedCheck(request: Request, body: Record<string, unknown>): P
   // GitHub's own numbers, so a renamed check or a shared name can't be taken for another.
   const id = event === "workflow_run" ? nested?.workflow_id : asRecord(nested?.app)?.id;
   const known = onDefault && Number.isSafeInteger(repo?.id) && Number.isSafeInteger(id);
-  const name = event === "check_run" ? `:${asString(nested?.name).slice(0, 100)}` : "";
+  const name = event === "check_run" ? `:${asString(nested?.name)}` : "";
   // Hashed, because the branch and the check's name are anyone's wording and the key is stored.
   const key = known ? await sha256Hex(`${repo?.id}:${event}:${id}:${branch}${name}`) : null;
   return { onDefault, key, passed: asString(nested?.conclusion).toLowerCase() === "success" };

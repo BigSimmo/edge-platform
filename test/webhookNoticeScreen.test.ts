@@ -455,6 +455,12 @@ describe("repeated GitHub check failures", () => {
     assert.doesNotMatch(f.everything() + JSON.stringify([...f.storage]), LEAK);
   });
 
+  it("tells apart two checks whose long names differ only at the end", async () => {
+    const f = fixture();
+    for (const end of ["one", "two", "one"]) await checkRun(f, `${"made-up matrix job ".repeat(8)}${end}`, "main");
+    assert.equal(f.sent.length, 2);
+  });
+
   it("knows a default branch that isn't called main", async () => {
     const f = fixture();
     const post = (conclusion: string) => f.post("github", { ...run("Windows estate checks", { id: 500 + ++n, head_branch: "review-base", conclusion }), repository: { id: 7, full_name: REPO, default_branch: "review-base" } },
