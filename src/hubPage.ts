@@ -657,6 +657,7 @@ const makePersonalControls=id=>{
     try{
       const data=await getJ('/hub-api/'+({cal:'my-week?days=7',todoist:'todos',mail:'mail'})[id],16000);
       status.replaceChildren(...personalLines(id,data).map(t=>h('p',{t})));
+      if(data?.stopped)kept=null;
       showWork(data?.work);
     }catch(e){
       status.textContent='Unavailable · check your Hub sign-in or open the source app.';

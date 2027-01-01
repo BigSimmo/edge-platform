@@ -99,9 +99,9 @@ it("keeps the last good work headings through busy, partial and failed reads, fo
     addEventListener(event: string, fn: Function) { Object.assign(this, { [event]: fn }); },
     replaceChildren(...next: unknown[]) { this.children = next; },
   });
-  let reply: any;
+  let reply: any, stopped = false;
   const { personalCard, personalControls } = new Function("h", "getJ", code + "return { personalCard, personalControls };")(
-    h, async () => { if (reply instanceof Error) throw reply; return { work: reply }; });
+    h, async () => { if (reply instanceof Error) throw reply; return { work: reply, ...(stopped && { stopped }) }; });
   const button = personalCard("mail", "Personal mail", []).children[0].children[1];
   const read = async (work: any) => {
     reply = work;
@@ -138,6 +138,10 @@ it("keeps the last good work headings through busy, partial and failed reads, fo
   // Signed out or stopped: the Hub's own refusal clears them, and they don't come back.
   await read(ok(["Ward list"]));
   assert.equal(await read(new Error("HTTP 401")), "Unavailable");
+  await read(ok(["Ward list"]));
+  stopped = true;
+  assert.equal(await read({ state: "unavailable" }), "Unavailable");
+  stopped = false;
   assert.equal(await read({ state: "pc_off" }), "PC offline");
 
   // A mailbox that is always partial still keeps its rows; switching work mail off clears them.
