@@ -282,4 +282,12 @@ describe("the library's private list of wrong pages", () => {
     assert.doesNotMatch(shown.map((c) => c.text).join("\n"), /900 mg|eucalyptus|40 mg/);
     assert.match(String(shown[1].text), /^\[Withheld: /);
   });
+
+  it("keeps its own hide when the gateway has only shortened the hidden line", async () => {
+    const item = pubItem({ key: "Wombat_Guide.md" });
+    const pair = [{ text: "Intro. Give 900 mg of", item }, { text: "eucalyptus daily.\nAfter.", item }];
+    const cut = { checkPublicPassages: async () => ({ state: "ok", passages: [{ at: 0, text: "Give 900 mg of" }, { at: 1, text: "[Withheld: made up]\nAfter." }] }) };
+    const shown = await searchLibrary(hides, 5, async () => ({ chunks: pair }), { GATEWAY_READS: cut } as unknown as Env);
+    assert.doesNotMatch(shown.map((c) => c.text).join("\n"), /900 mg|eucalyptus/);
+  });
 });
