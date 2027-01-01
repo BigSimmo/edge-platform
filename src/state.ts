@@ -38,7 +38,7 @@ const CHECK_FAILURE_SENDING_MS = 2 * 60_000;
 /** Recent first notices by GitHub run, so a workflow and the job inside it are told once. One short list, pruned on each write. */
 const CHECK_SENDS = "check-failure-sends";
 const CHECK_SENDS_MAX = 200;
-type CheckSend = CheckPair & { at: number; sender: string; told: boolean; also: string[] };
+type CheckSend = CheckPair & { at: number; sender: string; told: boolean; also: string[]; job?: string };
 const RECENT_STOP_MS = 5 * 60_000;
 
 /** Titles the webhook producer gives queued GitHub failure and security notices (`[github] <event>.<detail> on <repo>`). */
@@ -904,6 +904,7 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
    * A sender that dies holds the claim for two minutes at most, and the same run may always try again.
    * "same" means GitHub's other notice of this very failure (a workflow and the job inside it) has gone, or is going, out.
    * A notice that names safety or security is never held back for one that doesn't.
+   * A whole-run notice stands for one job only, so a different job that fails later is still sent.
    */
   async claimCheckFailure(sourceKey: string, sender: string, nowMs = Date.now(), pair?: CheckPair): Promise<boolean | "same"> {
     return this.ctx.storage.transaction(async (txn) => {
@@ -914,7 +915,9 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
       if (pair) {
         const sends = ((await txn.get<CheckSend[]>(CHECK_SENDS)) ?? [])
           .filter((s) => nowMs - s.at < (s.told ? CHECK_FAILURE_TOLD_MS : CHECK_FAILURE_SENDING_MS) && s.sender !== sender);
-        const other = sends.find((s) => s.run === pair.run && s.event !== pair.event && (s.guarded || !pair.guarded));
+        const other = sends.find((s) => s.run === pair.run && s.event !== pair.event && (s.guarded || !pair.guarded) &&
+          (pair.event !== "check_run" || !s.job || s.job === sourceKey));
+        if (other && pair.event === "check_run") other.job = sourceKey;
         if (other?.told) await txn.put(key, { at: nowMs, sender, told: true });
         else if (other) other.also = [...new Set([...other.also, sourceKey])];
         else sends.push({ ...pair, at: nowMs, sender, told: false, also: [] });
@@ -947,9 +950,12 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
   async clearCheckFailure(sourceKey: string, pair?: CheckPair): Promise<void> {
     await this.ctx.storage.transaction(async (txn) => {
       await txn.delete(`check-failing:${sourceKey}`);
-      if (!pair || pair.event === "check_run") return;
+      if (!pair) return;
       const sends = (await txn.get<CheckSend[]>(CHECK_SENDS)) ?? [];
-      if (sends.some((s) => s.run === pair.run)) await txn.put(CHECK_SENDS, sends.filter((s) => s.run !== pair.run));
+      if (!sends.some((s) => s.run === pair.run)) return;
+      await txn.put(CHECK_SENDS, pair.event === "check_run"
+        ? sends.map((s) => (s.run === pair.run && s.job === sourceKey ? { ...s, job: "passed" } : s)) // spent: if it fails again, that is news
+        : sends.filter((s) => s.run !== pair.run));
     });
   }
 

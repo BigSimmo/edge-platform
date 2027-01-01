@@ -507,6 +507,20 @@ describe("repeated GitHub check failures", () => {
       assert.equal(f.sent.length, 5);
     });
 
+    it("lets a workflow notice stand for one job only, so a different job is still sent", async () => {
+      for (const together of [false, true]) {
+        const f = fixture();
+        const steps = [() => workflow(f, "CI", { check_suite_id: 50 }), () => job(f, "build", 50), () => job(f, "lint", 50)];
+        if (together) await Promise.all(steps.map((go) => go())); else for (const go of steps) await go();
+        assert.equal(f.sent.length, 2);
+        assert.deepEqual(digest(f), [twice]);
+      }
+      const f = fixture();
+      await workflow(f, "CI", { check_suite_id: 50 }); await job(f, "build", 50);
+      await job(f, "build", 50, "success"); await job(f, "build", 50);
+      assert.equal(f.sent.length, 2, "a job that passed and failed again is news");
+    });
+
     it("sends a job that names safety or security after an ordinary workflow notice", async () => {
       const f = fixture();
       await workflow(f, "CI", { check_suite_id: 50 }); await job(f, "secret scan", 50);
