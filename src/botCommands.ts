@@ -21,6 +21,11 @@ import {
   sendApprovalTelegramMessage,
 } from "./monitor";
 import { ensureOpsSchema, logMonitorHistory, logWebhookAudit } from "./opsDb";
+import { collectHealth } from "./health";
+import { isSwitchboardExpectedRunning, switchboardWatchdogPanel } from "./hubPanels";
+import { isRetiredMonitorTarget } from "./monitorStatus";
+import { renderStatusCard, type StatusCardInput } from "./statusCard";
+import { readSwitchboardWatch } from "./switchboardMonitor";
 import { transcribeAndStructureVoice } from "./voice";
 import { sendApprovalChatAction } from "./telegram";
 import { heldByStop, KV_SAME_KEY_WAIT_MS, readEstopState, readStopGate, releaseGlobalEstop, resumeButtonData, setGlobalEstop, STOP_CHANGED, STOP_NOT_SET, STOP_UNREADABLE } from "./estop";
@@ -197,19 +202,16 @@ async function writeKillSwitchState(
   return { ok: true, state };
 }
 
-async function getD124hCrashCounts(env: Env): Promise<{ available: boolean; monitorFailures: number; webhookErrors: number }> {
-  if (!env.OPS_DB) {
-    return { available: false, monitorFailures: 0, webhookErrors: 0 };
-  }
+async function readDayOfChecks(env: Env, nowMs: number): Promise<Pick<StatusCardInput, "failures" | "alerts">> {
   try {
     const db = await ensureOpsSchema(env);
-    if (!db) return { available: false, monitorFailures: 0, webhookErrors: 0 };
-    const cutoffIso = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
-    const [monRow, whRow] = await Promise.all([
+    if (!db) return { failures: null, alerts: null };
+    const cutoffIso = new Date(nowMs - 24 * 3600 * 1000).toISOString();
+    const [rows, whRow] = await Promise.all([
       db
-        .prepare("SELECT COUNT(*) AS cnt FROM monitor_history WHERE ok = 0 AND checked_at >= ?")
+        .prepare("SELECT target, COUNT(*) AS checks, SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS bad FROM monitor_history WHERE checked_at >= ? GROUP BY target")
         .bind(cutoffIso)
-        .first<{ cnt?: number }>(),
+        .all<{ target: string; checks: number; bad: number }>(),
       db
         .prepare(
           "SELECT COUNT(*) AS cnt FROM webhook_audit WHERE (reason LIKE '%error%' OR event_type LIKE '%error%' OR triage_urgency = 'critical') AND received_at >= ?",
@@ -217,13 +219,36 @@ async function getD124hCrashCounts(env: Env): Promise<{ available: boolean; moni
         .bind(cutoffIso)
         .first<{ cnt?: number }>(),
     ]);
+    const live = (rows.results ?? []).filter((r) => !isRetiredMonitorTarget(r.target));
     return {
-      available: true,
-      monitorFailures: Number(monRow?.cnt ?? 0),
-      webhookErrors: Number(whRow?.cnt ?? 0),
+      failures: {
+        checks: live.reduce((sum, r) => sum + Number(r.checks), 0),
+        byTarget: live.map((r) => ({ target: r.target, count: Number(r.bad) })).filter((r) => r.count > 0).sort((a, b) => b.count - a.count),
+      },
+      alerts: Number(whRow?.cnt ?? 0),
     };
   } catch {
-    return { available: false, monitorFailures: 0, webhookErrors: 0 };
+    return { failures: null, alerts: null };
+  }
+}
+
+async function switchboardState(env: Env, nowMs: number): Promise<StatusCardInput["switchboard"]> {
+  if (!isSwitchboardExpectedRunning(env.SWITCHBOARD_EXPECT_RUNNING)) return { off: true, problem: null };
+  const watch = await readSwitchboardWatch(env, nowMs);
+  if (!watch.heartbeat) return null;
+  if (switchboardWatchdogPanel(watch.heartbeat, nowMs)) return { off: false, problem: "Switchboard: no sign of life for five minutes or more" };
+  return { off: false, problem: watch.backupOverdue ? "Switchboard: no backup for more than two days" : null };
+}
+
+/** The stop and the services must still show when a slow part doesn't answer. */
+async function within<T>(ms: number, work: () => Promise<T>): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([work(), new Promise<null>((done) => { timer = setTimeout(() => done(null), ms); })]);
+  } catch {
+    return null;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
   }
 }
 
@@ -238,20 +263,15 @@ async function buildStatusCard(env: Env, recheck: boolean): Promise<string> {
     await logMonitorHistory(env, results);
   }
 
-  const [summary, killSwitch, estop, crashes] = await Promise.all([
+  const nowMs = Date.now();
+  const [summary, killSwitch, estop, day, health, switchboard] = await Promise.all([
     state.getSummary(),
     readKillSwitchState(env),
     readStopGate(env),
-    getD124hCrashCounts(env),
+    readDayOfChecks(env, nowMs),
+    within(8_000, () => collectHealth(env, { nowMs, persist: false })),
+    within(5_000, () => switchboardState(env, nowMs)),
   ]);
-
-  const monitorLines =
-    summary.monitors.length > 0
-      ? summary.monitors.map(
-          (m) =>
-            `- ${m.target}: ${m.last_ok === 1 ? "OK" : "DOWN"} (HTTP ${m.last_code}, ${m.last_latency_ms}ms${m.last_error ? `, ${redactSecrets(m.last_error).slice(0, 80)}` : ""})`,
-        )
-      : ["- No monitor checks recorded yet"];
 
   const estopText = estop.corrupt
     ? `CORRUPT (STOP — fail-closed: ${estop.reason})`
@@ -260,22 +280,19 @@ async function buildStatusCard(env: Env, recheck: boolean): Promise<string> {
         ? `ACTIVE (${estop.reason || "stop just pressed, or newest stop could not be checked"})`
         : `ACTIVE (${estop.state.mode || "until_cleared"}, ${estop.effective_expiry ? `expires ${estop.effective_expiry}` : "holds until you lift it"})`
       : "CLEAR";
-  const killText = killSwitch.remote_pc_bridge_enabled ? "ENABLED" : "PAUSED (KILLED)";
-  const crashText = crashes.available
-    ? `24h probe failures=${crashes.monitorFailures}, critical/error events=${crashes.webhookErrors}`
-    : "OPS_DB unavailable";
 
-  const lines = [
-    `Edge Hub Status (${recheck ? "live re-check" : "snapshot"})`,
-    `Global ESTOP: ${estopText}`,
-    `Remote PC Bridge: ${killText}${killSwitch.updated_by ? ` (${killSwitch.updated_by})` : ""}`,
-    `Queue: queued=${summary.inboxQueued}, delivered=${summary.inboxDelivered}, acked=${summary.inboxAcked}`,
-    `D1 24h Crashes/Failures: ${crashText}`,
-    "Services:",
-    ...monitorLines,
-  ];
-
-  return redactSecrets(lines.join("\n")).slice(0, 3600);
+  const card = renderStatusCard({
+    nowMs,
+    recheck,
+    estopText,
+    stopped: estop.stopped || estop.corrupt === true,
+    pcCommands: { allowed: killSwitch.remote_pc_bridge_enabled, unreadable: killSwitch.updated_by === "corrupt_fail_closed" },
+    monitors: summary.monitors,
+    health,
+    ...day,
+    switchboard,
+  });
+  return redactSecrets(card).slice(0, 3600);
 }
 
 const STATUS_KEYBOARD = {
@@ -299,7 +316,7 @@ const PC_KEYBOARD = {
 function buildHelpText(): string {
   return [
     "Edge Hub DM Commands:",
-    "/status — Check edge services, global ESTOP, kill switch, queue, and 24h crashes/failures",
+    "/status — What needs a look, the emergency stop, your PC, agents and services",
     "/stop [reason] — Engage global emergency stop (holds until you /go, 12h reminder)",
     "/go — Clear global emergency stop and resume agents (with confirmation)",
     "/rag <question> — Ask public clinical guidelines (non-patient only)",

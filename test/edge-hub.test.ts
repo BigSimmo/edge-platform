@@ -1165,8 +1165,8 @@ describe("Telegram Bot Commands & Voice Notes (DM-locked)", () => {
         env,
       );
       assert.equal(statusResp.status, 200);
-      assert.match(String(tgCalls[1].body.text), /Remote PC Bridge: ENABLED/);
-      assert.match(String(tgCalls[1].body.text), /D1 24h Crashes\/Failures:/);
+      assert.match(String(tgCalls[1].body.text), /PC commands: allowed/);
+      assert.match(String(tgCalls[1].body.text), /last 24 hours/);
 
       const recheckResp = await handleTelegramWebhook(
         tgReq({
@@ -1182,8 +1182,8 @@ describe("Telegram Bot Commands & Voice Notes (DM-locked)", () => {
       assert.equal(recheckResp.status, 200);
       const editCall = tgCalls.find((c) => c.url.endsWith("/editMessageText"));
       assert.ok(editCall);
-      assert.match(String(editCall.body.text), /live re-check/);
-      assert.match(String(editCall.body.text), /paperclip-hub: OK/);
+      assert.match(String(editCall.body.text), /Checked just now/);
+      assert.match(String(editCall.body.text), /services answering: [^\n]*Paperclip/);
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -1731,7 +1731,7 @@ describe("Telegram Bot Commands & Voice Notes (DM-locked)", () => {
         env,
       );
       assert.equal(statusResp.status, 200);
-      const statusMsg = tgCalls.find((c) => String(c.body.text || "").includes("Edge Hub Status"));
+      const statusMsg = tgCalls.find((c) => String(c.body.text || "").includes("Global ESTOP:"));
       assert.ok(statusMsg);
       assert.match(String(statusMsg.body.text), /Global ESTOP: ACTIVE/);
 
@@ -2243,7 +2243,7 @@ describe("Telegram Bot Commands & Voice Notes (DM-locked)", () => {
       );
       assert.equal(statusResp.status, 200);
       assert.match(tgTexts[0], /Global ESTOP: CORRUPT \(STOP/);
-      assert.match(tgTexts[0], /Remote PC Bridge: PAUSED \(KILLED\) \(corrupt_fail_closed\)/);
+      assert.match(tgTexts[0], /PC commands are paused, because their setting can't be read/);
     } finally {
       globalThis.fetch = origFetch;
     }
