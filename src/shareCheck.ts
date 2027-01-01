@@ -197,8 +197,9 @@ const NAME_THEN_DOB_RE = /(?<![A-Za-z])[A-Z][A-Za-z'\u2019-]{1,40},?[ ]{1,4}[A-Z
 
 /** Bold, code, HTML tags and entities can hide a match, so the text is read with and without them. */
 const plainReadings = (text: string) => {
+  const unmarked = (t: string) => t.replace(/[*_#|`~\\>]+/g, " ").replace(/[ \t]+/g, " ");
   const bare = text.replace(/<\/?[A-Za-z][^<>\n]{0,300}>/g, " ").replace(/&(?:nbsp|#160|#xa0);/gi, " ").replace(/&(?:colon|#58|#x3a);/gi, ":");
-  return [text, bare, bare.replace(/[*_#|`~\\>]+/g, " ").replace(/[ \t]+/g, " "), bare.replace(/[*_`~\\]+/g, "")];
+  return [text, unmarked(text), bare, unmarked(bare), bare.replace(/[*_`~\\]+/g, "")];
 };
 
 /** Public share links keep the strict check and still refuse (Josh, 1 Jan 2027). */

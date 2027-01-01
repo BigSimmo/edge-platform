@@ -113,10 +113,11 @@ function maskBlockedAddress(addr: string): string {
 function hideInMarkup(text: string): string {
   return text
     .replace(/<[^<>\n]{1,2000}>/g, (tag) => (lightCheck(tag.slice(1, -1)).blocked ? NUMBER_HIDDEN : tag))
-    .replace(/[^\n]*=[0-9A-F]{2}[^\n]*/gi, (line) => {
+    .split("\n").map((line) => {
+      if (!/=[0-9A-F]{2}/i.test(line)) return line;
       const read = line.replace(/=([0-9A-F]{2})/gi, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16)));
       return lightCheck(read).blocked ? lightText(read) : line;
-    });
+    }).join("\n");
 }
 
 function hasClinicalPolicyViolation(
