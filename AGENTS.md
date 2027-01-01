@@ -1,5 +1,10 @@
 # Cloudflare Edge Hub project instructions
 
+> **WARNING: what is live is newer than this repository. Never release, install or rebuild straight from the default branch.**
+> Programs released from here have had changes made directly to the live code. A release from `phaseA-estop` can undo them.
+> Read what is live that day, put only your own change on top of it, and note the undo first. Then bring the change back here too. This covers `josh-edge-hub` and `josh-telegram-bots`. The private `system-ledger` repository has the exact live copies and the steps, in `live-code/README.md`. Save the new version there after each release.
+> Merging here is fine. Remove this warning only when a fresh comparison shows no live-only changes. (2 Jan 2027)
+
 This is the `BigSimmo/edge-platform` repository (renamed from `cloudflare-edge-hub` on 20 Dec 2026; the old name redirects) for the `josh-edge-hub` Cloudflare Worker (`edge.joshsimpson.me`), along with `a13-c115/` and `recovered-workers/`. `CLAUDE.md` and `GEMINI.md` import this file.
 
 ## Repository layout and authority
