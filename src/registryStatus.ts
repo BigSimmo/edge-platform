@@ -6,6 +6,7 @@
  */
 import type { Env } from "./types";
 import { checkStoreSendPatientData, jsonResponse, parseBoundedJsonObject, redactSecrets } from "./security";
+import { PC_JOBS_KEY, pcReadings } from "./hubJobs";
 
 export const REGISTRY_STATUS_KEY = "registry-status:latest";
 export const REGISTRY_STATUS_MAX_BYTES = 256 * 1024;
@@ -106,7 +107,13 @@ export async function handleRegistryStatusPost(request: Request, env: Env): Prom
   } catch {
     return jsonResponse({ error: "storage_unavailable" }, 503);
   }
-  return jsonResponse({ ok: true, generated_at: result.generatedAt, stored_items: result.items.length });
+  // The PC's own job results ride along. They are optional: a bad or missing list never fails the registry post.
+  const pc = pcReadings((body as Record<string, unknown>).jobs, Date.now());
+  let storedJobs = 0;
+  if (pc) {
+    try { await env.OAUTH_KV.put(PC_JOBS_KEY, JSON.stringify(pc)); storedJobs = pc.jobs.length; } catch { /* the last list stays, with its own date */ }
+  }
+  return jsonResponse({ ok: true, generated_at: result.generatedAt, stored_items: result.items.length, stored_jobs: storedJobs });
 }
 
 export type RegistryStatusState = "red" | "warn" | "green" | "unknown";

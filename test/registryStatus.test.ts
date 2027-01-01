@@ -5,6 +5,7 @@ import worker from "../src/index.ts";
 import { buildHubSummary } from "../src/hub.ts";
 import { HUB_JS } from "../src/hubPage.ts";
 import { REGISTRY_STATUS_KEY, validateRegistryStatus } from "../src/registryStatus.ts";
+import { PC_JOBS_KEY, pcReadings } from "../src/hubJobs.ts";
 import type { Env } from "../src/types.ts";
 
 const NOW = Date.parse("2026-12-19T00:00:00Z");
@@ -70,6 +71,29 @@ describe("POST /api/registry-status", () => {
     const badCheckin = await post(s, { agent: "x" }, { authorization: "Bearer wrong" }, "/api/checkin");
     assert.equal(bad.status, badCheckin.status);
     assert.equal(s.kv.store.size, 0);
+  });
+
+  it("keeps the PC's job results apart, without task names, and never lets them fail the post", async () => {
+    const s = setup();
+    const ok = await post(s, good({ jobs: [
+      { task: "Example_Copy", last: "2026-12-18T20:30:00Z", result: "failed", off: false },
+      { task: "Never Ran", last: null, result: "never", off: true },
+      { task: "Odd", result: "great", off: false }, { task: 7 }, null,
+      { task: "Future", last: "2099-01-01T00:00:00Z", result: "ok", off: false },
+    ] }));
+    assert.equal(ok.status, 200);
+    assert.equal(((await ok.json()) as any).stored_jobs, 2);
+    const kept = s.kv.store.get(PC_JOBS_KEY)!;
+    assert.deepEqual(JSON.parse(kept).jobs, [
+      { id: "pc-example-copy", last: "2026-12-18T20:30:00.000Z", result: "failed", off: false },
+      { id: "pc-never-ran", result: "never", off: true },
+    ]);
+    for (const jobs of [undefined, "x", [], [{}], Array(601).fill({ task: "a", result: "ok", off: false })]) {
+      assert.equal((await post(s, good({ jobs }))).status, 200);
+      assert.equal(s.kv.store.get(PC_JOBS_KEY), kept, "a bad or missing list keeps the last one");
+    }
+    assert.equal(s.kv.store.get(REGISTRY_STATUS_KEY)!.includes("Example"), false);
+    assert.equal(pcReadings([{ task: "A", result: "ok", off: false }], NOW)!.checked, iso(NOW));
   });
 
   it("is not reachable on the hub host", async () => {
