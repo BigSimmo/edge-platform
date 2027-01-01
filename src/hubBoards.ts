@@ -12,7 +12,7 @@ import type { Env } from "./types";
  * Agents replace the first three whole, so a finished item can't linger. An old list is shown as old, never as current.
  */
 export const HUB_BOARDS_PATH = "/hub-api/boards";
-const TRACKERS_MAX = 60_000;
+const TRACKERS_MAX = 400_000;
 const SCHEMA = "CREATE TABLE IF NOT EXISTS hub_boards (id TEXT PRIMARY KEY, body TEXT NOT NULL, at INTEGER NOT NULL, version INTEGER NOT NULL)";
 let readyDb: D1Database | null = null;
 async function boardsDb(env: Env): Promise<D1Database> {
@@ -118,7 +118,7 @@ export async function handleHubBoards(request: Request, env: Env): Promise<Respo
     if (request.method === "POST") {
       const problem = csrfProblem(request);
       if (problem) return jsonResponse({ error: problem }, problem === "json_required" ? 415 : 403, headers);
-      const body = await parseBoundedJsonObject(request, TRACKERS_MAX).catch(() => null);
+      const body = await parseBoundedJsonObject(request, TRACKERS_MAX).catch(() => { throw new BoardsError("trackers_too_long", 409); });
       if (!body || body.op !== "trackers") throw new BoardsError("invalid_body");
       await saveTrackers(env, body, Date.now());
     }

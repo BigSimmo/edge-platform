@@ -1,3 +1,4 @@
+import { validateReadOnlySelectSql } from "../src/opsDb.ts";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -79,4 +80,10 @@ describe("hub boards", () => {
     assert.equal((await hub(env, undefined, { "cf-access-jwt-assertion": "" })).status, 401);
     assert.deepEqual([isBoardsItem({ source: "boards" }), isBoardsItem({ source: "boards", target: "pc-mail-cmd" }), isBoardsItem({ source: "x" })], [true, false, false]);
   });
+});
+
+it("agents can't read his trackers through the read-only query tool either", () => {
+  for (const q of ["SELECT * FROM hub_boards", 'SELECT body FROM "HUB_BOARDS"', "SELECT 1 WHERE EXISTS (SELECT 1 FROM hub_boards WHERE body LIKE 'x%')"]) {
+    assert.throws(() => validateReadOnlySelectSql(q, 1), /not readable/, q);
+  }
 });
