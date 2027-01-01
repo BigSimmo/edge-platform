@@ -828,7 +828,7 @@ describe("Hub search", () => {
       const response = await handleHubSearch(withJwt("roster", owner), hubEnv);
       assert.equal(response.headers.get("cache-control"), "no-store");
       const { sources } = await response.json() as any;
-      assert.deepEqual(asked, [["drive", "notion"]]);
+      assert.deepEqual(asked, [["drive", "notion", "zotero"]]);
       assert.deepEqual(sources.drive.items, [{ title: "Synthetic roster" }]);
       assert.deepEqual(sources.notion, { status: "error", items: [] });
       assert.deepEqual(sources.mail_personal, {

@@ -1,3 +1,4 @@
+import { boardsOp, isBoardsItem } from "./hubBoards";
 import { isSystemsItem, systemsOp } from "./hubSystems";
 import { isTodayItem, todayAgentOp } from "./hubToday";
 import { getAgentBrief } from "./agentBrief";
@@ -595,6 +596,7 @@ async function executeTool(
       if (isLibraryReviewItem(args)) return await libraryReviewOp(env, body);
       if (isTodayItem(args)) return await todayAgentOp(env, body);
       if (isSystemsItem(args)) return await systemsOp(env, body);
+      if (isBoardsItem(args)) return await boardsOp(env, body);
       let normalizedTitle = title;
       let normalizedBody = body;
       if (target === "pc-mail-cmd") {

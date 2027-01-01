@@ -3,7 +3,7 @@ import { buildCloudSearchAdapters, normaliseSearchArgs, runSearchEverywhere } fr
 import { checkStoreSendPatientData, jsonResponse, parseBoundedJsonObject } from "./security";
 import type { Env } from "./types";
 
-const SOURCES = ["clinical_rag", "drive", "notion", "mail_personal"] as const;
+const SOURCES = ["clinical_rag", "drive", "notion", "mail_personal", "zotero", "paperclip"] as const;
 
 function safeLink(value: string | undefined): string | undefined {
   if (!value) return;
