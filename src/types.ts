@@ -38,7 +38,10 @@ export interface BrowserRunBinding {
 }
 
 /** How a failed-check notice is sent. Empty means straight away. */
-export type CheckSendRule = { githubWorkflowAlertKey?: string; githubWorkflowAlertRoutine?: boolean };
+export type CheckSendRule = { githubWorkflowAlertKey?: string; githubWorkflowAlertRoutine?: boolean; githubWorkflowAlertPair?: CheckPair };
+
+/** GitHub reports one failure twice, for the workflow and for the job inside it. Both carry the same run number. `guarded`: its wording names safety or security. */
+export type CheckPair = { run: string; event: string; guarded: boolean };
 
 export interface IntakeMessage {
   githubWorkflowAlert?: string;
@@ -46,6 +49,7 @@ export interface IntakeMessage {
   githubWorkflowAlertKey?: string;
   /** An ordinary check failed on a working branch: its author sees it there, so it goes in the morning list. */
   githubWorkflowAlertRoutine?: boolean;
+  githubWorkflowAlertPair?: CheckPair;
   githubWorkflowCompletion?: boolean;
   id: string;
   source: string;
@@ -298,9 +302,9 @@ export interface EdgeHubStateRpc {
   takeTelegramRetries(): Promise<{ texts: string[]; dropped: number }>;
   tunnelOutage(id: string, nowMs?: number): Promise<"down" | "degraded" | null>;
   noteTunnelOutage(id: string, status: "down" | "degraded" | null, nowMs?: number): Promise<void>;
-  claimCheckFailure(sourceKey: string, sender: string, nowMs?: number): Promise<boolean>;
+  claimCheckFailure(sourceKey: string, sender: string, nowMs?: number, pair?: CheckPair): Promise<boolean | "same">;
   finishCheckFailure(sourceKey: string, sender: string, told: boolean, nowMs?: number): Promise<void>;
-  clearCheckFailure(sourceKey: string): Promise<void>;
+  clearCheckFailure(sourceKey: string, pair?: CheckPair): Promise<void>;
   alertEventCounts(): Promise<{ pending: number; unmatched: number; legacyUnreconciled: number }>;
   earliestPendingAlertEvent(sourceKey: string): Promise<(import("./alertEvents").AlertEventInput & { seq: number; attempts: number; createdAt: string }) | null>;
   listPendingSourceHeads(limit?: number, excludeSources?: string[], healthOnly?: boolean): Promise<Array<import("./alertEvents").AlertEventInput & { seq: number; attempts: number }>>;
