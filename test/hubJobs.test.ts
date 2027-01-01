@@ -124,6 +124,17 @@ describe("short catalogue rows and later readings", () => {
     assert.equal(at("2026-12-01T00:00:00Z", [{ id: "job-one", result: "failed" }])[0].result, "ok");
     assert.equal(at("2027-01-04T00:00:00Z", [{ id: "job-one" }])[0].result, undefined);
     assert.equal(withReadings(base, null), base);
+  });
+  it("lists a job the catalogue lacks only when its row says what it is, and drops old proof after a bad run", () => {
+    const base = parseCatalogue(catalogue([{ id: "job-one", name: "One", when: "Mondays", result: "ok", note: "Proof: 3 pages checked", task: "Job_One" }], "2027-01-01T00:00:00Z"));
+    const at = (jobs: unknown[]) => withReadings(base, parseCatalogue(catalogue(jobs, "2027-01-04T00:00:00Z")))!.jobs;
+    const [one, two, ...rest] = at([{ id: "pc-job-one", name: "One", what: "Same task", result: "failed", when: "Sundays" }, { id: "job-two", name: "Two", what: "Copies files", result: "ok", note: "Proof: 9 files copied" }, { id: "job-three", result: "ok" }]);
+    assert.deepEqual([one.id, one.result, one.note, one.when], ["job-one", "failed", undefined, "Sundays"]);
+    assert.deepEqual([two.id, two.note, two.checked, rest.length], ["job-two", "Proof: 9 files copied", "2027-01-04T00:00:00.000Z", 0]);
+    const shown = joinJobs([], { at: AT, jobs: [two] })[0];
+    assert.deepEqual([shown.name, shown.result, shown.note], ["Two", "ok", "Proof: 9 files copied"]);
+  });
+  it("matches a posted task to an ID chosen by hand", () => {
     const ownId = parseCatalogue(catalogue([{ id: "pc-example", task: "Example_Copy", result: "ok" }]));
     const posted = pcReadings([{ task: "Example_Copy", result: "failed", off: false }], AT);
     assert.equal(withReadings(ownId, parseCatalogue(JSON.stringify(posted)))!.jobs[0].result, "failed", "a task is matched even when its catalogue ID was chosen by hand");
