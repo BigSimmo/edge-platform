@@ -107,6 +107,9 @@ describe("short catalogue rows and later readings", () => {
     assert.equal(at("2026-12-01T00:00:00Z", [{ id: "job-one", result: "failed" }])[0].result, "ok");
     assert.equal(at("2027-01-04T00:00:00Z", [{ id: "job-one" }])[0].result, undefined);
     assert.equal(withReadings(base, null), base);
+    const ownId = parseCatalogue(catalogue([{ id: "pc-example", task: "Example_Copy", result: "ok" }]));
+    const posted = pcReadings([{ task: "Example_Copy", result: "failed", off: false }], AT);
+    assert.equal(withReadings(ownId, parseCatalogue(JSON.stringify(posted)))!.jobs[0].result, "failed", "a task is matched even when its catalogue ID was chosen by hand");
   });
 });
 

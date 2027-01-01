@@ -216,7 +216,7 @@ export function withReadings(catalogue: ReturnType<typeof parseCatalogue>, readi
   return {
     at: catalogue.at,
     jobs: catalogue.jobs.map((j) => {
-      const r = byId.get(j.id);
+      const r = byId.get(j.id) ?? (typeof j.task === "string" ? byId.get(taskId(j.task)) : undefined);
       const at = time(r?.checked) ?? readings.at;
       if (!r || at === null || at <= (time(j.checked) ?? catalogue.at ?? 0)) return j;
       return { ...j, last: r.last ?? j.last, result: r.result, off: r.off ?? j.off, note: r.note ?? j.note, checked: new Date(at).toISOString() };
