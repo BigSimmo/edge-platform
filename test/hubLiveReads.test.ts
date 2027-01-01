@@ -574,6 +574,14 @@ describe("hub live reads: tasks", () => {
     });
     assert.deepEqual([asked, store.puts.length, calls.length], [[["todos"]], 0, 0]);
   });
+  it("passes on a deadline, and whether changes are allowed, only when they are exactly that", async () => {
+    gate.todos = () => tasks({ items: [task({ deadline: "2030-01-05" })], can_change: true });
+    const { body } = await read(setup().env, TODOS_PATH);
+    assert.deepEqual([body.items[0].deadline, body.can_change], ["2030-01-05", true]);
+    gate.todos = () => tasks({ items: [task({ deadline: "soon" })], can_change: "yes" });
+    const odd = (await read(setup().env, TODOS_PATH)).body;
+    assert.deepEqual([odd.items.length, odd.partial, "can_change" in odd], [0, true, false]);
+  });
   it("keeps unknown apart from empty", async () => {
     gate.todos = () => tasks({ items: [], done: null, truncated: true });
     const { body } = await read(setup().env, TODOS_PATH);

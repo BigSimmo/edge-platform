@@ -416,7 +416,9 @@ export interface GatewayReads {
   calendars(args: { start: string; days: number; mainOnly?: boolean }): Promise<unknown>;
   todos(): Promise<unknown>;
   /** Adds one to-do and can do nothing else. Absent until Josh has given that sign-in. `sent: false` means it certainly was not added. */
-  addTodo?(args: { text: string }): Promise<unknown>;
+  addTodo?(args: { text: string; plain?: boolean }): Promise<unknown>;
+  /** Ticks off, un-ticks or moves one to-do, with that same sign-in. It can't delete. `due` and `due_at` are what the page was showing. */
+  changeTodo?(args: { op: "done" | "reopen" | "move"; id: string; due?: string | null; due_at?: string | null; date?: string | null; time?: string }): Promise<unknown>;
   mail(): Promise<unknown>;
   /** Which of the owner's sign-ins work right now: states only. Absent until the gateway that has it is live. */
   connections?(): Promise<unknown>;

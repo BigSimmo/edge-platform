@@ -278,7 +278,7 @@ export function validateReadOnlySelectSql(rawSql: string, requestedLimit?: numbe
   if (/share_links|r2_key|sqlite_dbpage/i.test(trimmed)) {
     throw new Error("Share links are not readable through this tool");
   }
-  if (/\b(approvals|approval_claims|approval_refusals|alert_held|alert_prefs_log|hub_action_dedupe|hub_action_rate|incident_locks|today_asks|today_captures|today_rounds|library_review|new_systems|new_systems_log)\b/i.test(trimmed)) {
+  if (/\b(approvals|approval_claims|approval_refusals|alert_held|alert_prefs_log|hub_action_dedupe|hub_action_rate|incident_locks|today_asks|today_captures|today_rounds|library_review|new_systems|new_systems_log|hub_boards)\b/i.test(trimmed)) {
     throw new Error("Internal approval, alert, and lock tables are not readable through this tool");
   }
   const limit =
