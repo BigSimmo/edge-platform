@@ -14,6 +14,7 @@ import {
 import { getHubState } from "./state";
 import { dispatchCheckFailure, notifyGithubWorkflow, sendTelegramAlert } from "./monitor";
 import { applyPriorityFloor, classifyWebhookAlertCategory, dispatchTelegramAlert } from "./alertBudget";
+import { hasProtectedWording } from "./alertSettings";
 import { logWebhookAudit } from "./opsDb";
 import { raiseToFloor, summarizeNonClinicalTriage, urgencyByWords } from "./triage";
 import { handleBotCallbackQuery, handleBotMessage } from "./botCommands";
@@ -397,7 +398,8 @@ async function resolveCloudflareWebhookSecret(env: Env): Promise<string> {
   return (env.EDGE_WEBHOOK_SECRET || "").trim();
 }
 
-const PROTECTED_CHECK = /secret|security|leak|credential|guard|codeql|backup|restore|patient|phi\b|e-?stop|deploy/i;
+/** Besides the wording his own alert settings protect, these can sit inside a longer word. */
+const PROTECTED_CHECK = /secret|security|safety|leak|credential|guard|codeql|backup|restore|patient|phi|stop|deploy|release/i;
 
 /** One finished check in a signed delivery: a stable name for it when it ran on the default branch, and whether it passed. */
 async function finishedCheck(request: Request, body: Record<string, unknown>): Promise<{ onDefault: boolean; key: string | null; passed: boolean } | null> {
@@ -658,7 +660,7 @@ export async function handleWebhook(request: Request, env: Env, source: string):
   } else if (finished && !finished.onDefault) {
     // Ordinary only when its wording names nothing about safety, security, backups or a release.
     const text = `${classified.title} ${classified.summary}`;
-    check.githubWorkflowAlertRoutine = !PROTECTED_CHECK.test(text) &&
+    check.githubWorkflowAlertRoutine = !PROTECTED_CHECK.test(text) && !hasProtectedWording(text) &&
       ["unknown", "routine_notice"].includes(classifyWebhookAlertCategory("github", classified.eventType, text));
   }
 

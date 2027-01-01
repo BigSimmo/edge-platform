@@ -470,10 +470,10 @@ describe("repeated GitHub check failures", () => {
     await checkRun(f, "windows-latest", "made-up-branch");
     assert.equal(f.sent.length, 0);
     assert.deepEqual(digest(f), Array(2).fill(`GitHub check failed on a working branch in ${REPO}`));
-    for (const name of ["Secret scan", "Security review", "Guard checks", "Nightly backup", "Deploy"]) await workflow(f, name, { head_branch: "made-up-branch" });
+    for (const name of ["Secret scan", "Security review", "Guard checks", "Nightly backup", "Deploy", "Emergency stop checks", "E_stop checks", "Safety checks", "PHI_filter checks"]) await workflow(f, name, { head_branch: "made-up-branch" });
     await checkRun(f, "GitGuardian Security Checks", "made-up-branch");
     await workflow(f, "Windows checks", { head_branch: "" });
-    assert.equal(f.sent.length, 7, "an unknown branch is sent too");
+    assert.equal(f.sent.length, 11, "an unknown branch is sent too");
   });
 
   it("sends a critical failure every time, and sends when the record or the list can't be used", async () => {
