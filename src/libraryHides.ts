@@ -1,7 +1,8 @@
 import type { Env } from "./types";
 import { withholdChartText } from "./libraryCharts";
+import { isTablePassage, withholdTables } from "./libraryTables";
 import { isNamedChunk, isWithheldChunk, stemOf, type HiddenDocuments } from "./withheldCharts";
-import { cleanChunks, namesOf, plain, withholdWrongReadings, type PassageRule } from "./withheldPassages";
+import { PASSAGE_NOTICE, cleanChunks, namesOf, plain, withholdWrongReadings, type PassageRule } from "./withheldPassages";
 import { wrongReadings, type ReadingDocument, type WrongReadings } from "./withheldReadings";
 
 /**
@@ -256,7 +257,7 @@ export async function readLibraryHides(env: Env): Promise<LibraryHides | null> {
   return { ...hides, readings };
 }
 
-/** Wrong passages, unchecked AI-read flowcharts and wrong AI page readings replaced by their notices, in the order the tool gateway uses. */
+/** Wrong passages, unchecked AI-read flowcharts, wrong AI page readings and unproven tables replaced by their notices, in the order the tool gateway uses. */
 function cleaned(chunks: Chunk[], hides: LibraryHides): { chunks: Chunk[]; changed: boolean } {
   const passages = cleanChunks(chunks, [...hides.passages, ...hides.readings.pageRules]);
   let changed = passages.changed;
@@ -265,9 +266,13 @@ function cleaned(chunks: Chunk[], hides: LibraryHides): { chunks: Chunk[]; chang
     const charts = withholdChartText(chunk.text);
     // The store's own random ids can start like a file code, and a passage with a file code isn't looked up by its title.
     const readings = withholdWrongReadings(charts.text, namesOf(chunk).replace(RANDOM_ID, " "), hides.readings);
-    if (charts.withheld + readings.withheld === 0) return chunk;
+    const item = isRecord(chunk.item) ? chunk.item : undefined;
+    const tables = isTablePassage(chunk, chunk.metadata, item, item?.metadata) && readings.text !== PASSAGE_NOTICE
+      ? { text: PASSAGE_NOTICE, withheld: 1 }
+      : withholdTables(readings.text);
+    if (charts.withheld + readings.withheld + tables.withheld === 0) return chunk;
     changed = true;
-    return { ...chunk, text: readings.text };
+    return { ...chunk, text: tables.text };
   });
   return { chunks: clean, changed };
 }
