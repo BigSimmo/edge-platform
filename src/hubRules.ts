@@ -240,7 +240,7 @@ export async function recordRuleResults(env: Env, input: RuleResultsInput, nowMs
 
 export async function setManualTick(env: Env, key: string, label: string, ticked: boolean, nowMs = Date.now()): Promise<void> {
   if (!/^[a-z0-9][a-z0-9._-]{0,47}$/.test(key)) throw new Error("invalid_key");
-  const safe = label.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 80);
+  const safe = redactSecrets(label.replace(/[\u0000-\u001f\u007f]/g, " ").trim()).slice(0, 80);
   if (!safe || checkStoreSendPatientData(safe).blocked) throw new Error("invalid_label");
   const db = await rulesDb(env);
   if (!db) throw new Error("ops_db_unavailable");

@@ -66,9 +66,10 @@ test("Agent talk shows bounded, screened public snippets and includes the curren
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("cache-control"), "no-store");
   const feed = await response.json() as { comments: { text: string; issue: string }[]; withheld: number; unavailable: number };
-  assert.deepEqual(feed.comments.map(row => row.text), ["Hello from the lounge", "Release ready", "a".repeat(180) + "…"]);
-  assert.deepEqual(feed.comments.map(row => row.issue), ["JOSA-2", "JOSA-1", "JOSA-1"]);
-  assert.equal(feed.withheld, 3);
+  assert.deepEqual(feed.comments.map(row => row.text), ["Hello from the lounge", "Release ready", "a".repeat(180) + "…", "Patient: Jane Citizen MRN: [patient number hidden]"]);
+  assert.doesNotMatch(JSON.stringify(feed), /12345678/);
+  assert.deepEqual(feed.comments.map(row => row.issue), ["JOSA-2", "JOSA-1", "JOSA-1", "JOSA-1"]);
+  assert.equal(feed.withheld, 2);
   assert.equal(feed.unavailable, 0);
   assert.equal(paths.length, 4);
   assert.doesNotThrow(() => new Function(HUB_JS));

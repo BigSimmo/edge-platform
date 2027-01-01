@@ -1,5 +1,6 @@
 import type { EmailEventRow, EmailIngestInput, EmailIngestResult, Env, IntakeMessage } from "./types";
 import { matchesClinicalPolicy, noticeBlocked, redactSecrets } from "./security";
+import { NUMBER_HIDDEN, lightCheck, lightText } from "./vendor/light/light-filter.mjs";
 import { getHubState } from "./state";
 import { sendTelegramAlert } from "./monitor";
 import { applyPriorityFloor, classifyWebhookAlertCategory } from "./alertBudget";
@@ -108,6 +109,16 @@ function maskBlockedAddress(addr: string): string {
   return `[REDACTED]@${addr.slice(at + 1).slice(0, 80)}`;
 }
 
+/** Mail source that arrives undecoded: reads inside HTML tags and =XX codes too, and changes only what holds a number or password. */
+function hideInMarkup(text: string): string {
+  return text
+    .replace(/<[^<>\n]{1,2000}>/g, (tag) => (lightCheck(tag.slice(1, -1)).blocked ? NUMBER_HIDDEN : tag))
+    .replace(/[^\n]*=[0-9A-F]{2}[^\n]*/gi, (line) => {
+      const read = line.replace(/=([0-9A-F]{2})/gi, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+      return lightCheck(read).blocked ? lightText(read) : line;
+    });
+}
+
 function hasClinicalPolicyViolation(
   from: string,
   to: string,
@@ -201,7 +212,7 @@ export async function ingestStructuredEmail(env: Env, input: EmailIngestInput): 
   const safeFrom = redactSecrets(from || "unknown@sender").slice(0, 160);
   const safeTo = redactSecrets(to).slice(0, 160);
   const safeSubject = redactSecrets(subject || "(no subject)").slice(0, 200);
-  const safeBody = redactSecrets(rawBody || safeSubject).slice(0, 3500);
+  const safeBody = redactSecrets(hideInMarkup(rawBody) || safeSubject).slice(0, 3500);
 
   if (isMarketingNoise(subject, rawBody, headers)) {
     const event: EmailEventRow = {

@@ -5,8 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import worker from "../src/index.ts";
 import {
   assertSafePublicUrl,
-  checkObjectStoreSendPatientData,
-  checkStoreSendPatientData,
+  strictObjectStoreSendPatientData,
+  strictStoreSendPatientData,
   verifyHmacSha256,
 } from "../src/security.ts";
 import { authorizeAskKey, authorizeCheckinKey, parseCheckinKeys } from "../src/checkinKeys.ts";
@@ -83,7 +83,7 @@ describe("PR2 security.ts and checkinKeys.ts hardening", () => {
   it("blocks NFKC, soft-hyphen, CGJ, bidi, and Cyrillic/Greek homoglyph obfuscated identifiers", () => {
     // Josh, 30 Dec 2026: a lone identifier is a notice, a named one blocks. Obfuscation must not hide it either way.
     const seen = (t: string) => {
-      const r = checkStoreSendPatientData(t);
+      const r = strictStoreSendPatientData(t);
       return r.blocked || (r.notices ?? []).length > 0;
     };
     // Soft hyphen and CGJ inserted inside UMRN
@@ -104,12 +104,12 @@ describe("PR2 security.ts and checkinKeys.ts hardening", () => {
   it("still finds a patient nested deeper than 20 levels, and passes deep plain data", () => {
     let deep: Record<string, unknown> = { leaf: "Patient: Jane Citizen UMRN A1234567" };
     for (let i = 0; i < 22; i++) deep = { nested: deep };
-    const res = checkObjectStoreSendPatientData(deep);
+    const res = strictObjectStoreSendPatientData(deep);
     assert.equal(res.blocked, true);
     assert.ok(res.reasons.includes("read_umrn_and_name"), JSON.stringify(res.reasons));
     let plain: Record<string, unknown> = { leaf: "ward round at nine" };
     for (let i = 0; i < 22; i++) plain = { nested: plain };
-    assert.equal(checkObjectStoreSendPatientData(plain).blocked, false);
+    assert.equal(strictObjectStoreSendPatientData(plain).blocked, false);
   });
 
   it("requires sha256= prefix in verifyHmacSha256 by default while allowing explicit empty prefix", async () => {
@@ -326,12 +326,13 @@ describe("PR2 routing, ESTOP, queue DLQ guard, email, watchers, MCP, dashboard, 
 
     const htmlPhi = await ingestStructuredEmail(env, {
       from: "sender@example.test",
-      subject: "Status update",
+      subject: "Server outage status update",
       html: "<p>Patient: Jane Smith &#85;MRN&#58;&nbsp;&#x41;1234567</p>",
       dryRun: true,
     });
-    assert.equal(htmlPhi.accepted, false);
-    assert.equal(htmlPhi.reason, "blocked_clinical_policy");
+    assert.equal(htmlPhi.accepted, true);
+    assert.match(JSON.stringify(htmlPhi), /\[patient number hidden\]/);
+    assert.doesNotMatch(JSON.stringify(htmlPhi), /1234567/);
 
     for (const [label, html] of [
       ["leading-zero decimal", "<p>Patient: Jane Smith &#00000085;MRN: &#00000071;1234567 outage</p>"],
@@ -345,10 +346,13 @@ describe("PR2 routing, ESTOP, queue DLQ guard, email, watchers, MCP, dashboard, 
         html,
         dryRun: false,
       });
-      assert.equal(res.accepted, false, label);
-      assert.equal(res.reason, "blocked_clinical_policy", label);
+      assert.equal(res.accepted, true, label);
+      assert.match(JSON.stringify(res), /\[patient number hidden\]/, label);
+      assert.doesNotMatch(JSON.stringify(res), /1234567/, label);
     }
-    assert.equal(queued.length, 0);
+    assert.equal(queued.length, 3);
+    assert.doesNotMatch(JSON.stringify([queued, events]), /1234567/);
+    assert.match(JSON.stringify(queued), /\[patient number hidden\]/);
 
     // Out-of-range (> 0x10FFFF) and codepoint-0 numeric entities must never throw or emit NUL bytes.
     const edgeEntities = await ingestStructuredEmail(env, {
@@ -368,7 +372,7 @@ describe("PR2 routing, ESTOP, queue DLQ guard, email, watchers, MCP, dashboard, 
     });
     assert.equal(aiLeak.accepted, true);
     assert.ok(!aiLeak.event.summary.includes("A1234567"));
-    assert.ok(!aiLeak.event.summary.includes("Jane Citizen"));
+    assert.ok(aiLeak.event.summary.includes("[patient number hidden]"));
   });
 
   it("blocks SSRF redirects in watchers.ts using manual bounded redirect validation", async () => {

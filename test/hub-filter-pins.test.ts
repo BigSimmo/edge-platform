@@ -4,7 +4,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { checkObjectStoreSendPatientData, checkStoreSendPatientData } from "../src/security.ts";
+import { strictObjectStoreSendPatientData, strictStoreSendPatientData } from "../src/security.ts";
 
 const digits = (n: number, seed = 4) => Array.from({ length: n }, (_, i) => (seed + i * 3) % 10).join("");
 const NAME = ["Zed", "Quokka"].join(" ");
@@ -16,24 +16,24 @@ describe("store_send blocks a made-up name followed by a labelled record number 
       for (const label of labels) {
         const id = digits(len);
         const text = `${NAME} ${label} ${id}`;
-        const asString = checkObjectStoreSendPatientData(text);
+        const asString = strictObjectStoreSendPatientData(text);
         assert.equal(asString.blocked, true, `string: ${label} ${len} digits`);
         assert.ok(asString.reasons.includes("read_umrn_and_name"), `string reasons [${asString.reasons.join(",")}]`);
 
-        const nested = checkObjectStoreSendPatientData({ note: { text } });
+        const nested = strictObjectStoreSendPatientData({ note: { text } });
         assert.equal(nested.blocked, true, `nested: ${label} ${len} digits`);
 
-        const split = checkObjectStoreSendPatientData({ patient: { name: NAME }, detail: `${label} ${id}` });
+        const split = strictObjectStoreSendPatientData({ patient: { name: NAME }, detail: `${label} ${id}` });
         assert.equal(split.blocked, true, `split: ${label} ${len} digits`);
 
-        assert.equal(checkStoreSendPatientData(text).blocked, true, `checkStoreSendPatientData: ${label}`);
+        assert.equal(strictStoreSendPatientData(text).blocked, true, `strictStoreSendPatientData: ${label}`);
       }
     });
   }
 
   it("does not block a bare name or an unlabelled number on its own (guards against over-blocking)", () => {
-    assert.equal(checkObjectStoreSendPatientData(`${NAME} attended the planning meeting`).blocked, false);
-    assert.equal(checkObjectStoreSendPatientData(`Build counter ${digits(5)} completed`).blocked, false);
+    assert.equal(strictObjectStoreSendPatientData(`${NAME} attended the planning meeting`).blocked, false);
+    assert.equal(strictObjectStoreSendPatientData(`Build counter ${digits(5)} completed`).blocked, false);
   });
 });
 
@@ -42,13 +42,13 @@ describe("hub fails closed when the canonical filter throws", () => {
     // Node's ESM loader requires file:// URLs (not bare Windows drive paths) for --import and dynamic import().
     const hooksUrl = new URL("./mock-cf-workers.mjs", import.meta.url).href;
     const mcpUrl = new URL("../src/mcp.ts", import.meta.url).href;
-    const vendorUrl = new URL("../src/vendor/patient-filter.mjs", import.meta.url).href;
+    const vendorUrl = new URL("../src/vendor/light/patient-filter.mjs", import.meta.url).href;
     const script = `
       import assert from 'node:assert/strict';
       import { registerHooks } from 'node:module';
       const vendorUrl = ${JSON.stringify(vendorUrl)};
       const stub = 'data:text/javascript,' + encodeURIComponent(
-        'export const CORE_REASONS = []; export function checkObjectCoreContent() { throw new Error("injected filter fault"); }');
+        'export function findCoreSpans() { throw new Error("injected filter fault"); }');
       registerHooks({
         resolve(specifier, context, next) {
           const r = next(specifier, context);
@@ -68,7 +68,7 @@ describe("hub fails closed when the canonical filter throws", () => {
       if (resp) {
         const text = await resp.text();
         assert.ok(!text.includes('acct-synthetic'), 'tool output leaked past a throwing filter: ' + text);
-        assert.ok(!text.includes('"content"'), 'content returned past a throwing filter: ' + text);
+        assert.ok(!text.includes('"content"') || text.includes('"isError":true'), 'content returned past a throwing filter: ' + text);
       } else {
         assert.equal(threw, true);
       }

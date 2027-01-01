@@ -227,11 +227,12 @@ describe("directSearch & searchEverywhere hardening", () => {
         { client: "dot-search", audit: () => {}, ...buildCloudSearchAdapters(env) },
       );
       assert.equal(out.sources.github.status, "ok");
-      assert.equal(out.sources.github.count, 1);
-      assert.equal(out.dropped.patient, 2);
+      assert.equal(out.sources.github.count, 3);
+      assert.equal(out.dropped.patient, 0);
       assert.equal(out.results[0].title, "BigSimmo/edge-platform#42 Fix cache");
-      assert.ok(!JSON.stringify(out.results).includes("A7654321"));
-      assert.ok(!JSON.stringify(out.results).includes("John Sample"));
+      assert.ok(!JSON.stringify(out).includes("A1234567"));
+      assert.ok(!JSON.stringify(out).includes("A7654321"));
+      assert.ok(JSON.stringify(out.results).includes("[patient number hidden]"));
       const q = new URL(seenUrls.find((u) => u.includes("api.github.com"))!).searchParams.get("q") ?? "";
       assert.ok(q.includes("org:BigSimmo"));
       assert.ok(q.includes("-repo:BigSimmo/PsychSift"));
@@ -413,7 +414,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     await assert.rejects(() => renderMarkdownText(envErr, "https://example.com"), (err: Error) => !err.message.includes(fakeSecret));
   });
 
-  it("workflow rejects unknown kinds, withholds patient-looking scraped pages, and stops on ESTOP", async () => {
+  it("workflow rejects unknown kinds, hides patient numbers in scraped pages, and stops on ESTOP", async () => {
     const step = { do: async (_name: string, _optsOrFn: unknown, maybeFn?: () => Promise<unknown>) => (maybeFn ? maybeFn() : (_optsOrFn as () => Promise<unknown>)()), sleep: async () => {} };
     const enqueued: Array<{ title: string; body: string }> = [];
     const env = {
@@ -432,9 +433,9 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
 
     await wf.run({ instanceId: "i1", payload: { kind: "url-research", urls: ["https://example.com/a"], title: "Patient: Jane Citizen UMRN A1234567" } }, step);
     assert.equal(enqueued.length, 1);
-    assert.equal(enqueued[0].title, "URL Research (1)");
-    assert.match(enqueued[0].body, /withheld: matched patient filter/);
-    assert.ok(!enqueued[0].body.includes("A1234567"));
+    assert.equal(enqueued[0].title, "Patient: Jane Citizen UMRN [patient number hidden]");
+    assert.match(enqueued[0].body, /UMRN \[patient number hidden\] Patient: Jane Citizen/);
+    assert.ok(!JSON.stringify(enqueued).includes("A1234567"));
 
     await setGlobalEstop(env, { setBy: "test", source: "cli" });
     const out = await wf.run({ instanceId: "i2", payload: { kind: "inbox-deliver", maxAttempts: 3 } }, step) as { stopped?: boolean; attempts: number };
@@ -480,7 +481,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     }
   });
 
-  it("voice replaces patient-looking Whisper error details", async () => {
+  it("voice hides the patient number in Whisper error details", async () => {
     const env = {
       AI: {
         run: async () => {
@@ -492,7 +493,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     assert.equal(res.ok, false);
     if (!res.ok) {
       assert.equal(res.status, 502);
-      assert.equal(res.detail, "Transcription service error");
+      assert.equal(res.detail, "Upstream error mentioning Patient: Jane Citizen UMRN [patient number hidden]");
     }
   });
 
@@ -672,7 +673,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     ].join("\r\n");
     assert.match(extractPlainTextFromRawEmail(deep4), /Deep level four text survives/);
 
-    // 11. End-to-end: folded boundary body still reaches clinical policy rejection in handleIncomingEmail.
+    // 11. End-to-end: folded boundary body still reaches the patient-number filter in handleIncomingEmail.
     const clinicalRaw = [
       "Content-Type: multipart/mixed; boundary=",
       ' "outer"',
@@ -687,7 +688,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     const msg = {
       from: "alerts@example.com",
       to: "edge@example.com",
-      headers: new Headers({ subject: "Weekly status" }),
+      headers: new Headers({ subject: "Alert: backup check" }),
       raw: new ReadableStream({
         start(controller) {
           controller.enqueue(new TextEncoder().encode(clinicalRaw));
@@ -698,13 +699,17 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
         rejected = reason;
       },
     } as unknown as ForwardableEmailMessage;
+    const saved: unknown[] = [];
     const env = {
       OAUTH_KV: memKV(),
-      HUB_STATE: { idFromName: () => "p", get: () => ({ recordEmailEvent: async () => {} }) },
+      HUB_STATE: { idFromName: () => "p", get: () => ({ recordEmailEvent: async (ev: unknown) => { saved.push(ev); } }) },
+      INTAKE_QUEUE: { send: async (m: unknown) => { saved.push(m); } },
     } as unknown as Env;
     const result = await handleIncomingEmail(msg, env);
-    assert.equal(result.reason, "blocked_clinical_policy");
-    assert.match(rejected, /privacy policy/i);
+    assert.equal(result.accepted, true);
+    assert.equal(rejected, "");
+    assert.match(JSON.stringify(saved), /\[patient number hidden\]/);
+    assert.doesNotMatch(JSON.stringify([result, saved]), /A1234567/);
   });
 
   it("email resists boundary DoS, smuggling, duplicates, EOF stripping, preamble/epilogue, and headerless parts", async () => {
@@ -712,6 +717,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     const phiB64 = btoa(phi);
     const sendEmail = async (rawBody: string, subject = "Alert: backup check") => {
       let rejected = "";
+      const saved: unknown[] = [];
       const msg = {
         from: "alerts@example.com",
         to: "edge@example.com",
@@ -728,16 +734,24 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       } as unknown as ForwardableEmailMessage;
       const env = {
         OAUTH_KV: memKV(),
-        HUB_STATE: { idFromName: () => "p", get: () => ({ recordEmailEvent: async () => {} }) },
-        INTAKE_QUEUE: { send: async () => {} },
+        HUB_STATE: { idFromName: () => "p", get: () => ({ recordEmailEvent: async (ev: unknown) => { saved.push(ev); } }) },
+        INTAKE_QUEUE: { send: async (m: unknown) => { saved.push(m); } },
       } as unknown as Env;
       const result = await handleIncomingEmail(msg, env);
-      return { result, rejected };
+      return { result, rejected, stored: JSON.stringify([result, saved]) };
     };
-    const assertBlocked = async (label: string, rawBody: string) => {
-      const { result, rejected } = await sendEmail(rawBody);
-      assert.equal(result.reason, "blocked_clinical_policy", label);
-      assert.match(rejected, /privacy policy/i, label);
+    // The parser must still reach the number; it then goes through with the number hidden, never in the clear.
+    const leaks: string[] = [];
+    const assertMasked = async (label: string, rawBody: string) => {
+      const extracted = extractPlainTextFromRawEmail(rawBody);
+      assert.match(extracted, /A1234567|2123456789/, label);
+      const { result, rejected, stored } = await sendEmail(rawBody);
+      assert.equal(result.accepted, true, label);
+      assert.equal(rejected, "", label);
+      // Collected and asserted at the end, so that every case above and below still runs.
+      if (/A1234567|2123456789/.test(stored)) leaks.push(`plain: ${label}`);
+      // A number past the 3,500-character body cut is not carried at all.
+      if (extracted.search(/A1234567|2123456789/) < 3000 && !/\[(patient|Medicare) number hidden\]/.test(stored)) leaks.push(`no mask: ${label}`);
     };
 
     // 1. Oversized boundaries (20000, 32766, 60000; closed & unclosed) never throw SyntaxError and stay linear.
@@ -781,7 +795,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       "--real--",
     ].join("\r\n");
     const tFlood1 = performance.now();
-    await assertBlocked("2000 fake + 1 real boundary flood", flood2000);
+    await assertMasked("2000 fake + 1 real boundary flood", flood2000);
     assert.ok(performance.now() - tFlood1 < 250, "2000 fake boundary flood too slow");
 
     const matchParams = Array.from({ length: 1000 }, (_, i) => `boundary="f${i}"`).join("; ");
@@ -798,7 +812,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       "--f999--",
     ].join("\r\n");
     const tFlood2 = performance.now();
-    await assertBlocked("1000 matching boundary flood", flood1000);
+    await assertMasked("1000 matching boundary flood", flood1000);
     assert.ok(performance.now() - tFlood2 < 250, "1000 matching boundary flood too slow");
 
     // 4. Quoted-param smuggling (plain & base64), escaped quote, escaped backslash, quote inside boundary.
@@ -808,7 +822,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       ["escaped backslash in name", 'Content-Type: multipart/mixed; name="x\\\\"; boundary="real"', "real"],
       ["escaped quote in boundary", 'Content-Type: multipart/mixed; boundary="foo\\"bar"', 'foo"bar'],
     ] as const) {
-      await assertBlocked(
+      await assertMasked(
         `${label} (base64)`,
         [
           ctHeader,
@@ -827,7 +841,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
         ].join("\r\n"),
       );
     }
-    await assertBlocked(
+    await assertMasked(
       "quoted decoy (plain)",
       [
         'Content-Type: multipart/mixed; name="x; boundary=fake; y"; boundary="real"',
@@ -850,7 +864,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       ["unclosed quote", 'Content-Type: multipart/mixed; boundary="abc'],
       ["unclosed quote w/ semi", 'Content-Type: multipart/mixed; boundary="abc; charset=utf-8'],
     ] as const) {
-      await assertBlocked(
+      await assertMasked(
         label,
         [
           header,
@@ -866,7 +880,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     }
 
     // 6. Duplicate Content-Type (top-level & nested after application/pdf) and duplicate boundary=.
-    await assertBlocked(
+    await assertMasked(
       "duplicate top-level Content-Type",
       [
         "Content-Type: text/plain",
@@ -880,7 +894,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
         "--real--",
       ].join("\r\n"),
     );
-    await assertBlocked(
+    await assertMasked(
       "duplicate nested Content-Type after application/pdf",
       [
         'Content-Type: multipart/mixed; boundary="o"',
@@ -898,7 +912,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
         "--o--",
       ].join("\r\n"),
     );
-    await assertBlocked(
+    await assertMasked(
       "duplicate boundary= (benign foo, base64 PHI bar)",
       [
         'Content-Type: multipart/mixed; boundary="foo"; boundary="bar"',
@@ -923,7 +937,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       ["RFC 2231 continuation", "Content-Type: multipart/mixed; boundary*0*=utf-8''my%2D; boundary*1*=bound", "my-bound"],
       ["unquoted trailing comment", "Content-Type: multipart/mixed; boundary=abc (comment)", "abc"],
     ] as const) {
-      await assertBlocked(
+      await assertMasked(
         label,
         [
           header,
@@ -943,13 +957,13 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     );
 
     // 8. EOF and CRLF -- lines preserved on text/plain (plain & base64) and missing-boundary fallback.
-    await assertBlocked("EOF --Medicare on text/plain", "Content-Type: text/plain\r\n\r\n--Patient: Jane Citizen Medicare 2123456789");
-    await assertBlocked("EOF --Patient on text/plain", `Content-Type: text/plain\r\n\r\n--${phi}`);
-    await assertBlocked(
+    await assertMasked("EOF --Medicare on text/plain", "Content-Type: text/plain\r\n\r\n--Patient: Jane Citizen Medicare 2123456789");
+    await assertMasked("EOF --Patient on text/plain", `Content-Type: text/plain\r\n\r\n--${phi}`);
+    await assertMasked(
       "base64 EOF --Medicare on text/plain",
       `Content-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n${btoa("--Patient: Jane Citizen Medicare 2123456789")}`,
     );
-    await assertBlocked(
+    await assertMasked(
       "CRLF --Medicare on missing-boundary multipart",
       "Content-Type: multipart/mixed\r\n\r\n--Patient: Jane Citizen Medicare 2123456789\r\nAll fine",
     );
@@ -959,13 +973,13 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     );
 
     // 9. Crafted boundary="Patient: Jane Citizen Medicare 2123456789" closing-only fallback never strips the line.
-    await assertBlocked(
+    await assertMasked(
       "crafted boundary closing-only fallback",
       'Content-Type: multipart/mixed; boundary="Patient: Jane Citizen Medicare 2123456789"\r\n\r\n--Patient: Jane Citizen Medicare 2123456789--',
     );
 
     // 10. Multipart preamble (2-paragraph) and epilogue PHI survive.
-    await assertBlocked(
+    await assertMasked(
       "2-paragraph preamble PHI",
       [
         'Content-Type: multipart/mixed; boundary="o"',
@@ -980,7 +994,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
         "--o--",
       ].join("\r\n"),
     );
-    await assertBlocked(
+    await assertMasked(
       "epilogue PHI",
       [
         'Content-Type: multipart/mixed; boundary="o"',
@@ -995,15 +1009,15 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     );
 
     // 11. Headerless RFC 2046 two-paragraph parts (CRLF, LF, space-padded blank line).
-    await assertBlocked(
+    await assertMasked(
       "headerless 2-para CRLF",
       `Content-Type: multipart/mixed; boundary="o"\r\n\r\n--o\r\n\r\n${phi}\r\n\r\nNormal status ok\r\n--o--`,
     );
-    await assertBlocked(
+    await assertMasked(
       "headerless 2-para LF",
       `Content-Type: multipart/mixed; boundary="o"\n\n--o\n\n${phi}\n\nNormal status ok\n--o--`,
     );
-    await assertBlocked(
+    await assertMasked(
       "headerless 2-para space-padded blank line",
       `Content-Type: multipart/mixed; boundary="o"\r\n\r\n--o\r\n  \r\n${phi}\r\n\r\nNormal status ok\r\n--o--`,
     );
@@ -1060,13 +1074,13 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
         "--real--",
         "--o--",
       ].join("\r\n");
-      await assertBlocked(`A8 ${count} nested siblings + base64 PHI`, rawSiblings);
+      await assertMasked(`A8 ${count} nested siblings + base64 PHI`, rawSiblings);
     }
     const closingSiblings31 = Array.from(
       { length: 31 },
       (_, i) => `--o\r\nContent-Type: multipart/mixed; boundary="d${i}"\r\n\r\n--d${i}--`,
     ).join("\r\n");
-    await assertBlocked(
+    await assertMasked(
       "A8 31 closing-only nested siblings + base64 PHI",
       [
         'Content-Type: multipart/mixed; boundary="o"',
@@ -1085,7 +1099,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       ].join("\r\n"),
     );
 
-    // 14. Iteration 3: multi-boundary single-pass split eliminates K-way amplification and keeps H23/budget_3x blocked.
+    // 14. Iteration 3: multi-boundary single-pass split eliminates K-way amplification and keeps H23/budget_3x masked.
     const amp8Params = Array.from({ length: 8 }, (_, i) => `boundary="b${i}"`).join("; ");
     const amp8Raw = [
       `Content-Type: multipart/mixed; ${amp8Params}`,
@@ -1122,7 +1136,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       "--n25--",
       "--o0--",
     ].join("\r\n");
-    await assertBlocked("H23 8 outer + 26 nested siblings + base64 PHI", h23Raw);
+    await assertMasked("H23 8 outer + 26 nested siblings + base64 PHI", h23Raw);
 
     const dup8Group = (g: number) =>
       `--o\r\nContent-Type: multipart/mixed; ${Array.from({ length: 8 }, (_, i) => `boundary="g${g}_${i}"`).join("; ")}\r\n\r\n${Array.from({ length: 8 }, (_, i) => `--g${g}_${i}\r\nok`).join("\r\n")}\r\n--g${g}_0--`;
@@ -1130,7 +1144,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       { length: 7 },
       (_, i) => `--o\r\nContent-Type: multipart/mixed; boundary="s${i}"\r\n\r\n--s${i}\r\nok\r\n--s${i}--`,
     ).join("\r\n");
-    await assertBlocked(
+    await assertMasked(
       "budget_3x_dup8_plus_7_singles_before_b64",
       [
         'Content-Type: multipart/mixed; boundary="o"',
@@ -1155,11 +1169,11 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     // 15. Iteration 3: splitOnAnyBoundary preserves 2-paragraph epilogue PHI, inter-closing text, and benign alert text.
     const params9 = [...Array.from({ length: 8 }, (_, i) => `boundary="f${i}"`), 'boundary="real"'].join("; ");
     const parts8 = Array.from({ length: 8 }, (_, i) => `--f${i}\r\nok${i}`).join("\r\n");
-    await assertBlocked(
+    await assertMasked(
       "9 boundaries 2-paragraph epilogue PHI",
       `Content-Type: multipart/mixed; ${params9}\r\n\r\n${parts8}\r\n--real\r\nContent-Type: text/plain\r\n\r\nAlert ok\r\n--real--\r\nPatient: Jane Citizen Medicare 2123456789\r\n\r\nFooter`,
     );
-    await assertBlocked(
+    await assertMasked(
       "9 boundaries inter-closing line 1 PHI",
       `Content-Type: multipart/mixed; ${params9}\r\n\r\n${Array.from({ length: 8 }, (_, i) => `--f${i}\r\nok${i}\r\n--f${i}--`).join("\r\n")}\r\nPatient: Jane Citizen Medicare 2123456789\r\n\r\nBenign note\r\n--real\r\nContent-Type: text/plain\r\n\r\nok\r\n--real--`,
     );
@@ -1169,7 +1183,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       ),
       /CRITICAL: db-primary down/,
     );
-    await assertBlocked(
+    await assertMasked(
       "boundary name collision a and a-- with epilogue",
       [
         'Content-Type: multipart/mixed; boundary="a"; boundary="a--"',
@@ -1184,7 +1198,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
         "Footer",
       ].join("\r\n"),
     );
-    await assertBlocked(
+    await assertMasked(
       "boundary name collision a and a-- with base64 part",
       [
         'Content-Type: multipart/mixed; boundary="a"; boundary="a--"',
@@ -1230,7 +1244,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
         "Content-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nPatient: Jane Citizen Med=69care 2123456789",
       ],
     ] as const) {
-      await assertBlocked(label, `${header}\r\n\r\n--${bName}\r\n${bodyPart}\r\n--${bName}--`);
+      await assertMasked(label, `${header}\r\n\r\n--${bName}\r\n${bodyPart}\r\n--${bName}--`);
     }
     const decoyMarker = "SYNTH_DECOY_NOT_DECODED_991";
     const decoyB64 = Buffer.from(decoyMarker).toString("base64");
@@ -1256,11 +1270,11 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     assert.match(wellFormedDecoyOut, /--fake/);
 
     // 17. Iteration 3: RFC 2231 UTF-16 surrogate pairs, split multi-byte continuations, and 64 KiB CPU ceiling.
-    await assertBlocked(
+    await assertMasked(
       "RFC 2231 UTF-16 surrogate pair emoji boundary",
       `Content-Type: multipart/mixed; boundary*=utf-8''foo😀bar\r\n\r\n--foo😀bar\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n${phiB64}\r\n--foo😀bar--`,
     );
-    await assertBlocked(
+    await assertMasked(
       "RFC 2231 split multi-byte UTF-8 continuation (%C3 + %A9 -> é)",
       `Content-Type: multipart/mixed; boundary*0*=utf-8''b%C3; boundary*1*=%A9\r\n\r\n--bé\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n${phiB64}\r\n--bé--`,
     );
@@ -1284,7 +1298,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       ['quoted trailing space with trimmed close', 'Content-Type: multipart/mixed; boundary="abc "', "abc ", "abc"],
       ["quoted RFC 2231 trailing space boundary*=\"utf-8''abc \"", 'Content-Type: multipart/mixed; boundary*="utf-8\'\'abc "', "abc ", "abc "],
     ] as const) {
-      await assertBlocked(
+      await assertMasked(
         label,
         `${header}\r\n\r\n--${openName}\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n${phiB64}\r\n--${closeName}--`,
       );
@@ -1295,7 +1309,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       ["space before colon", 'Content-Type : multipart/mixed; boundary="real"'],
       ["tab before colon", 'Content-Type\t: multipart/mixed; boundary="real"'],
     ] as const) {
-      await assertBlocked(
+      await assertMasked(
         `obs-header ${label}`,
         `${header}\r\n\r\n--real\r\nContent-Type : text/plain\r\nContent-Transfer-Encoding\t: base64\r\n\r\n${phiB64}\r\n--real--`,
       );
@@ -1365,7 +1379,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
         ].join("\r\n"),
       ],
     ] as const) {
-      await assertBlocked(`decoy-in-headers ${label}`, raw);
+      await assertMasked(`decoy-in-headers ${label}`, raw);
     }
 
     // 21. Iteration 4 & 5: 8-boundary amplification remains bounded (<= rawLen, << 16000) for plain, HTML (header-interrupted), and QP (=20/=3D + interrupted) parts.
@@ -1437,7 +1451,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     ].join("\r\n");
     const qp8EvictOut = extractPlainTextFromRawEmail(qp8EvictRaw);
     assert.ok(qp8EvictOut.length < 6000, `expected qp_8_evicts_epilogue < 6000, got ${qp8EvictOut.length}`);
-    await assertBlocked("qp_8_evicts_epilogue", qp8EvictRaw);
+    await assertMasked("qp_8_evicts_epilogue", qp8EvictRaw);
 
     const htmlAmpEvictRaw = [
       `Content-Type: ${ct7H}`,
@@ -1451,7 +1465,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     ].join("\r\n");
     const htmlAmpEvictOut = extractPlainTextFromRawEmail(htmlAmpEvictRaw);
     assert.ok(htmlAmpEvictOut.length < 6000, `expected html_amp_evicts_epilogue < 6000, got ${htmlAmpEvictOut.length}`);
-    await assertBlocked("html_amp_evicts_epilogue", htmlAmpEvictRaw);
+    await assertMasked("html_amp_evicts_epilogue", htmlAmpEvictRaw);
 
     for (const [label, raw, maxLen] of [
       [
@@ -1512,7 +1526,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     ] as const) {
       const out = extractPlainTextFromRawEmail(raw);
       assert.ok(out.length <= maxLen, `expected ${label} length <= ${maxLen}, got ${out.length}`);
-      await assertBlocked(label, raw);
+      await assertMasked(label, raw);
     }
 
     // Benign large interrupted QP and nested outer part 2 preserve trailing ops alert verbatim.
@@ -1571,7 +1585,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
         `--b1\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\nX-Note:\r\n--f0\r\n\r\n${phiB64}\r\n--b1--`,
       ],
     ] as const) {
-      await assertBlocked(
+      await assertMasked(
         label,
         `Content-Type: multipart/mixed; boundary="b1"; boundary="b0"; boundary="f0"\r\n\r\n--b0\r\nContent-Type: multipart/mixed; ${mParams}\r\n\r\n${inner}\r\n--b0--\r\n${tailPart}`,
       );
@@ -1583,7 +1597,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       ["NBSP", "\u00A0"],
       ["FF", "\f"],
     ] as const) {
-      await assertBlocked(
+      await assertMasked(
         `P1e_qp_trailing_${label}`,
         `Content-Type: multipart/mixed; boundary="real"; boundary="f0"\r\n\r\n--real\r\nContent-Transfer-Encoding: quoted-printable${wsp}\r\n\r\n--f0\r\nPatient: Jane Citizen Med=69care 2123456789\r\n--real--`,
       );
@@ -1630,7 +1644,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
       ["PNG_PART1_EPI_PHI", `Content-Type: ${ctO}\r\n\r\n--outer\r\nContent-Type: multipart/mixed; boundary="att"\r\n\r\n--att\r\nContent-Type: image/png\r\n\r\n${"A".repeat(20000)}\r\n--att--\r\n${phi}\r\n--outer--`],
       ["B64_headerless_clean_phi", `Content-Type: ${ctR}\r\n\r\n--real\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\nX-Note:\r\n--f0\r\n\r\nPatient John Smith Medicare 2123456789 AA\r\n--real--`],
     ] as const) {
-      await assertBlocked(label, raw);
+      await assertMasked(label, raw);
     }
 
     assert.equal(
@@ -1658,6 +1672,7 @@ describe("MCP, browser, workflow, watchers, voice, email, dependencyWatch harden
     const qp8Ms = performance.now() - tQp8;
     assert.equal(qp8NonAsciiOut.length, 16000);
     assert.ok(qp8Ms < 150, `expected deduplicated qp8_nonascii_30k_with_eq20 < 150ms, got ${qp8Ms.toFixed(2)}ms`);
+    assert.deepEqual(leaks, []);
   });
 
   it("dependencyWatch cancels oversized responses during streaming", async () => {

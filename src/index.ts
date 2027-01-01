@@ -81,6 +81,7 @@ import { refreshMoneyIfDue } from "./hubMoney";
 import { refreshJobsIfDue } from "./hubJobs";
 import { runDependencyWatchIfDue } from "./dependencyWatch";
 import { settingOn } from "./hubSettings";
+import { mayHoldPatientDetails } from "./shareCheck";
 import { ShareBlockedError, createShareLink, revokeShareLink, servePublicShare } from "./shares";
 import { handleBackupGatePost } from "./backupGate";
 import { handleRegistryStatusPost } from "./registryStatus";
@@ -1026,9 +1027,9 @@ export default {
         let detail = rawDetail;
         try {
           if (
-            noticeBlocked(fullMsg)
-            || noticeBlocked(redactedFull)
-            || noticeBlocked(rawDetail)
+            noticeBlocked(fullMsg, mayHoldPatientDetails)
+            || noticeBlocked(redactedFull, mayHoldPatientDetails)
+            || noticeBlocked(rawDetail, mayHoldPatientDetails)
             || checkCorePatientData(fullMsg).reasons.includes("secret")
             || checkCorePatientData(redactedFull).reasons.includes("secret")
             || checkCorePatientData(rawDetail).reasons.includes("secret")

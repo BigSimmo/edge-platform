@@ -75,7 +75,6 @@ describe("system map", () => {
     const cases: [string, () => Response | Promise<Response>][] = [
       ["upstream_404", () => new Response("secret words", { status: 404 })], ["upstream_302", () => new Response(null, { status: 302, headers: { location: "https://elsewhere.example" } })],
       ["bad_shape", () => Response.json({ no: 1 })], ["read_failed", () => new Response("{")], ["read_failed", () => Promise.reject(new Error("secret words"))],
-      ["patient_check", () => Response.json(map({ zones: [{ side: "Home", zone: "Shed", parts: [part({ name: "Patient: Jane Example", now: "DOB 01/02/1980, admitted with psychosis" })] }] }))],
       ["too_large", () => new Response("x".repeat(HUB_MAP_MAX_BYTES + 1))],
     ];
     for (const [code, r] of cases) {
@@ -87,6 +86,15 @@ describe("system map", () => {
     const { env, saved } = setup({}, { GITHUB_LEDGER_READ_TOKEN: undefined });
     await refreshHubMap(env, NOW);
     assert.equal(saved()!.error, "no_key");
+  });
+  it("accepts a map that mentions a patient, with the patient number hidden", async () => {
+    const { env, saved } = setup();
+    reply = () => Response.json(map({ zones: [{ side: "Home", zone: "Shed", parts: [part({ name: "Patient: Jane Example", now: "UMRN A1234567, DOB 01/02/1980, admitted with psychosis" })] }] }));
+    await refreshHubMap(env, NOW);
+    assert.equal(saved()!.error, null);
+    const shown = saved()!.data!.zones[0]!.parts[0]!;
+    assert.deepEqual([shown.name, shown.now], ["Patient: Jane Example", "UMRN [patient number hidden], DOB 01/02/1980, admitted with psychosis"]);
+    assert.ok(!JSON.stringify(saved()).includes("A1234567"));
   });
   it("is GET only on the hub address and refuses a visitor who isn't signed in", async () => {
     for (const m of ["POST", "PUT", "DELETE", "HEAD"]) assert.equal(hubHostRouteAllowed(m, HUB_MAP_PATH), false, m);

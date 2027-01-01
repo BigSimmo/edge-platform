@@ -1,5 +1,5 @@
 import { libraryIsCorrected } from "./libraryHides";
-import { checkStoreSendPatientData } from "./security";
+import { lightFilter } from "./vendor/light/light-filter.mjs";
 import type { Env } from "./types";
 
 /**
@@ -60,8 +60,7 @@ export function readLibraryState(raw: string, nowMs: number) {
       })]];
     })),
   };
-  if (checkStoreSendPatientData(JSON.stringify(out)).blocked) throw new Error("patient_data");
-  return out;
+  return lightFilter(out).value;
 }
 
 export async function libraryState(env: Env, nowMs: number, limitMs: number) {

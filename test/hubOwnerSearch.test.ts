@@ -154,8 +154,9 @@ describe("owner's hub search with the PC off", () => {
       mail: () => ok([{ subject: "Jane Citizen UMRN A1234567", date: "2026-12-20" }, { subject: "Extra", date: "2026-12-20", from: "x" }, { subject: "Fine", date: "2026-12-20" }], { partial: true, workMailExcluded: true }),
     });
     const { sources } = await s.search();
-    assert.deepEqual(sources.clinical_rag.items, [{ title: "Lithium guide" }]);
-    assert.deepEqual(sources.mail_personal.items, [{ subject: "Fine", date: "2026-12-20" }]);
+    assert.deepEqual(sources.clinical_rag.items, [{ title: "Lithium guide" }, { title: "Jane Citizen UMRN [patient number hidden]", link: GUIDE.link }]);
+    assert.deepEqual(sources.mail_personal.items, [{ subject: "Jane Citizen UMRN [patient number hidden]", date: "2026-12-20" }, { subject: "Fine", date: "2026-12-20" }]);
+    assert.ok(!JSON.stringify(sources).includes("A1234567"));
     assert.match(sources.mail_personal.note, /may be missing/);
   });
 

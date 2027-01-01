@@ -16,6 +16,7 @@ import { perthDay } from "./hubDaily";
 import { LIBRARY_STATE_PATH, libraryState } from "./hubLibraryState";
 import { parseActionBody, readCappedText, resolveAccessAndBridgeAuth } from "./monitor";
 import { WA_HEALTH_MAILBOX_RE, decodedSearchForms, isRecord, redactSearchSecrets } from "./searchEverywhere";
+import { NUMBER_HIDDEN, lightCheck } from "./vendor/light/light-filter.mjs";
 import { assertSafePublicUrl, checkStoreSendPatientData, jsonResponse } from "./security";
 import type { Env } from "./types";
 
@@ -327,7 +328,11 @@ const gatewayState = (v: unknown): GatewayState => (v === "ok" || v === "sign_in
 const leftOut = (v: unknown) => v !== undefined && v !== null && v !== false && v !== 0;
 /** Judged whole, before any trimming, so a cut can't remove the evidence. */
 const patientLike = (...fields: string[]) => checkStoreSendPatientData(fields.flatMap(decodedSearchForms).join("\n")).blocked;
-const safeText = (text: string, word = "link") => clean(withoutLinks(text, word));
+/** A number written in URL form can't be masked in place, so the whole field gives way to the mask. */
+const safeText = (text: string, word = "link") => {
+  const shown = clean(withoutLinks(text, word));
+  return lightCheck(shown).blocked || decodedSearchForms(shown).slice(1).some((form) => lightCheck(form).blocked) ? NUMBER_HIDDEN : shown;
+};
 
 const isText = (v: unknown): v is string => typeof v === "string";
 const optionalText = (v: unknown) => v === undefined || v === null || isText(v);

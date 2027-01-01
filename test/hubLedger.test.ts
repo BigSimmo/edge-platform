@@ -181,7 +181,7 @@ describe("hub ledger", () => {
     assert.match(HUB_JS, /\/hub-api\/ledger/);
   });
 
-  it("applies the change-feed patient-data and secret guards to ledger text", () => {
+  it("applies the change-feed patient-number and secret hiding to ledger text", () => {
     const token = "ghp_" + "A".repeat(36);
     const view = validateLedger({
       agents: [{ id: "codex", status: "active", lastWork: "2026-12-20T00:00:00Z", n7: 1, n30: 2 }],
@@ -192,7 +192,7 @@ describe("hub ledger", () => {
     });
     assert.ok(view);
     assert.equal(view.recent.length, 2);
-    assert.equal(view.recent[0].title, "(text withheld)");
+    assert.equal(view.recent[0].title, "Patient: Avery Example MRN: [patient number hidden] follow-up");
     assert.ok(!JSON.stringify(view).includes("1234567"));
     assert.ok(!JSON.stringify(view).includes(token));
   });

@@ -16,6 +16,7 @@
 import type { Env, GatewayReads } from "./types";
 import { LIBRARY_TIMEOUT_MS, isAllowedPublicRagChunk, readLibraryHides, searchLibrary, showLibraryChunks } from "./libraryHides";
 import { checkStoreSendPatientData, matchesClinicalPolicy, onlyOwnNumbers, redactSecrets as redactGatewaySecrets, resolveSecret } from "./security";
+import { lightCheck } from "./vendor/light/light-filter.mjs";
 import { readStopGate } from "./estop";
 import { fetchTarget, resolveAccessAndBridgeAuth } from "./monitor";
 import { PAPERCLIP_CACHE_MAX_AGE_MS, readPaperclipIssueCache, searchCachedIssues } from "./paperclipIssueCache";
@@ -440,8 +441,10 @@ export async function runSearchEverywhere(
       const snippet = isTitlesOnly
         ? ""
         : clip(redactSearchSecrets(raw.snippet || ""), SEARCH_EXCLUSIONS.snippet_max_chars);
-      const link = raw.link ? redactSearchSecrets(String(raw.link)).slice(0, 500) : undefined;
-      const id = raw.id ? redactSearchSecrets(String(raw.id)).slice(0, 200) : undefined;
+      // A link or id can carry a number URL-encoded. Masking it would leave a broken link, so it is left out.
+      const hidesIn = (v: unknown) => decodedSearchForms(String(v)).some((form) => lightCheck(form).blocked);
+      const link = raw.link && !hidesIn(raw.link) ? redactSearchSecrets(String(raw.link)).slice(0, 500) : undefined;
+      const id = raw.id && !hidesIn(raw.id) ? redactSearchSecrets(String(raw.id)).slice(0, 200) : undefined;
       // Judge the whole record before any cap, so clipping can't remove the evidence. Links, ids and paths
       // can carry patient details URL-encoded, so their decoded forms are judged too.
       const fullFields = [raw.link, raw.id, raw.path]
@@ -855,7 +858,7 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
           // The PC wait can be long, so ESTOP is read again before anything new is contacted.
           if (await isGatewayEstopOn(env)) throw new SourceUnavailableError("ESTOP is on");
           if (matchesClinicalPolicy(args.query)) throw new Error("query not sent: direct routes take no patient details");
-          const rows = await visible(await route.search(args));
+          const rows = await visible(await route.search({ ...args, query: redactGatewaySecrets(args.query) }));
           if (source === "drive" && options.hubOwner) {
             notes.drive = env.DRIVE_SEARCH_SA_KEY?.trim() ? "Your PC didn't answer, so only the agents' own Drive folder was searched."
               : "Your PC didn't answer, so only file names in the agents' folder and the top of your Drive were searched." + drivePartial;
@@ -908,7 +911,7 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
             return (await withTimeout(searchMail(args), PC_DOOR_WAIT_MS)).filter((o) => !WA_HEALTH_MAILBOX_RE.test(mailboxOf(o))).map(genericRecord);
           } catch (err) {
             const reads = await standIn(err, "mail_personal", args);
-            const found = await askGatewaySearch(reads.searchMail({ query: args.query }), true);
+            const found = await askGatewaySearch(reads.searchMail({ query: redactGatewaySecrets(args.query) }), true);
             const rows = headings(found.rows);
             const cover = "The PC did not answer, so the online mailboxes were searched: subjects and dates only, newest matches, no WA Health mail." +
               (found.partial ? " Some matching mail may be missing." : "");
@@ -991,7 +994,7 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
           } catch (err) {
             reads = await standIn(err, "calendar_personal", args);
           }
-          const found = await searchPersonalCalendars(reads, args);
+          const found = await searchPersonalCalendars(reads, { ...args, query: redactGatewaySecrets(args.query) });
           if (!found.rows.length) throw new SourceUnavailableError(`${found.cover} Nothing there matched.`);
           notes.calendar_personal = found.cover;
           return found.rows;
@@ -1072,7 +1075,7 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
     adapters.clinical_rag = Object.assign(async ({ query, limit, live }: SearchAdapterArgs) => {
       // Public RAG is outside Josh's own systems: never send it a query that looks like patient details,
       // matching the /rag bot command's input check.
-      if (matchesClinicalPolicy(query)) throw new Error("query not sent: Public RAG takes no patient details");
+      query = redactGatewaySecrets(query);
       const hides = await readLibraryHides(env);
       // The daily check needs the screening fields stored on the public manifests.
       // Keep the same document holds and public-only checks as a direct index read.

@@ -1,6 +1,6 @@
 import type { Env, ShareLinkRow } from "./types";
 import { ensureOpsSchema } from "./opsDb";
-import { SHARE_WARNING_FOUND, SHARE_WARNING_SECRET, SHARE_WARNING_UNREAD, documentKind, sharedDocumentWarning, textHoldsSecret } from "./shareCheck";
+import { SHARE_WARNING_FOUND, SHARE_WARNING_SECRET, SHARE_WARNING_UNREAD, documentKind, mayHoldPatientDetails, sharedDocumentWarning, textHoldsSecret } from "./shareCheck";
 import { jsonResponse, noticeBlocked } from "./security";
 
 export const MAX_SHARE_BYTES = 5 * 1024 * 1024; // 5 MiB limit
@@ -122,7 +122,7 @@ export async function createShareLink(env: Env, input: CreateShareInput) {
     throw new Error("filename is required");
   }
   const safeFilename = sanitizeFilename(rawFilename);
-  if (noticeBlocked(safeFilename)) {
+  if (noticeBlocked(safeFilename, mayHoldPatientDetails)) {
     throw new Error("Blocked by WA Health / clinical privacy policy");
   }
   if (holdsSecret(safeFilename)) throw new Error(SHARE_SECRET_REFUSED);
@@ -162,7 +162,7 @@ export async function createShareLink(env: Env, input: CreateShareInput) {
   // A NUL may split a word (UTF-16) or stand between two, so read it both ways.
   const readings = [...new Set(texts.flatMap((t) => [t.replaceAll("\0", ""), t.replaceAll("\0", " ")]))];
   if (isText || namedAsText) {
-    if (readings.some((t) => noticeBlocked(t))) {
+    if (readings.some((t) => noticeBlocked(t, mayHoldPatientDetails))) {
       throw new Error("Blocked by WA Health / clinical privacy policy");
     }
   }
@@ -174,7 +174,7 @@ export async function createShareLink(env: Env, input: CreateShareInput) {
   if (binary && !documentKind(bytes, safeFilename, contentType)) {
     const printableRuns = extractPrintableRuns(bytes);
     if (printableRuns) {
-      if (noticeBlocked(printableRuns)) {
+      if (noticeBlocked(printableRuns, mayHoldPatientDetails)) {
         throw new ShareBlockedError(SHARE_DOCUMENT_REFUSED);
       }
       if (holdsSecret(printableRuns)) {

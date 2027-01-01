@@ -113,9 +113,7 @@ export class EdgeJobWorkflow extends WorkflowEntrypoint<Env, JobPayload> {
         { retries: { limit: 2, delay: "5 seconds" } },
         async () => {
           const text = (await renderMarkdownText(this.env, safeUrl)).slice(0, 1200);
-          return checkStoreSendPatientData(text).blocked
-            ? "[withheld: matched patient filter]"
-            : text;
+          return redactSecrets(text);
         },
       );
       pages.push({ url: safeUrl, content });

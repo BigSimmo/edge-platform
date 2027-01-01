@@ -4,7 +4,7 @@ import { runFinishedTaskCopyCheck } from "./finishedTaskCopy";
 import { runLibraryDaily } from "./libraryDaily";
 import { isBlockedMonitorUrl, openClawTarget, probeEndpoint, readCappedText, resolveAccessAndBridgeAuth, type MonitorAuthHeaders } from "./monitor";
 import { buildCloudSearchAdapters } from "./searchEverywhere";
-import { redactSecrets, resolveSecret } from "./security";
+import { redactKeyPatterns, resolveSecret } from "./security";
 import { getHubState } from "./state";
 import type { Env } from "./types";
 
@@ -35,7 +35,7 @@ function registryChecks(raw: string): RegistryChecks {
   if (!value || !Array.isArray(value.agents) || !Array.isArray(value.connections) || !Array.isArray(value.expiries) ||
       value.agents.length > 200 || value.connections.length > 200 || value.expiries.length > 500 ||
       value.agents.some((row) => !row || typeof row.id !== "string" || !ID.test(row.id) ||
-        typeof row.expectedVersion !== "string" || !VERSION.test(row.expectedVersion) || redactSecrets(row.expectedVersion) !== row.expectedVersion) ||
+        typeof row.expectedVersion !== "string" || !VERSION.test(row.expectedVersion) || redactKeyPatterns(row.expectedVersion) !== row.expectedVersion) ||
       value.connections.some((id) => typeof id !== "string" || !ID.test(id)) ||
       value.expiries.some((row) => !row || typeof row.id !== "string" || !EXPIRY_ID.test(row.id) ||
         typeof row.expiresOn !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(row.expiresOn) ||
@@ -83,7 +83,7 @@ export function versionReport(agents: RegistryChecks["agents"], rows: CheckinVie
   const byId = new Map(rows.filter((row) => row.kind === "agent").map((row) => [row.agent, row]));
   return agents.map(({ id, expectedVersion }) => {
     const row = byId.get(id);
-    const reported = row?.observed !== "stale" && row?.version && VERSION.test(row.version) && redactSecrets(row.version) === row.version ? row.version : null;
+    const reported = row?.observed !== "stale" && row?.version && VERSION.test(row.version) && redactKeyPatterns(row.version) === row.version ? row.version : null;
     const state = reported === null ? "unreported" : reported === expectedVersion ? "current" : "drift";
     return { id, expectedVersion, reported, state };
   });

@@ -103,7 +103,7 @@ export function validRepo(repo: unknown, env?: Env): string | null {
 function safeLabel(raw: unknown, fallback: string, repo = ""): string {
   if (typeof raw !== "string") return fallback;
   if (noticeBlocked(`${repo}\n${raw}`)) return fallback;
-  const s = raw.replace(/[^A-Za-z0-9 ._()\-/:+]/g, "").replace(/\s+/g, " ").trim().slice(0, 80);
+  const s = redactSecrets(raw).replace(/[^A-Za-z0-9 ._()\-/:+]/g, "").replace(/\s+/g, " ").trim().slice(0, 80);
   if (!s || noticeBlocked(s)) return fallback;
   return s;
 }

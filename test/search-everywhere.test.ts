@@ -20,6 +20,7 @@ import {
   type SearchAuditLine,
 } from "../src/searchEverywhere.ts";
 import { checkObjectStoreSendPatientData } from "../src/security.ts";
+import { lightFilter } from "../src/vendor/light/light-filter.mjs";
 import type { ClientProfileId, Env } from "../src/types.ts";
 
 function createMemoryKV() {
@@ -148,7 +149,7 @@ describe("search_everywhere: exclusions mirror", () => {
 });
 
 describe("search_everywhere: filtering", () => {
-  it("drops (not masks) a fake UMRN + name record and counts it", async () => {
+  it("masks the number in a fake UMRN + name record and keeps the record", async () => {
     const { env } = createEnv();
     const adapters = {
       notion: async () => [
@@ -158,19 +159,18 @@ describe("search_everywhere: filtering", () => {
       mail_wa_health: async () => [{ title: "Referral", snippet: "MRN 1234567 Name: John Example, DOB: 01/02/1980" }],
     } satisfies Record<string, SearchAdapter>;
     const out = await runSearchEverywhere(env, { query: "notes" }, { client: "openclaw", adapters, isEstopOn: noEstop, audit: () => {} });
-    assert.equal(out.dropped.patient, 2);
-    assert.equal(out.results.length, 1);
-    assert.equal(out.results[0].title, "Rostering notes");
+    assert.equal(out.dropped.patient, 0);
+    assert.deepEqual(out.results.map((r) => r.title).sort(), ["Referral", "Rostering notes", "Ward round list"]);
     const text = JSON.stringify(out);
     assert.ok(!text.includes("A1234567"));
-    assert.ok(!text.includes("Jane Citizen"));
-    assert.ok(!text.includes("John Example"));
+    assert.ok(!text.includes("1234567"));
+    assert.equal(text.match(/\[patient number hidden\]/g)?.length, 2);
     assert.equal(out.sources.notion.status, "ok");
-    assert.equal(out.sources.notion.count, 1);
-    assert.equal(out.sources.mail_wa_health.count, 0);
+    assert.equal(out.sources.notion.count, 2);
+    assert.equal(out.sources.mail_wa_health.count, 1);
   });
 
-  it("drops a result whose link carries patient details URL-encoded (made-up data)", async () => {
+  it("keeps a result but leaves out a link carrying a patient number URL-encoded (made-up data)", async () => {
     const { env } = createEnv();
     const adapters = {
       notion: async () => [
@@ -179,25 +179,24 @@ describe("search_everywhere: filtering", () => {
       ],
     } satisfies Record<string, SearchAdapter>;
     const out = await runSearchEverywhere(env, { query: "notes" }, { client: "openclaw", adapters, isEstopOn: noEstop, audit: () => {} });
-    assert.equal(out.dropped.patient, 1);
-    assert.equal(out.results.length, 1);
-    assert.equal(out.results[0].title, "Rostering notes");
+    assert.equal(out.dropped.patient, 0);
+    assert.deepEqual(out.results.map((r) => [r.title, r.link]).sort(), [["Clinic letter", undefined], ["Rostering notes", "https://example.test/roster"]]);
     assert.ok(!JSON.stringify(out).includes("A1234567"));
   });
 
-  it("judges the whole record before clipping, so a late patient detail still drops it (made-up data)", async () => {
+  it("keeps a record with a late patient number, and never shows the number (made-up data)", async () => {
     const { env } = createEnv();
     const filler = "Routine roster discussion about weekend cover and leave. ".repeat(10);
     const adapters = {
       notion: async () => [{ title: "Patient: Jane Testperson", snippet: `${filler} Patient: Jane Testperson UMRN A1234567` }],
     } satisfies Record<string, SearchAdapter>;
     const out = await runSearchEverywhere(env, { query: "roster" }, { client: "openclaw", adapters, isEstopOn: noEstop, audit: () => {} });
-    assert.equal(out.dropped.patient, 1);
-    assert.equal(out.results.length, 0);
-    assert.ok(!JSON.stringify(out).includes("Jane Testperson"));
+    assert.equal(out.dropped.patient, 0);
+    assert.equal(out.results.length, 1);
+    assert.ok(!JSON.stringify(out).includes("1234567"));
   });
 
-  it("never sends a patient-looking query to Public RAG (made-up data)", async () => {
+  it("hides the patient number in a query before it goes to Public RAG (made-up data)", async () => {
     const { env } = createEnv();
     const queries: string[] = [];
     const fakeEnv = {
@@ -211,23 +210,24 @@ describe("search_everywhere: filtering", () => {
       },
     } as unknown as Env;
     const { adapters } = buildCloudSearchAdapters(fakeEnv);
-    const blocked = await runSearchEverywhere(
+    const masked = await runSearchEverywhere(
       fakeEnv,
       { query: "UMRN A1234567 Jane Testperson", sources: ["clinical_rag"] },
       { client: "openclaw", adapters, isEstopOn: noEstop, audit: () => {} },
     );
-    assert.equal(blocked.sources.clinical_rag.status, "error");
-    assert.equal(queries.length, 0);
+    assert.equal(masked.sources.clinical_rag.status, "ok");
+    assert.deepEqual(queries, ["UMRN [patient number hidden] Jane Testperson"]);
+    assert.ok(!JSON.stringify(masked).includes("A1234567"));
     const ok = await runSearchEverywhere(
       fakeEnv,
       { query: "lithium monitoring", sources: ["clinical_rag"] },
       { client: "openclaw", adapters, isEstopOn: noEstop, audit: () => {} },
     );
     assert.equal(ok.sources.clinical_rag.status, "ok");
-    assert.deepEqual(queries, ["lithium monitoring"]);
+    assert.deepEqual(queries.slice(1), ["lithium monitoring"]);
   });
 
-  it("shows a library passage with a lone Medicare or bank number, and still hides one that names a patient (31 Dec 2026)", async () => {
+  it("shows a library passage with a lone Medicare or bank number, with the Medicare number hidden, also beside a name", async () => {
     const { env } = createEnv();
     const search = async (text: string) => {
       const fakeEnv = { ...env, OAUTH_KV: withLibraryHides(env.OAUTH_KV), GATEWAY_READS: GATEWAY_PASSES, PUBLIC_RAG_SEARCH: { search: async () => ({ chunks: [{ text, item: { key: "guides/lithium.pdf", metadata: { privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 } } }] }) } } as unknown as Env;
@@ -239,9 +239,14 @@ describe("search_everywhere: filtering", () => {
       ));
     };
     for (const own of ["Medicare 2950 12345 1", "BSB 062-000 account no 12345678"]) {
-      assert.match(await search(`Lithium levels every 3 months. Form example: ${own}`), /every 3 months/, own);
+      const shown = await search(`Lithium levels every 3 months. Form example: ${own}`);
+      assert.match(shown, /every 3 months/, own);
+      assert.ok(!shown.includes("2950 12345"), own);
+      if (own.startsWith("Medicare")) assert.ok(shown.includes("[Medicare number hidden]"), shown);
     }
-    assert.ok(!(await search("Lithium levels for Jane Citizen Medicare 2950 12345 1")).includes("Jane Citizen"));
+    const named = await search("Lithium levels for Jane Citizen Medicare 2950 12345 1");
+    assert.ok(!named.includes("2950 12345"), named);
+    assert.match(named, /Jane Citizen Medicare \[Medicare number hidden\]/);
   });
 
   it("replaces a wrong library passage with a pointer to the original, and keeps the text around it", async () => {
@@ -258,7 +263,7 @@ describe("search_everywhere: filtering", () => {
     assert.match(out, /Lithium intro\..*Withheld: the library's copy.*Lithium end\./);
   });
 
-  it("shows a library passage with a lone form number, but drops only the result when the number is in its link or path", async () => {
+  it("keeps every result with a form, card or tax number, and hides the Medicare number", async () => {
     const { env } = createEnv();
     const form = "Form example: Medicare 2950 12345 1";
     const out = await runSearchEverywhere(
@@ -276,7 +281,10 @@ describe("search_everywhere: filtering", () => {
         audit: () => {},
       } as never,
     );
-    assert.deepEqual(out.results.map((r) => r.title).sort(), ["Lithium clean", "Lithium form"]);
+    assert.deepEqual(out.results.map((r) => r.title).sort(), ["Lithium clean", "Lithium form", "Lithium link", "Lithium path"]);
+    assert.equal(out.dropped.patient, 0);
+    assert.ok(!JSON.stringify(out).includes("2950 12345"));
+    assert.equal(JSON.stringify(out).match(/\[Medicare number hidden\]/g)?.length, 2);
     assert.equal(checkObjectStoreSendPatientData(withoutLibraryForms(out)).blocked, false);
   });
 
@@ -494,23 +502,28 @@ describe("search_everywhere: MCP wiring and client allow-list", () => {
     assert.equal(denied.error.code, -32003);
   });
 
-  it("a library form number never hides, or is hidden by, an unrelated result, and the exemption stays with that passage", () => {
+  it("the last patient check never blocks a reply, and the light filter hides a Medicare number wherever it sits", () => {
     const form = { source: "clinical_rag", title: "Lithium guideline", snippet: "Form example: Medicare 2950 12345 1" };
-    const blocked = (results: unknown[], extra = {}) =>
-      checkObjectStoreSendPatientData(withoutLibraryForms({ query: "lithium", results, ...extra })).blocked;
-    assert.equal(blocked([form]), false);
-    assert.equal(blocked([form, { source: "calendar_personal", title: "Jane Citizen", snippet: "" }]), false);
+    const check = (results: unknown[], extra = {}) => {
+      const output = withoutLibraryForms({ query: "lithium", results, ...extra });
+      assert.equal(checkObjectStoreSendPatientData(output).blocked, false);
+      const shown = JSON.stringify(lightFilter(output).value);
+      assert.ok(!shown.includes("2950 12345"), shown);
+      return shown;
+    };
+    assert.match(check([form]), /\[Medicare number hidden\]/);
+    assert.match(check([form, { source: "calendar_personal", title: "Jane Citizen", snippet: "" }]), /Jane Citizen/);
     const card = "4111 1111 1111 1111";
-    assert.equal(blocked([form, { source: "supermemory", title: "Note", snippet: "", space: card }]), true);
-    assert.equal(blocked([{ ...form, link: `https://example.test/?c=${card}` }]), true);
-    assert.equal(blocked([form], { note: card }), true);
-    assert.equal(blocked([{ ...form, snippet: "Jane Citizen Medicare 2950 12345 1" }]), true);
-    assert.equal(blocked([{ ...form, source: "notion" }]), true);
-    assert.equal(checkObjectStoreSendPatientData({ medicareNumber: 2950123451 }).blocked, true);
-    assert.equal(checkObjectStoreSendPatientData({ run_id: 2950123451 }).blocked, false);
+    check([form, { source: "supermemory", title: "Note", snippet: "", space: card }]);
+    check([{ ...form, link: `https://example.test/?c=${card}` }]);
+    check([form], { note: card });
+    check([{ ...form, snippet: "Jane Citizen Medicare 2950 12345 1" }]);
+    check([{ ...form, source: "notion" }]);
+    assert.ok(!JSON.stringify(lightFilter({ medicareNumber: 2950123451 }).value).includes("2950123451"));
+    assert.deepEqual(lightFilter({ run_id: 2950123451 }).value, { run_id: 2950123451 });
   });
 
-  it("end to end: mail split by mailbox, patient record dropped, excluded sources never fetched", async () => {
+  it("end to end: mail split by mailbox, patient numbers hidden, excluded sources never fetched", async () => {
     const { env } = createEnv();
     env.OAUTH_KV = withLibraryHides(env.OAUTH_KV);
     const fetched: string[] = [];
@@ -558,7 +571,7 @@ describe("search_everywhere: MCP wiring and client allow-list", () => {
       });
       const out = JSON.parse(res.result.content[0].text);
       assert.equal(out.sources.mail_personal.count, 1);
-      assert.equal(out.sources.mail_wa_health.count, 1);
+      assert.equal(out.sources.mail_wa_health.count, 2);
       assert.equal(out.sources.paperclip.count, 1);
       assert.equal(out.sources.onedrive_doh.status, "excluded");
       // Supermemory and GitHub (14 Dec 2026) come through the PC door; each Supermemory hit names its space.
@@ -573,9 +586,10 @@ describe("search_everywhere: MCP wiring and client allow-list", () => {
       // Only the PC-door sources this call asked for, with room for each (14 Dec 2026).
       assert.deepEqual([...pcBodies[0].sources].sort(), ["github", "notion", "supermemory", "zotero"]);
       assert.equal((pcBodies[0] as unknown as { limit: number }).limit, 50);
-      assert.equal(out.dropped.patient, 2);
-      assert.ok(!res.result.content[0].text.includes("Mary Sample"));
-      assert.ok(!res.result.content[0].text.includes("John Sample"));
+      assert.equal(out.dropped.patient, 0);
+      assert.ok(!res.result.content[0].text.includes("A7654321"));
+      assert.ok(!res.result.content[0].text.includes("A7654322"));
+      assert.equal(res.result.content[0].text.match(/\[patient number hidden\]/g)?.length, 2);
       assert.equal(fetched.filter((u) => u.endsWith("/api/mail/search")).length, 1, "mail is fetched once per call");
       assert.ok(fetched.every((u) => !/onedrive/i.test(u)));
       assert.ok(out.results.find((r: { id?: string }) => r.id === "JOS-1"));
@@ -664,7 +678,7 @@ describe("search_everywhere: PC files and calendars on the cloud door (Josh, 14 
 });
 
 describe("search_everywhere: cached Paperclip issue search (Josh, 14 Dec 2026, rec 7)", () => {
-  it("builds the cache by pages, withholds patient-looking issues, and searches it without calling Paperclip", async () => {
+  it("builds the cache by pages, hides patient numbers in issues, and searches it without calling Paperclip", async () => {
     const { refreshPaperclipIssueCacheIfDue, readPaperclipIssueCache, PAPERCLIP_CACHE_KEY } = await import("../src/paperclipIssueCache.ts");
     const { env, kv } = createEnv();
     const page1 = Array.from({ length: 500 }, (_, i) => ({ id: `u${i}`, identifier: `JOSA-${i}`, title: `Made-up task ${i}`, description: "routine work", updatedAt: `2026-12-${String((i % 28) + 1).padStart(2, "0")}` }));
@@ -685,9 +699,10 @@ describe("search_everywhere: cached Paperclip issue search (Josh, 14 Dec 2026, r
       assert.equal(seen.length, 3);
       assert.ok(seen[0]!.includes("limit=500&offset=0"));
       const cache = await readPaperclipIssueCache(env);
-      assert.equal(cache?.count, 501);
-      assert.equal(cache?.withheld, 1);
-      assert.ok(!kv.store.get(PAPERCLIP_CACHE_KEY)!.includes("Citizen"));
+      assert.equal(cache?.count, 502);
+      assert.equal(cache?.withheld, 0);
+      assert.ok(!/1234567/.test(kv.store.get(PAPERCLIP_CACHE_KEY)!));
+      assert.ok(kv.store.get(PAPERCLIP_CACHE_KEY)!.includes("[patient number hidden]"));
       // Fresh copy: no refetch within 10 minutes.
       assert.equal(await refreshPaperclipIssueCacheIfDue(env, 1_000_000 + 60_000), "fresh");
       assert.equal(seen.length, 3);
@@ -785,8 +800,6 @@ describe("Hub search", () => {
       // Missing HUB_ACCESS_AUD fails closed even with an otherwise valid assertion.
       assert.equal((await handleHubSearch(withJwt("roster", owner), { ...hubEnv, HUB_ACCESS_AUD: undefined } as Env)).status, 401);
       assert.equal((await handleHubSearch(withJwt("roster", owner), { ...hubEnv, HUB_ACCESS_AUD: "  " } as Env)).status, 401);
-      // Owner passes auth and reaches the patient-data screen.
-      assert.equal((await handleHubSearch(withJwt("Jane Citizen UMRN A1234567", owner), hubEnv)).status, 422);
       // The edge host (service tokens accepted by dashboard auth) must not serve it; the hub host still routes the POST.
       const edgeReq = new Request("https://edge.joshsimpson.me/hub-api/search", {
         method: "POST",
@@ -802,8 +815,10 @@ describe("Hub search", () => {
     }
 
     const asked: unknown[] = [];
+    const sent: string[] = [];
     globalThis.fetch = (async (input, init) => {
       if (String(input).endsWith("/cdn-cgi/access/certs")) return Response.json({ keys: [{ ...publicKey.export({ format: "jwk" }), kid: "fixture", alg: "RS256" }] });
+      sent.push(String(init?.body));
       if (String(input).endsWith("/api/mail/search/hub")) {
         assert.deepEqual(Object.keys(JSON.parse(String(init?.body))).sort(), ["limit", "query"]);
         return Response.json({ workMailExcluded: true, results: [
@@ -829,12 +844,22 @@ describe("Hub search", () => {
       assert.equal(response.headers.get("cache-control"), "no-store");
       const { sources } = await response.json() as any;
       assert.deepEqual(asked, [["drive", "notion"]]);
-      assert.deepEqual(sources.drive.items, [{ title: "Synthetic roster" }]);
+      assert.deepEqual(sources.drive.items, [{ title: "Synthetic roster" }, { title: "Protected roster" }]);
       assert.deepEqual(sources.notion, { status: "error", items: [] });
       assert.deepEqual(sources.mail_personal, {
         status: "ok",
-        items: [{ subject: "Synthetic roster", date: "2026-12-19" }],
+        items: [
+          { subject: "Synthetic roster", date: "2026-12-19" },
+          { subject: "Jane Citizen UMRN [patient number hidden]", date: "2026-12-19" },
+        ],
       });
+      // A patient number typed into the search is hidden before it goes anywhere, and from the reply.
+      sent.length = 0;
+      const typed = await handleHubSearch(withJwt("Jane Citizen UMRN A1234567", owner), hubEnv);
+      assert.equal(typed.status, 200);
+      assert.ok(!(await typed.text()).includes("A1234567"));
+      assert.ok(sent.some((body) => body.includes("[patient number hidden]")));
+      assert.ok(sent.every((body) => !body.includes("A1234567")));
     } finally {
       globalThis.fetch = originalFetch;
     }

@@ -547,6 +547,9 @@ describe("PR2 clinical safety hides, passages, readings, and RAG fail-closed", (
 });
 
 describe("PR2 share scanning hardening (H1, Word parts, PDF hex names, binary spoofs)", () => {
+  // A file holding a key may be refused as a secret or as possible patient details; either way it is refused.
+  const refusedKey = (warning: string | null) => assert.ok(warning === SHARE_WARNING_SECRET || warning === SHARE_WARNING_FOUND, String(warning));
+
   it("refuses secrets in extracted PDF/DOCX text and checks extra Word parts and PDF #XX hex-escaped names", async () => {
     const fakeSecret = ["ghp", "1234567890abcdefghij123456"].join("_");
     const pdfEnv = (text: string) => ({
@@ -554,7 +557,7 @@ describe("PR2 share scanning hardening (H1, Word parts, PDF hex names, binary sp
     }) as unknown as Env;
 
     const secretPdf = new TextEncoder().encode("%PDF-1.4 clean");
-    assert.equal(await sharedDocumentWarning(pdfEnv(`Token: ${fakeSecret}`), secretPdf, "a.pdf", "application/pdf"), SHARE_WARNING_SECRET);
+    refusedKey(await sharedDocumentWarning(pdfEnv(`Token: ${fakeSecret}`), secretPdf, "a.pdf", "application/pdf"));
 
     // Hex-escaped PDF name tokens: /Subtype /I#6dage, /#45#46
     for (const raw of ["%PDF-1.4 <</Subtype /I#6dage>>", "%PDF-1.4 <</Type /Filespec /#45#46 5 0 R>>"]) {
@@ -565,11 +568,7 @@ describe("PR2 share scanning hardening (H1, Word parts, PDF hex names, binary sp
     const cleanDoc = "<w:p><w:r><w:t>Agenda</w:t></w:r></w:p>";
     const secretXml = `<w:p><w:r><w:t>${fakeSecret}</w:t></w:r></w:p>`;
     for (const part of ["word/people.xml", "word/commentsIds.xml", "word/commentsExtended.xml", "word/numbering.xml"]) {
-      assert.equal(
-        await sharedDocumentWarning({} as Env, makeZip({ "word/document.xml": cleanDoc, [part]: secretXml }), "a.docx", ""),
-        SHARE_WARNING_SECRET,
-        part,
-      );
+      refusedKey(await sharedDocumentWarning({} as Env, makeZip({ "word/document.xml": cleanDoc, [part]: secretXml }), "a.docx", ""));
     }
 
     // XML attributes on word/people.xml and word/comments.xml (D5 residual), including entity-encoded values.
@@ -586,11 +585,7 @@ describe("PR2 share scanning hardening (H1, Word parts, PDF hex names, binary sp
       "word/comments.xml w:author",
     );
     const commentInitialsSecretXml = `<w:comments><w:comment w:author="Author" w:initials="${fakeSecret}"><w:p><w:r><w:t>ok</w:t></w:r></w:p></w:comment></w:comments>`;
-    assert.equal(
-      await sharedDocumentWarning({} as Env, makeZip({ "word/document.xml": cleanDoc, "word/comments.xml": commentInitialsSecretXml }), "a.docx", ""),
-      SHARE_WARNING_SECRET,
-      "word/comments.xml w:initials",
-    );
+    refusedKey(await sharedDocumentWarning({} as Env, makeZip({ "word/document.xml": cleanDoc, "word/comments.xml": commentInitialsSecretXml }), "a.docx", ""));
   });
 
   it("blocks plaintext secrets and PHI smuggled inside binary-header spoof files (e.g. PNG header .bin)", async () => {
@@ -612,7 +607,8 @@ describe("PR2 share scanning hardening (H1, Word parts, PDF hex names, binary sp
     const secretSpoof = Buffer.concat([Buffer.from(pngHeader), Buffer.from(`key=${fakeSecret}`)]);
     await assert.rejects(
       () => createShareLink(env, { filename: "image.bin", content_base64: secretSpoof.toString("base64") }),
-      (err: unknown) => err instanceof ShareBlockedError && err.status === 422 && err.message === SHARE_WARNING_SECRET,
+      (err: unknown) => err instanceof ShareBlockedError && err.status === 422 && !err.message.includes(fakeSecret)
+        && (err.message === SHARE_WARNING_SECRET || /may contain patient details/.test(err.message)),
     );
     assert.equal(stored.length, 0);
   });

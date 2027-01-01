@@ -19,8 +19,8 @@ import { classifyMonitor } from "../src/monitorStatus.ts";
 import { runRepairThenAlert } from "../src/incidents.ts";
 import {
   assertSafePublicUrl,
-  checkObjectStoreSendPatientData,
-  checkStoreSendPatientData,
+  strictObjectStoreSendPatientData,
+  strictStoreSendPatientData,
   resolveSecret,
   validatePcMailCommand,
   validateWorkflowPayload,
@@ -713,10 +713,12 @@ describe("Wave 3: D1 Ops, Workers AI Triage, Voice, Watchers, and R2 Shares", ()
     );
   });
 
-  it("runs Workers AI triage with clinical guard and deterministic fallback", async () => {
+  it("runs Workers AI triage with patient numbers hidden and deterministic fallback", async () => {
+    const prompts: string[] = [];
     const { env } = createFakeEnv({
       AI: {
-        async run() {
+        async run(_model: string, input: unknown) {
+          prompts.push(JSON.stringify(input));
           return {
             choices: [
               { message: { content: '{"urgency":"high","summary":"Deploy failed on main workflow"}' } },
@@ -734,22 +736,24 @@ describe("Wave 3: D1 Ops, Workers AI Triage, Voice, Watchers, and R2 Shares", ()
     assert.equal(ok.summary, "Deploy failed on main workflow");
     assert.equal(ok.model, "@cf/ibm-granite/granite-4.0-h-micro");
 
-    await assert.rejects(
-      () =>
-        summarizeNonClinicalTriage(env, {
-          source: "email",
-          title: "Patient: Jane Citizen UMRN A1234567",
-          text: "DOB: 14/03/1988 discharge summary",
-        }),
-      /clinical privacy policy/,
-    );
+    const patient = await summarizeNonClinicalTriage(env, {
+      source: "email",
+      title: "Patient: Jane Citizen UMRN A1234567",
+      text: "DOB: 14/03/1988 discharge summary",
+    });
+    assert.doesNotMatch(JSON.stringify(patient), /A1234567/);
+    assert.equal(prompts.length, 2);
+    assert.doesNotMatch(prompts.join("\n"), /A1234567/);
+    assert.match(prompts[1], /\[patient number hidden\]/);
   });
 
-  it("handles POST /api/voice-note Whisper transcription, clinical block, and task enqueue", async () => {
+  it("handles POST /api/voice-note Whisper transcription, hidden patient numbers, and task enqueue", async () => {
     let lastTranscript = "Remind me to review Cloudflare D1 metrics tomorrow morning";
+    const prompts: string[] = [];
     const { env, items } = createFakeEnv({
       AI: {
-        async run(model: string) {
+        async run(model: string, input: unknown) {
+          if (!model.includes("whisper")) prompts.push(JSON.stringify(input));
           if (model.includes("whisper")) {
             return { text: lastTranscript };
           }
@@ -779,7 +783,7 @@ describe("Wave 3: D1 Ops, Workers AI Triage, Voice, Watchers, and R2 Shares", ()
     assert.equal(items.size, 1);
 
     lastTranscript = "Dictating discharge note for Patient: Avery Example UMRN A1234567";
-    const blockedResp = await worker.fetch(
+    const maskedResp = await worker.fetch(
       new Request("https://edge.joshsimpson.me/api/voice-note", {
         method: "POST",
         headers: {
@@ -791,10 +795,14 @@ describe("Wave 3: D1 Ops, Workers AI Triage, Voice, Watchers, and R2 Shares", ()
       env,
       {} as ExecutionContext,
     );
-    assert.equal(blockedResp.status, 400);
-    const blockedJson = (await blockedResp.json()) as { error: string };
-    assert.equal(blockedJson.error, "blocked_clinical_policy");
-    assert.equal(items.size, 1);
+    assert.equal(maskedResp.status, 202);
+    const maskedText = await maskedResp.text();
+    assert.doesNotMatch(maskedText, /A1234567/);
+    assert.equal(items.size, 2);
+    const stored = JSON.stringify([...items.values()]);
+    assert.doesNotMatch(stored, /A1234567/);
+    assert.doesNotMatch(prompts.join("\n"), /A1234567/);
+    assert.match(`${maskedText}\n${prompts.at(-1)}`, /\[patient number hidden\]/);
   });
 
   it("checks public guideline watchers baseline then alerts Telegram only on content change", async () => {
@@ -1332,8 +1340,9 @@ describe("Telegram Bot Commands & Voice Notes (DM-locked)", () => {
     assert.match(unset, /Written answers are off[\s\S]*Lithium levels/);
   });
 
-  it("handles /rag with clinical policy block before AI Search and strict PHI-only output check", async () => {
+  it("handles /rag with patient numbers hidden before AI Search and in the answer", async () => {
     let ragCalled = 0;
+    const ragInputs: string[] = [];
     let mockAnswer =
       "Check serum lithium 12h post-dose after 5-7 days and document in the electronic patient record (see Mental Health Act guidance).";
     const { env } = createFakeEnv({
@@ -1341,8 +1350,9 @@ describe("Telegram Bot Commands & Voice Notes (DM-locked)", () => {
       RAG_WRITTEN_ANSWERS: "on",
       GATEWAY_READS: GATEWAY_PASSES,
         PUBLIC_RAG_SEARCH: {
-        async chatCompletions() {
+        async chatCompletions(input: unknown) {
           ragCalled += 1;
+          ragInputs.push(JSON.stringify(input));
           return {
             choices: [{ message: { content: mockAnswer } }],
             chunks: [{ item: { key: "Bipolar_disorder_in_adults_2299ed0f.md", metadata: { title: "BMJ Bipolar Disorder", privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 } }, text: "..." }],
@@ -1370,14 +1380,17 @@ describe("Telegram Bot Commands & Voice Notes (DM-locked)", () => {
         return new Response(JSON.stringify({ ok: true, result: { message_id: 60 } }), { status: 200 });
       };
 
-      const blockedResp = await handleTelegramWebhook(
+      const maskedResp = await handleTelegramWebhook(
         tgReq({ message: { message_id: 1, chat: { id: 7094862245 }, from: { id: 7094862245 }, text: "/rag Patient: Avery Example UMRN A1234567" } }),
         env,
       );
-      assert.equal(blockedResp.status, 200);
-      assert.equal(((await blockedResp.json()) as { blocked?: boolean }).blocked, true);
-      assert.equal(ragCalled, 0);
-      assert.match(tgTexts[0], /Blocked:/);
+      assert.equal(maskedResp.status, 200);
+      assert.equal(((await maskedResp.json()) as { blocked?: boolean }).blocked, false);
+      assert.equal(ragCalled, 1);
+      assert.doesNotMatch(ragInputs.join("\n"), /A1234567/);
+      assert.match(ragInputs[0], /\[patient number hidden\]/);
+      assert.doesNotMatch(tgTexts.join("\n"), /A1234567/);
+      tgTexts.length = 0;
 
       const okResp = await handleTelegramWebhook(
         tgReq({ message: { message_id: 2, chat: { id: 7094862245 }, from: { id: 7094862245 }, text: "/rag lithium monitoring guideline" } }),
@@ -1385,18 +1398,19 @@ describe("Telegram Bot Commands & Voice Notes (DM-locked)", () => {
       );
       assert.equal(okResp.status, 200);
       assert.equal(((await okResp.json()) as { blocked?: boolean }).blocked, false);
-      assert.equal(ragCalled, 1);
-      assert.match(tgTexts[1], /electronic patient record/);
-      assert.match(tgTexts[1], /BMJ Bipolar Disorder/);
+      assert.equal(ragCalled, 2);
+      assert.match(tgTexts[0], /electronic patient record/);
+      assert.match(tgTexts[0], /BMJ Bipolar Disorder/);
 
       mockAnswer = "Leaked UMRN 123456 from wa health";
-      const strictBlockedResp = await handleTelegramWebhook(
+      const strictResp = await handleTelegramWebhook(
         tgReq({ message: { message_id: 3, chat: { id: 7094862245 }, from: { id: 7094862245 }, text: "/rag lithium monitoring" } }),
         env,
       );
-      assert.equal(strictBlockedResp.status, 200);
-      assert.equal(((await strictBlockedResp.json()) as { blocked?: boolean }).blocked, true);
-      assert.match(tgTexts[2], /Blocked:/);
+      assert.equal(strictResp.status, 200);
+      assert.equal(((await strictResp.json()) as { blocked?: boolean }).blocked, false);
+      assert.match(tgTexts[1], /Leaked UMRN \[patient number hidden\]/);
+      assert.doesNotMatch(tgTexts.join("\n"), /123456/);
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -1465,7 +1479,7 @@ describe("Telegram Bot Commands & Voice Notes (DM-locked)", () => {
     }
   });
 
-  it("handles Telegram voice notes: clinical block, single-use Paperclip, Inbox, and Discard", async () => {
+  it("handles Telegram voice notes: hidden patient numbers, single-use Paperclip, Inbox, and Discard", async () => {
     const oauthKv = createMemoryKV();
     let transcriptToReturn = "Patient: Jane Citizen UMRN A9988776 consult note";
     const { env, items, webhooks } = createFakeEnv({
@@ -1502,13 +1516,18 @@ describe("Telegram Bot Commands & Voice Notes (DM-locked)", () => {
         return new Response("not found", { status: 404 });
       };
 
-      // 1. Clinical voice note -> blocked, zero KV draft, metadata-only audit without transcript text
+      // 1. Clinical voice note -> a draft with the patient number hidden, nowhere holding its digits
       const clinicalResp = await handleTelegramWebhook(
         tgReq({ message: { message_id: 1, chat: { id: 7094862245 }, from: { id: 7094862245 }, voice: { file_id: "f1", file_size: 12 } } }),
         env,
       );
       assert.equal(clinicalResp.status, 200);
-      assert.equal((await oauthKv.list({ prefix: "tg_voice_draft:" })).keys.length, 0);
+      const clinicalDrafts = (await oauthKv.list({ prefix: "tg_voice_draft:" })).keys;
+      assert.equal(clinicalDrafts.length, 1);
+      const clinicalDraft = String(await oauthKv.get(clinicalDrafts[0].name));
+      assert.match(clinicalDraft, /\[patient number hidden\]/);
+      assert.doesNotMatch(clinicalDraft, /A9988776/);
+      assert.doesNotMatch(JSON.stringify(tgCalls), /A9988776/);
       assert.doesNotMatch(JSON.stringify(webhooks), /A9988776/);
 
       // 2. Non-clinical voice note -> KV draft + Paperclip delivery (single-use deletes draft)
@@ -2661,7 +2680,7 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
       "Fix Ward Flow bed-board badge spacing on mobile breakpoint (synthetic demo fixtures only).",
     ];
     for (const sample of mustPass) {
-      const res = checkStoreSendPatientData(sample);
+      const res = strictStoreSendPatientData(sample);
       assert.equal(res.blocked, false, `Expected PASS for: ${sample} (got ${res.reasons.join(",")})`);
       assert.equal(res.s1aCalibrated, true);
     }
@@ -2673,12 +2692,12 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
 
   it("does not read a UUID's first group (letter + 7 digits) as a UMRN, but still blocks a real one", () => {
     const uuidText = "Patient: Jane Citizen task d5872133-18e1-40d4-8f1f-0cc9a6d479d2 needs closing";
-    const res = checkStoreSendPatientData(uuidText);
+    const res = strictStoreSendPatientData(uuidText);
     assert.equal(res.reasons.includes("read_umrn_and_name"), false, `got [${res.reasons.join(", ")}]`);
-    const real = checkStoreSendPatientData("Patient: Jane Citizen | UMRN: A1234567, task d5872133-18e1-40d4-8f1f-0cc9a6d479d2");
+    const real = strictStoreSendPatientData("Patient: Jane Citizen | UMRN: A1234567, task d5872133-18e1-40d4-8f1f-0cc9a6d479d2");
     assert.equal(real.blocked, true);
     assert.ok(real.reasons.includes("read_umrn_and_name"));
-    const bare = checkStoreSendPatientData("Patient: Jane Citizen | ref d5872133 for review");
+    const bare = strictStoreSendPatientData("Patient: Jane Citizen | ref d5872133 for review");
     assert.equal(bare.blocked, true);
   });
 
@@ -2693,23 +2712,23 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
       "Jane_Citizen A1234567",
       "Jane\u200bCitizen A1234567",
     ]) {
-      const res = checkStoreSendPatientData(t);
+      const res = strictStoreSendPatientData(t);
       assert.ok(res.reasons.includes("read_umrn_and_name"), `${t}: got [${res.reasons.join(", ")}]`);
     }
     for (const t of ["Voluntary Referral - C1234567", "Weekend Shift A1234567", "RPH MH Bed Flow Report 13.12.26 AM", "Claude Code pushed e1234567 to main"]) {
-      assert.equal(checkStoreSendPatientData(t).blocked, false, t);
+      assert.equal(strictStoreSendPatientData(t).blocked, false, t);
     }
-    const uuid = checkStoreSendPatientData("Jane Citizen task d5872133-18e1-40d4-8f1f-0cc9a6d479d2 needs closing");
+    const uuid = strictStoreSendPatientData("Jane Citizen task d5872133-18e1-40d4-8f1f-0cc9a6d479d2 needs closing");
     assert.equal(uuid.reasons.includes("read_umrn_and_name"), false, `got [${uuid.reasons.join(", ")}]`);
   });
 
   it("exempts only an A-F (hex) first letter; G-Z plus 7 digits blocks even with a UUID-shaped tail", () => {
     for (const lead of ["a1234567", "F7654321", "d5872133"]) {
-      const res = checkStoreSendPatientData(`Patient: Jane Citizen task ${lead}-18ea-b0da-bf1e-ecc9a6d479d2 needs closing`);
+      const res = strictStoreSendPatientData(`Patient: Jane Citizen task ${lead}-18ea-b0da-bf1e-ecc9a6d479d2 needs closing`);
       assert.equal(res.reasons.includes("read_umrn_and_name"), false, `${lead}: got [${res.reasons.join(", ")}]`);
     }
     for (const lead of ["Z1234567", "g1234567"]) {
-      const res = checkStoreSendPatientData(`Patient: Jane Citizen task ${lead}-18ea-b0da-bf1e-ecc9a6d479d2 needs closing`);
+      const res = strictStoreSendPatientData(`Patient: Jane Citizen task ${lead}-18ea-b0da-bf1e-ecc9a6d479d2 needs closing`);
       assert.equal(res.blocked, true, lead);
       assert.ok(res.reasons.includes("read_umrn_and_name"), `${lead}: got [${res.reasons.join(", ")}]`);
     }
@@ -2725,13 +2744,13 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
       "Pt: jane doe\nWard 4B\nG1234567",
     ];
     for (const text of mustBlock) {
-      const res = checkStoreSendPatientData(text);
+      const res = strictStoreSendPatientData(text);
       assert.equal(res.blocked, true, text);
       assert.ok(res.reasons.includes("lowercase_name_plus_umrn"), `${text}: got [${res.reasons.join(", ")}]`);
     }
 
     // Split across fields: the projected key label "name" is enough.
-    const split = checkObjectStoreSendPatientData({ patient: { name: "jane doe" }, ref: { id: "A1234567" } });
+    const split = strictObjectStoreSendPatientData({ patient: { name: "jane doe" }, ref: { id: "A1234567" } });
     assert.equal(split.blocked, true);
     assert.ok(split.reasons.includes("lowercase_name_plus_umrn"));
 
@@ -2744,7 +2763,7 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
       "Patient: jane doe task a1234567-18ea-b0da-bf1e-ecc9a6d479d2",
     ];
     for (const text of mustPass) {
-      const res = checkStoreSendPatientData(text);
+      const res = strictStoreSendPatientData(text);
       assert.equal(res.blocked, false, `${text}: got [${res.reasons.join(", ")}]`);
     }
   });
@@ -2763,11 +2782,11 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
       [`UMRN 1234567${uuid}`, "labelled_umrn_mrn"],
     ];
     for (const [text, reason] of named) {
-      assertFlagged(checkStoreSendPatientData(text), reason, text);
+      assertFlagged(strictStoreSendPatientData(text), reason, text);
     }
 
     // Split across fields: name in one, glued id in another.
-    const split = checkObjectStoreSendPatientData({ title: "Patient: Jane Citizen", task: `${uuid}B7654321` });
+    const split = strictObjectStoreSendPatientData({ title: "Patient: Jane Citizen", task: `${uuid}B7654321` });
     assert.equal(split.blocked, true);
   });
 
@@ -2792,7 +2811,7 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
       "Patient: jane doe prefers the ward 4B handover at 0730",
     ];
     for (const text of mustPass) {
-      const res = checkStoreSendPatientData(text);
+      const res = strictStoreSendPatientData(text);
       assert.equal(res.blocked, false, `${text}: got [${res.reasons.join(", ")}]`);
     }
   });
@@ -2810,7 +2829,7 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
       `task ${uuid}MRN1234567 done`,
     ];
     for (const text of mustBlock) {
-      assertFlagged(checkStoreSendPatientData(text), "labelled_umrn_mrn", text);
+      assertFlagged(strictStoreSendPatientData(text), "labelled_umrn_mrn", text);
     }
 
     // A label glued onto something that is not a complete UUID, or a UUID alone, still passes.
@@ -2821,7 +2840,7 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
       "XMRN 1234567",
     ];
     for (const text of mustPass) {
-      const res = checkStoreSendPatientData(text);
+      const res = strictStoreSendPatientData(text);
       assert.equal(res.blocked, false, `${text}: got [${res.reasons.join(", ")}]`);
     }
   });
@@ -2852,7 +2871,7 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
       ["Name: Jane Citizen DOB01/02/1980", "name_plus_dob"],
     ];
     for (const [text, reason] of mustBlock) {
-      assertFlagged(checkStoreSendPatientData(text), reason, text);
+      assertFlagged(strictStoreSendPatientData(text), reason, text);
     }
   });
 
@@ -2860,7 +2879,7 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
     const LIMIT_MS = 1000;
     const timed = (label: string, text: string) => {
       const start = performance.now();
-      checkStoreSendPatientData(text);
+      strictStoreSendPatientData(text);
       const ms = performance.now() - start;
       assert.ok(ms < LIMIT_MS, `${label}: took ${ms.toFixed(0)} ms`);
     };
@@ -2915,18 +2934,18 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
     ];
 
     for (const [sample, expectedReason] of mustBlock) {
-      assertFlagged(checkStoreSendPatientData(sample), expectedReason, sample);
+      assertFlagged(strictStoreSendPatientData(sample), expectedReason, sample);
     }
 
     // Split object fields (sibling projection catches WebPAS UMRN + patient name across fields, including lowercase)
-    const splitObjRes = checkObjectStoreSendPatientData({
+    const splitObjRes = strictObjectStoreSendPatientData({
       subject: "Re: Alex Example",
       body: "Ref B2345678",
     });
     assert.equal(splitObjRes.blocked, true);
     assert.ok(splitObjRes.reasons.includes("read_umrn_and_name"));
 
-    const splitLowerRes = checkObjectStoreSendPatientData({
+    const splitLowerRes = strictObjectStoreSendPatientData({
       subject: "Re: Alex Example",
       body: "Ref b2345678",
     });
@@ -2934,27 +2953,27 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
     assert.ok(splitLowerRes.reasons.includes("read_umrn_and_name"));
 
     // Codex P1 #2: single-field object clinical labels and nested split fields
-    const singleFieldUmrn = checkObjectStoreSendPatientData({ umrn: "A1234567" });
+    const singleFieldUmrn = strictObjectStoreSendPatientData({ umrn: "A1234567" });
     assert.equal(singleFieldUmrn.blocked, false, "a lone record number in one field is not a patient (Josh, 30 Dec 2026)");
 
-    const nestedSingleFieldUmrn = checkObjectStoreSendPatientData({ content: { umrn: "A1234567" } });
+    const nestedSingleFieldUmrn = strictObjectStoreSendPatientData({ content: { umrn: "A1234567" } });
     assert.equal(nestedSingleFieldUmrn.blocked, false, "a lone record number in one field is not a patient (Josh, 30 Dec 2026)");
 
-    const nestedSplitNameDob = checkObjectStoreSendPatientData({
+    const nestedSplitNameDob = strictObjectStoreSendPatientData({
       patient: { name: "Jane Citizen" },
       meta: { dob: "01/02/1980" },
     });
     assert.equal(nestedSplitNameDob.blocked, true);
     assert.ok(nestedSplitNameDob.reasons.includes("name_plus_dob"));
 
-    const nestedSplitNameUmrn = checkObjectStoreSendPatientData({
+    const nestedSplitNameUmrn = strictObjectStoreSendPatientData({
       patient: { name: "Jane Citizen" },
       ref: { umrn: "A1234567" },
     });
     assert.equal(nestedSplitNameUmrn.blocked, true);
     assert.ok(nestedSplitNameUmrn.reasons.includes("read_umrn_and_name"));
 
-    const allowedSingleFieldSop = checkObjectStoreSendPatientData({ title: "WA Health Handover SOP" });
+    const allowedSingleFieldSop = strictObjectStoreSendPatientData({ title: "WA Health Handover SOP" });
     assert.equal(allowedSingleFieldSop.blocked, false);
     assert.deepEqual(allowedSingleFieldSop.reasons, []);
   });
@@ -2966,23 +2985,23 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
       "Medicare guard | https://github.com/BigSimmo/ai-rules/commit/c5b98f3/checks/48924146661",
       "medicare retry | https://github.com/o/r/actions/runs/48924146661/attempts/2?pr=12#summary",
     ].join("\n");
-    const allowed = checkStoreSendPatientData(githubNotices);
+    const allowed = strictStoreSendPatientData(githubNotices);
     assert.equal(allowed.blocked, false, JSON.stringify(allowed.reasons));
 
-    const allowedObject = checkObjectStoreSendPatientData([
+    const allowedObject = strictObjectStoreSendPatientData([
       { title: "[github] check_run.failure", body: "Medicare filter | https://github.com/o/r/actions/runs/48924146661" },
       { title: "[github] workflow_run.success", body: "https://github.com/o/r/actions/runs/48924173407" },
     ]);
     assert.equal(allowedObject.blocked, false, JSON.stringify(allowedObject.reasons));
 
     // A real Medicare number alongside a GitHub link is still blocked.
-    const mixed = checkStoreSendPatientData(
+    const mixed = strictStoreSendPatientData(
       "https://github.com/o/r/actions/runs/48924146661 Medicare number: 2950 12345 1",
     );
     assertFlagged(mixed, "medicare_number", "GitHub link beside a Medicare number");
 
     // A Medicare-shaped number in a non-GitHub URL is still blocked.
-    const otherUrl = checkStoreSendPatientData("medicare https://example.com/runs/29501234561");
+    const otherUrl = strictStoreSendPatientData("medicare https://example.com/runs/29501234561");
     assertFlagged(otherUrl, "medicare_number", "Medicare-shaped number in a non-GitHub URL");
 
     // Only the run/job/check-run ID digits are exempt. A Medicare-shaped number anywhere else in a
@@ -3004,19 +3023,19 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
       "medicare https://github.com/o/r/actions/runs/29501234561-2",
     ];
     for (const text of stillBlocked) {
-      const result = checkStoreSendPatientData(text);
+      const result = strictStoreSendPatientData(text);
       assertFlagged(result, "medicare_number", text);
     }
 
     // Edge Hub's own workflow item IDs carry the same GitHub run ID. One inbox item that says
     // "Medicare" must not make another item's ID look like a Medicare number (12 Dec 2026 bug:
     // edge_inbox_list returned blocked/medicare_number for a plain list of GitHub notices).
-    const inboxList = checkObjectStoreSendPatientData([
+    const inboxList = strictObjectStoreSendPatientData([
       { id: "wh_github_workflow_1424276467_48919952555_1_completed_failure", title: "[github] workflow_run.failure" },
       { id: "wh_github_del_x", title: "[github] pull_request.opened", body: "Medicare filter: fix" },
     ]);
     assert.equal(inboxList.blocked, false, JSON.stringify(inboxList.reasons));
-    const inboxText = checkStoreSendPatientData(
+    const inboxText = strictStoreSendPatientData(
       "medicare | wh_github_workflow_1424276467_48919952555_1_completed_failure | wh github workflow 1424276467 48919952555 1 completed failure",
     );
     assert.equal(inboxText.blocked, false, JSON.stringify(inboxText.reasons));
@@ -3029,18 +3048,18 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
       "medicare wh_github_workflow_1424276467_48919952555_1_completed_failure 2950 12345 1",
       "medicare wh_github_workflow_1424276467_29501234561",
     ]) {
-      const result = checkStoreSendPatientData(text);
+      const result = strictStoreSendPatientData(text);
       assertFlagged(result, "medicare_number", text);
     }
 
     // A real-looking run link with a long (11+ digit, non-Medicare) ID passes.
-    const longId = checkStoreSendPatientData(
+    const longId = strictStoreSendPatientData(
       "Medicare canary | https://github.com/BigSimmo/ai-rules/actions/runs/48924146661/job/150470384016",
     );
     assert.equal(longId.blocked, false, JSON.stringify(longId.reasons));
   });
 
-  it("filters synthetic PHI out of MCP tool results while passing WA Health SOP results through", async () => {
+  it("hides patient numbers in MCP tool results while passing WA Health SOP results through", async () => {
     const { env, items } = createFakeEnv();
 
     // 1. Non-patient WA Health SOP item in inbox passes through MCP edge_inbox_list untouched
@@ -3079,13 +3098,13 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
     assert.match(passJson.result.content[0].text, /WA Health Clozapine SOP/);
     assert.doesNotMatch(passJson.result.content[0].text, /blocked_patient_store_send_filter/);
 
-    // 2. Synthetic PHI in split object fields of MCP output is blocked by MCP result filter
+    // 2. A labelled patient number already sitting in the inbox is hidden in the MCP result; the rest goes through
     items.set("phi-1", {
       id: "phi-1",
       created_at: new Date().toISOString(),
       source: "api",
       title: "Re: Alex Example",
-      body: "Ref B2345678",
+      body: "UMRN B2345678",
       priority: "normal",
       target: "inbox",
       status: "queued",
@@ -3095,7 +3114,7 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
       remote_id: null,
     });
 
-    const blockResp = await handleMcp(
+    const maskedResp = await handleMcp(
       new Request("https://edge.joshsimpson.me/mcp", {
         method: "POST",
         headers: {
@@ -3111,17 +3130,12 @@ describe("Phase A4: S1a-calibrated store_send patient filter & MCP result filter
       }),
       env,
     );
-    const blockJson = (await blockResp.json()) as { result: { content: Array<{ text: string }> } };
-    const parsedBlocked = JSON.parse(blockJson.result.content[0].text) as {
-      blocked: boolean;
-      reason: string;
-      matched: string[];
-    };
-    assert.equal(parsedBlocked.blocked, true);
-    assert.equal(parsedBlocked.reason, "blocked_patient_store_send_filter");
-    assert.ok(parsedBlocked.matched.includes("read_umrn_and_name"));
-    assert.doesNotMatch(blockJson.result.content[0].text, /Alex Example/);
-    assert.doesNotMatch(blockJson.result.content[0].text, /B2345678/);
+    const maskedJson = (await maskedResp.json()) as { result: { content: Array<{ text: string }> } };
+    const maskedText = maskedJson.result.content[0].text;
+    assert.doesNotMatch(maskedText, /blocked_patient_store_send_filter/);
+    assert.match(maskedText, /Alex Example/);
+    assert.match(maskedText, /\[patient number hidden\]/);
+    assert.doesNotMatch(maskedText, /B2345678/);
   });
 });
 
@@ -3238,7 +3252,7 @@ describe("Lane C hardening: D1 pruning, inbox TTL, /webhooks/cloudflare, opencla
     }
   });
 
-  it("redacts clinical alert name from Telegram and returns 502 when Telegram forwarding fails", async () => {
+  it("hides the patient number in an alert name sent to Telegram and returns 502 when Telegram forwarding fails", async () => {
     const mk = (name: string) =>
       new Request("https://edge.joshsimpson.me/webhooks/cloudflare", {
         method: "POST",
@@ -3256,8 +3270,8 @@ describe("Lane C hardening: D1 pruning, inbox TTL, /webhooks/cloudflare, opencla
       const resp = await handleWebhook(mk("Patient name: John Citizen UMRN A1234567"), env, "cloudflare");
       assert.equal(resp.status, 200);
       assert.equal(calls.length, 1);
-      assert.equal(calls[0], "[CLOUDFLARE] [REDACTED_CLINICAL_POLICY]");
-      assert.doesNotMatch(calls[0], /Citizen|A1234567|John/);
+      assert.match(calls[0], /^\[CLOUDFLARE\] Patient name: John Citizen UMRN \[patient number hidden\]/);
+      assert.doesNotMatch(calls[0], /A1234567/);
 
       globalThis.fetch = async () => new Response("unavailable", { status: 503 });
       const { env: env2 } = createFakeEnv({ OPS_DB: createMemoryD1(), CF_WEBHOOK_AUTH_SECRET: "cf-alert-secret-123" });

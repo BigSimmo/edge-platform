@@ -3,7 +3,7 @@
  * Strict allow-list: unknown keys are dropped, wrong types are refused, numbers are clamped, and no free text is kept
  * beyond short version strings. Pure functions only, so they are safe to unit test.
  */
-import { checkStoreSendPatientData } from "./security";
+import { checkStoreSendPatientData, redactSecrets } from "./security";
 
 export const SLEEP_STATES = ["awake", "sleep_blocked", "sleep_allowed", "unknown"] as const;
 export type SleepState = (typeof SLEEP_STATES)[number];
@@ -67,7 +67,7 @@ export function validateMetrics(raw: unknown): Omit<PcMetrics, "at"> | null {
       const v = ver.trim();
       if (!v || v.length > METRICS_HELPER_VERSION_MAX || !HELPER_VERSION_RE.test(v)) throw new Error("invalid_metrics");
       // Same patient-data filter the note field uses; on a hit the whole metrics object is dropped.
-      if (checkStoreSendPatientData(v).blocked || checkStoreSendPatientData(`${name} ${v}`).blocked) throw new Error("invalid_metrics");
+      if (redactSecrets(v) !== v || checkStoreSendPatientData(v).blocked || checkStoreSendPatientData(`${name} ${v}`).blocked) throw new Error("invalid_metrics");
       helpers[name] = v;
     }
     if (entries.length) out.helpers = helpers;

@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { __proximityForTests as P, checkStoreSendPatientData } from "../src/security.ts";
+import { __proximityForTests as P, strictStoreSendPatientData } from "../src/security.ts";
 
 // All names, numbers and IDs in this file are made up.
 
@@ -161,13 +161,13 @@ describe("proximity checks stay fast on large adversarial input", () => {
       const far = `${fill(c.left, MB / 2)}\n${"x".repeat(300)}\n${fill(c.right, MB / 2 - 302)}`;
       assert.ok(far.length >= MB - 2);
       const t0 = cpuMs();
-      const farResult = checkStoreSendPatientData(far);
+      const farResult = strictStoreSendPatientData(far);
       const farMs = cpuMs() - t0;
       assert.equal(farResult.reasons.includes(c.reason), false, `${c.id}: far apart must not match: [${farResult.reasons.join(", ")}]`);
 
       const near = `${far}\n${"x".repeat(300)}\n${c.nearTail}`;
       const t1 = cpuMs();
-      const nearResult = checkStoreSendPatientData(near);
+      const nearResult = strictStoreSendPatientData(near);
       const nearMs = cpuMs() - t1;
       assert.ok(nearResult.reasons.includes(c.reason), `${c.id}: near pair must block: [${nearResult.reasons.join(", ")}]`);
 

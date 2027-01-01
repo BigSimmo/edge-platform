@@ -104,9 +104,10 @@ describe("changeFromGithubEvent", () => {
     const r = changeFromGithubEvent("pull_request", mergedPr({ title: "rotate key ghp_abcdefghijklmnopqrstuvwxyz0123456789 now" }))!;
     assert.ok(!r.title.includes("ghp_abcdefghijkl"), r.title);
   });
-  it("replaces a patient-looking title with PR #n", () => {
+  it("hides a patient number in a title", () => {
     const r = changeFromGithubEvent("pull_request", mergedPr({ title: "Fix for patient John Smith DOB 01/02/1980 MRN 1234567" }))!;
-    assert.equal(r.title, "PR #7");
+    assert.equal(r.title, "Fix for patient John Smith DOB 01/02/1980 MRN [patient number hidden]");
+    assert.ok(!JSON.stringify(r).includes("1234567"));
   });
   it("truncates to 100 chars", () => {
     assert.equal(changeFromGithubEvent("pull_request", mergedPr({ title: "x".repeat(300) }))!.title.length, 100);

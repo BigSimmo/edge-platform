@@ -1,6 +1,6 @@
 import { verifyOwnerHubAuth } from "./dashboard";
 import { buildCloudSearchAdapters, normaliseSearchArgs, runSearchEverywhere } from "./searchEverywhere";
-import { checkStoreSendPatientData, jsonResponse, parseBoundedJsonObject } from "./security";
+import { checkStoreSendPatientData, jsonResponse, parseBoundedJsonObject, redactSecrets } from "./security";
 import type { Env } from "./types";
 
 const SOURCES = ["clinical_rag", "drive", "notion", "mail_personal"] as const;
@@ -38,6 +38,7 @@ export async function handleHubSearch(request: Request, env: Env): Promise<Respo
     return jsonResponse({ error: "invalid_query" }, 400);
   }
   if (checkStoreSendPatientData(query).blocked) return jsonResponse({ error: "patient_data_refused" }, 422);
+  query = redactSecrets(query);
 
   // Owner checked above. hubOwner opens the private library, so no other route may pass it.
   const { adapters, unavailable, notes } = buildCloudSearchAdapters(env, { hubOwner: true });
