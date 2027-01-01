@@ -175,6 +175,23 @@ export async function keepHeldAlert(env: Env, category: string, safeText: string
   }
 }
 
+/**
+ * The PC's once-a-day count of minor alerts, for information. It arrives as an ordinary check-in, but it isn't an agent or a
+ * job: `listCheckins` leaves it out, so it can't be counted, go stale or raise an alert (the PC may simply be off).
+ */
+export const MINOR_ALERTS_ID = "pc-minor-alerts";
+/** Plain labels with counts and nothing else, so no alert's own text can reach the page. */
+const MINOR_NOTE = /^(?:no minor alerts|\d{1,4} minor alerts?: [a-z][a-z ,'-]{2,70} \(\d{1,4}\)(?:; [a-z][a-z ,'-]{2,70} \(\d{1,4}\))*)$/i;
+async function readMinorAlerts(db: D1Database): Promise<{ at: number; text: string } | null> {
+  try {
+    const row = await db.prepare("SELECT note, last_seen_at FROM agent_checkins WHERE agent = ?").bind(MINOR_ALERTS_ID).first<{ note: string | null; last_seen_at: string }>();
+    const at = Date.parse(row?.last_seen_at ?? "");
+    return row?.note && MINOR_NOTE.test(row.note) && Number.isFinite(at) ? { at, text: row.note } : null;
+  } catch {
+    return null; // No check-in has ever been stored, or the table can't be read: the page says nothing has arrived.
+  }
+}
+
 export async function listAlertSettings(env: Env, nowMs = Date.now()): Promise<Record<string, unknown> | null> {
   const db = await prefsDb(env);
   if (!db) return null;
@@ -200,6 +217,7 @@ export async function listAlertSettings(env: Env, nowMs = Date.now()): Promise<R
       };
     }),
     held: held.map((h) => ({ at: h.at, name: BY_ID.get(h.alert)?.name ?? "Removed alert", text: h.text })),
+    minor: await readMinorAlerts(db),
     changes: log.map((l) => ({ at: l.at, name: BY_ID.get(l.alert)?.name ?? "Removed alert", change: l.change })),
   };
 }

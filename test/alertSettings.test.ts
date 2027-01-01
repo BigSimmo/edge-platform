@@ -5,6 +5,7 @@ import { afterEach, describe, it } from "node:test";
 import worker from "../src/index.ts";
 import { dispatchTelegramAlert } from "../src/alertBudget.ts";
 import { ALERTS, changeAlertSetting, listAlertSettings, reportEndedSilences, serverAlertSettings } from "../src/alertSettings.ts";
+import { listCheckins, recordCheckin, validateCheckin } from "../src/hub.ts";
 import { ALERTS_JS } from "../src/hubAlerts.ts";
 import { DEADMAN_KV_KEY, evaluateCloudDeadManAlarm, sendTelegramAlert } from "../src/monitor.ts";
 import { createDefaultDeps } from "../src/incidents.ts";
@@ -370,5 +371,29 @@ describe("alert settings: review fixes (23 Dec 2026)", () => {
     await changeAlertSetting(env, { alert: "server:telegram", action: "unsilence" }, NOON + 5);
     assert.equal(await reportEndedSilences(env, send, NOON + DAY + 3), 0);
     assert.equal(told.length, 2);
+  });
+});
+
+describe("minor PC alerts", () => {
+  const post = (env: Env, note: string, at = NOON) => recordCheckin(env, validateCheckin({ agent: "pc-minor-alerts", kind: "timer", host: "windows-pc", status: "ok", interval_min: 1440, note }), at);
+  it("shows the day's counts, and never as an agent or a late job", async () => {
+    const env = makeEnv();
+    assert.equal((await listAlertSettings(env, NOON))!.minor, null, "nothing has arrived yet");
+    const note = "14 minor alerts: PC disk space is getting low (3); Hermes Cloud had a background job problem (11)";
+    await post(env, note);
+    assert.deepEqual((await listAlertSettings(env, NOON))!.minor, { at: NOON, text: note });
+    await recordCheckin(env, validateCheckin({ agent: "other-job", kind: "timer", status: "ok", interval_min: 60 }), NOON);
+    for (const includeRetiredProof of [false, true]) {
+      assert.deepEqual((await listCheckins(env, NOON + 30 * DAY, { includeRetiredProof }))!.map((c) => c.agent), ["other-job"], "a PC that is off raises nothing");
+    }
+    await post(env, "No minor alerts", NOON + DAY);
+    assert.deepEqual((await listAlertSettings(env, NOON + DAY))!.minor, { at: NOON + DAY, text: "No minor alerts" });
+  });
+  it("shows nothing that isn't plain labels and counts", async () => {
+    const env = makeEnv();
+    for (const note of ["Backup failed at C:\\x", "2 minor alerts: see https://example.com (2)", "2 minor alerts: disk low", "1 minor alert: disk low (1); and then some free text", "3 minor alerts: code 12345 (3)"]) {
+      await post(env, note);
+      assert.equal((await listAlertSettings(env, NOON))!.minor, null, note);
+    }
   });
 });
