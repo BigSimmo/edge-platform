@@ -1,4 +1,3 @@
-import { TEST_PLAIN_TARGETS } from "./plain-targets.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
@@ -46,7 +45,7 @@ function setup(bots: Record<string, string> = { [BOT]: "hermes-cloud" }) {
   const db = new DatabaseSync(":memory:");
   const env: NotaryEnv = {
     OPS_DB: d1(db), NOTARY_SIGNING_KEY: seed.toString("base64"), NOTARY_KEY_ID: "notary-test",
-    NOTARY_BOTS: JSON.stringify(bots), NOTARY_OWNER_TELEGRAM_IDS: String(OWNER), NOTARY_YES_WITHOUT_REPLY: TEST_PLAIN_TARGETS,
+    NOTARY_BOTS: JSON.stringify(bots), NOTARY_OWNER_TELEGRAM_IDS: String(OWNER), NOTARY_YES_WITHOUT_REPLY: "on",
   };
   let nextReply: unknown = { ok: true, result: [] };
   const calls: string[] = [];

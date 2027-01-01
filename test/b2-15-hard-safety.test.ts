@@ -1,4 +1,3 @@
-import { TEST_PLAIN_TARGETS } from "./plain-targets.ts";
 import assert from "node:assert/strict";
 import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -459,7 +458,7 @@ describe("B2-15 hard-safety suite", () => {
       NOTARY_KEY_ID: "notary-b2-15",
       NOTARY_BOTS: JSON.stringify({ [BOT]: "hermes-cloud" }),
       NOTARY_OWNER_TELEGRAM_IDS: "5550001",
-      NOTARY_YES_WITHOUT_REPLY: TEST_PLAIN_TARGETS,
+      NOTARY_YES_WITHOUT_REPLY: "on",
     };
     const origFetch = globalThis.fetch;
     try {
