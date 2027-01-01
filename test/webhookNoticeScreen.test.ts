@@ -97,15 +97,18 @@ function fixture(overrides: Record<string, unknown> = {}) {
     },
   } as unknown as DurableObjectState, env);
 
+  let inFlight = 0;
+  let real = { fetch: globalThis.fetch, log: console.log };
   async function post(source: string, body: unknown, headers: Record<string, string> = {}) {
     const payload = JSON.stringify(body);
-    const originalFetch = globalThis.fetch;
-    const originalLog = console.log;
-    globalThis.fetch = async (_url, init) => {
-      sent.push(String(JSON.parse(String(init?.body || "{}")).text));
-      return Response.json({ ok: true, result: { message_id: 1 } });
-    };
-    console.log = (...args: unknown[]) => { logs.push(args.join(" ")); };
+    if (!inFlight++) { // notices can overlap, so the stand-ins stay until the last one finishes
+      real = { fetch: globalThis.fetch, log: console.log };
+      globalThis.fetch = async (_url, init) => {
+        sent.push(String(JSON.parse(String(init?.body || "{}")).text));
+        return Response.json({ ok: true, result: { message_id: 1 } });
+      };
+      console.log = (...args: unknown[]) => { logs.push(args.join(" ")); };
+    }
     try {
       const response = await handleWebhook(new Request(`https://edge.example/webhooks/${source}`, {
         method: "POST",
@@ -118,8 +121,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
       }), env, source);
       return { status: response.status, json: (await response.json()) as any };
     } finally {
-      globalThis.fetch = originalFetch;
-      console.log = originalLog;
+      if (!--inFlight) { globalThis.fetch = real.fetch; console.log = real.log; }
     }
   }
   const everything = (json?: unknown) => JSON.stringify({ hub: dump(hubDb), ops: dump(opsDb), kv: [...kv], queued, sent, prompts, logs, json });
