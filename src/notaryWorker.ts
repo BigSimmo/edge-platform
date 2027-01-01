@@ -239,7 +239,7 @@ async function confirmShown(db: D1Database, botId: string, msg: TgMessage, recId
   let sent: TgMessage | void;
   try {
     sent = await tell(String(msg.chat.id), Number(row.message_id),
-      "I'm reading your yes as the answer to this question. It counts only if the question hasn't changed since. Not what you meant? Send \"no\" within ten minutes.");
+      "I'm reading your yes as the answer to this question. It counts only if the question hasn't changed since. Not what you meant? Send \"no\" to take it back.");
   } catch {
     // Not confirmed, so nothing is signed. A later fetch of the same update may try again.
     await db.prepare("DELETE FROM notary_told WHERE bot_id = ? AND note_id = ?").bind(botId, noteId).run();
@@ -421,16 +421,14 @@ async function revoke(db: D1Database, botId: string, recId: string, code: string
   if (gone?.meta?.changes) await logEvent(db, botId, code, nowMs);
 }
 
-// A stop typed without Reply withdraws only approvals he gave in the ten minutes before it. A yes the agent collected
-// late counts from when it was collected, so a stop sent while it was still waiting withdraws it too.
-export const STOP_WINDOW_MS = 10 * 60_000;
-export function stopReaches(record: { said_at?: unknown; issued_at?: unknown } | null, stopAtMs: number): boolean {
-  const said = Date.parse(String(record?.said_at ?? "")), issued = Date.parse(String(record?.issued_at ?? ""));
-  return said <= stopAtMs && stopAtMs < Math.max(said, issued || 0) + STOP_WINDOW_MS;
+// A stop typed without Reply withdraws every approval he gave before it, for as long as that approval lasts (up to 24 hours).
+// It was the last ten minutes until yeses lasted longer than that. One he sent before the yes withdraws nothing.
+export function stopReaches(record: { said_at?: unknown } | null, stopAtMs: number): boolean {
+  return Date.parse(String(record?.said_at ?? "")) <= stopAtMs;
 }
-const WITHDRAWN_NOTE = "\u21a9\ufe0f Withdrawn. Your yes from just now no longer approves anything. Please have the agent ask you again.";
+const WITHDRAWN_NOTE = "\u21a9\ufe0f Withdrawn. Your earlier yes in this chat no longer approves anything. Anything already done isn't undone. Please have the agent ask you again.";
 
-/** "no wait" typed without Reply: withdraw his approvals in this chat from the last ten minutes, and tell him once. */
+/** "no wait" typed without Reply: withdraw every approval of his still in force in this chat, and tell him once. */
 async function stopRecent(db: D1Database, botId: string, chatId: string, msg: TgMessage, nowMs: number, notices: Notice[],
                           tell?: TellOwner): Promise<boolean> {
   // An edit is said when he edits it.
@@ -440,13 +438,13 @@ async function stopRecent(db: D1Database, botId: string, chatId: string, msg: Tg
   if (forwarded || msg.via_bot || msg?.from?.is_bot || msg.sender_business_bot || msg.business_connection_id) return false;
   if (!Number.isFinite(sentAtMs) || !meansStop(typeof msg?.text === "string" ? msg.text : "")) return false;
   const rows = (await db.prepare(`SELECT n.record_id AS record_id, a.record_json AS record_json FROM notary_asks n
-      JOIN approvals a ON a.id = n.record_id WHERE n.bot_id = ? AND n.chat_id = ? AND n.status = 'used'`)
-    .bind(botId, chatId).all<{ record_id: string; record_json: string }>()).results ?? [];
-  const recent = rows.filter((r) => {
+      JOIN approvals a ON a.id = n.record_id WHERE n.bot_id = ? AND n.chat_id = ? AND n.status = 'used'
+      AND a.expires_at_us > ?`).bind(botId, chatId, nowMs * 1000).all<{ record_id: string; record_json: string }>()).results ?? [];
+  const live = rows.filter((r) => {
     try { return stopReaches(JSON.parse(r.record_json), sentAtMs); } catch { return false; /* unreadable: leave it */ }
   });
-  if (!recent.length) return false;
-  for (const r of recent) await revoke(db, botId, r.record_id, "revoked-by-stop", nowMs);
+  if (!live.length) return false;
+  for (const r of live) await revoke(db, botId, r.record_id, "revoked-by-stop", nowMs);
   const noteId = `${await recordIdFor(botId, chatId, Number(msg.message_id))}:stop`;
   notices.push(async () => {
     if (!tell || msg?.chat?.type !== "private" || chatId !== String(msg?.from?.id ?? "")) return;

@@ -648,7 +648,7 @@ it("a thank-you after the yes withdraws nothing, and courtesy stays narrow (revi
   assert.equal(result("ship it", "push-reset", "Push the reset of PR 12?"), "refused");
 });
 
-it("a stop typed without Reply withdraws his yes from the last ten minutes (Josh, 26 Dec 2026)", async (t) => {
+it("a stop typed without Reply withdraws his yes for as long as it lasts", async (t) => {
   t.mock.method(Date, "now", () => NOW_MS);
   const owner = Number(MATRIX.synthetic_owner_id);
   const bot = "1111111";
@@ -706,7 +706,8 @@ it("a stop typed without Reply withdraws his yes from the last ten minutes (Josh
     };
     for (const s of ["no wait", "No, wait!", "wait", "stop", "hold on", "don't merge", "dont merge it", "do not merge",
       "I changed my mind", "actually no", "cancel that", "nvm", "\u{1F44E}", "hang on a sec", "please stop", "pls don't",
-      "actually wait", "oh wait", "on second thought no", "pause", "roll it back", "withdraw that", "wrong PR", "not now"]) {
+      "actually wait", "oh wait", "on second thought no", "pause", "roll it back", "withdraw that", "wrong PR", "not now",
+      "no thanks", "No thank you.", "definitely not", "absolutely not!", "of course not", "no way", "thanks but no", "forget it"]) {
       const r = await run(s);
       assert.equal(r.before, 1, s);
       assert.equal(r.after, 0, s);
@@ -715,12 +716,16 @@ it("a stop typed without Reply withdraws his yes from the last ten minutes (Josh
     // Everyday chat that isn't a stop leaves the yes alone, and says nothing.
     for (const s of ["no worries", "no problem, thanks", "thanks", "ok", "great", "sounds good", "no need to ask again", "noted",
       "wait for CI then merge", "no, go ahead", "never mind, merge it", "don't forget to merge it", "don't worry", "no issues",
-      "no thanks", "hold on, yes merge", "wait, that's fine", "nah all good", "no objections", "stop asking, just merge"]) {
+      "no thanks needed", "definitely not a problem", "no thanks, go ahead", "hold on, yes merge", "wait, that's fine", "nah all good", "no objections", "stop asking, just merge"]) {
       const r = await run(s);
       assert.deepEqual([r.before, r.after, r.told], [1, 1, 0], s);
     }
-    // Only a yes from the last ten minutes, and only one he gave before the stop.
-    assert.equal((await run("no wait", { yesAgoS: 11 * 60, stopAgoS: 30 })).after, 1);
+    // However long ago the yes was, while it lasts, but only one he gave before the stop.
+    assert.equal((await run("no wait", { yesAgoS: 11 * 60, stopAgoS: 30 })).after, 0);
+    assert.deepEqual(await run("stop", { yesAgoS: 23 * 3600, stopAgoS: 30 }), { before: 1, after: 0, told: 1 });
+    assert.equal((await run("stop", { yesAgoS: 23 * 3600, stopAgoS: 24 * 3600 })).after, 1);
+    // Once the yes has run out, there is nothing to withdraw and nothing to tell him.
+    assert.equal((await run("stop", { yesAgoS: 25 * 3600, stopAgoS: 30 })).told, 0);
     assert.equal((await run("no wait", { yesAgoS: 9 * 60, stopAgoS: 30 })).after, 0);
     // A forwarded "no" is not his stop. A stop sent as a Reply to the agent's other message is.
     assert.equal((await run("no", { extra: { forward_origin: { type: "user" } } })).after, 1);
@@ -742,5 +747,7 @@ it("a stop typed without Reply withdraws his yes from the last ten minutes (Josh
     "cancel my 3pm", "pause the music", "stop by later", "nvm found it", "wrong chat sorry", "wait, why?", "hold on, what PR is this?",
     "go ahead, no rush", "no wait, yes merge it", "wait, actually fine", "Yes, no need to wait", "Go ahead, don't wait for me",
     "Thanks, wait for CI then merge", "yes but wait for CI", "no, go for it", "nope, go for it", "no, do it", "No, that's right",
-    "no that's correct", "No, I don't mind, go ahead", "no I don't mind"]) assert.ok(!meansStop(s), s);
+    "no that's correct", "No, I don't mind, go ahead", "no I don't mind",
+    "No, no need to wait, thanks", "No, don't wait please", "nope, don't stop thanks", "no, no need to hold, mate", "No, don't wait",
+    "no, don't stop", "no no, don't wait"]) assert.ok(!meansStop(s), s);
 });

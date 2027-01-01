@@ -785,6 +785,8 @@ const NOT_STOP_RE = new RegExp(String.raw`^(?:no+ (?:worries|worry|problem|probl
   String.raw`|(?:no+|nope|nah)(?: that s| thats)? (?:it|all)\b|nope all good|nah (?:all good|it s fine|fine|that s fine)|no thanks needed|wait (?:for|until|till)\b` +
   String.raw`|(?:don t|dont|do not) (?:worry|forget|bother|ask|wait|stop|cancel|hesitate|hold|need)|stop asking|stop by|undo the revert|not bad|not a problem|nothing else` +
   String.raw`|(?:cancel|pause|stop|hold) (?:my|by)\b|(?:nvm|never ?mind) (?:found|figured|got|sorted|all good|i got)|wrong (?:chat|person|window|thread))`);
+// A plain refusal that is the whole message ("no thanks", "definitely not"). With anything after it, the rules below decide.
+const PLAIN_NO_RE = /^(?:thanks but )?(?:(?:no+|nope|nah+) (?:thanks|thank you|thankyou|way|chance)|(?:hell|god) no+|(?:definitely|absolutely|certainly|of course|probably|better|rather|maybe|actually|sorry) not|not (?:any ?more|a chance|happening)|no+|forget (?:it|that|about it))(?: (?:mate|please|sorry|thanks|thank you))*$/;
 // "cancel the meeting" or "pause the music" is an errand; "cancel the merge" is a stop.
 const ERRAND_RE = /^(?:cancel|pause|stop|hold|halt) the (?!merge|deploy|deployment|release|push|pr\b|build|rollout|change|upgrade|restart|delete|send|approval|job|run\b)\w+/;
 // A go-ahead he negates ("don't merge it", "not fine") is no go-ahead.
@@ -816,9 +818,14 @@ export function meansStop(text: string): boolean {
   // A thumbs-down or other "no" sign sent on its own is a stop too.
   if (!n0) return NEG_EMOJI_RE.test(raw);
   // "no need to wait", "don't wait for me" and "wait for CI" anywhere are not stops.
-  const n = n0.replace(/\byeah nah\b/g, "nah").replace(/\bnever ?mind\b/g, "nvm").replace(STOP_FILLER_RE, "")
+  const whole = n0.replace(/\byeah nah\b/g, "nah").replace(/\bnever ?mind\b/g, "nvm").replace(STOP_FILLER_RE, "").trim();
+  if (PLAIN_NO_RE.test(whole)) return true;
+  const n = whole
     .replace(/\b(?:no need to|don t|dont|do not|needn t) (?:wait|stop|hold|pause)\b|\bwait (?:for|until|till)\b/g, " ")
     .replace(/\b(?:i )?(?:don t|dont|do not) mind\b/g, " nomind ").replace(/\s+/g, " ").trim();
+  // "No, don't wait" tells the agent to carry on: a "no" left over once that is cut is not a stop.
+  if (/\b(?:no need to|don t|dont|do not|needn t) (?:wait|stop|hold|pause)\b/.test(whole)
+    && /^(?:(?:no+|nope|nah+|mate|please|sorry|thanks|thank you)\s*)+$/.test(n)) return false;
   if (!n || NOT_STOP_RE.test(n) || ERRAND_RE.test(n)) return false;
   // A "no" with more after it is a stop only when the rest says stop too: "no", "no wait" and "no, not yet" are,
   // "no, go for it", "no, that's right" and "no, I don't mind" are not.
