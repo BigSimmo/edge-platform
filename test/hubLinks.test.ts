@@ -135,6 +135,11 @@ it("keeps the last good work headings through busy, partial and failed reads, fo
   t.mock.timers.tick(86_400_000);
   assert.deepEqual(personalControls.get("mail").workStatus.children.map((p: any) => p.t), ["Headings expired · select Refresh above."]);
 
+  // Signed out or stopped: the Hub's own refusal clears them, and they don't come back.
+  await read(ok(["Ward list"]));
+  assert.equal(await read(new Error("HTTP 401")), "Unavailable");
+  assert.equal(await read({ state: "pc_off" }), "PC offline");
+
   // A mailbox that is always partial still keeps its rows; switching work mail off clears them.
   await read(ok(["Handover"], { partial: true }));
   assert.match(await read({ state: "pc_off" }), /Handover/);

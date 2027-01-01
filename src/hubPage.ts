@@ -658,8 +658,10 @@ const makePersonalControls=id=>{
       const data=await getJ('/hub-api/'+({cal:'my-week?days=7',todoist:'todos',mail:'mail'})[id],16000);
       status.replaceChildren(...personalLines(id,data).map(t=>h('p',{t})));
       showWork(data?.work);
-    }catch{
+    }catch(e){
       status.textContent='Unavailable · check your Hub sign-in or open the source app.';
+      // The Hub itself refused (signed out, or stopped): show no work headings. Only a slow or lost connection keeps them.
+      if(/^HTTP /.test(e?.message||''))kept=null;
       showWork({state:'unavailable'});
     }finally{button.disabled=false}
   });
