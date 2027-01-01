@@ -60,15 +60,23 @@ describe("new systems", () => {
     assert.deepEqual([(await one(env)).category, (await one(env, "no-heading")).category], ["Clinical and law", "Other"]);
     await assert.rejects(put(env, item({ category: "Misc" })), /must be one of/);
   });
-  it("shows a change an agent must make as waiting until that agent reports it, and refuses a stale report", async () => {
+  it("shows a change an agent must make as waiting until that agent reports it, whatever he taps meanwhile", async () => {
     const env = makeEnv();
     await put(env, item({ id: "referral-tracker", name: "Referral tracker", kind: "agent", state: "off" }));
     assert.equal((await one(env, "referral-tracker")).waiting, false);
     await hub(env, { id: "referral-tracker", state: "on" });
     assert.deepEqual([(await one(env, "referral-tracker")).waiting, (await one(env, "referral-tracker")).actual], [true, "off"]);
-    await assert.rejects(op(env, { op: "applied", id: "referral-tracker", state: "off" }), /not recorded/);
     await op(env, { op: "applied", id: "referral-tracker", state: "on" });
     assert.equal((await one(env, "referral-tracker")).waiting, false);
+    // He taps Off, On, then Off while an agent is still turning it on: the late report must show as waiting, never as off.
+    await op(env, { op: "applied", id: "referral-tracker", state: "off" });
+    await hub(env, { id: "referral-tracker", state: "off" });
+    assert.equal((await op(env, { op: "applied", id: "referral-tracker", state: "on" })).want, "off");
+    assert.deepEqual([(await one(env, "referral-tracker")).waiting, (await one(env, "referral-tracker")).actual], [true, "on"]);
+    await op(env, { op: "applied", id: "referral-tracker", state: "off" });
+    await op(env, { op: "close", id: "referral-tracker" });
+    await put(env, item({ id: "referral-tracker", name: "Referral tracker", kind: "agent", state: "on" }));
+    assert.deepEqual([(await one(env, "referral-tracker")).waiting, (await one(env, "referral-tracker")).actual], [true, "on"], "set up again running while he wants it off");
     await assert.rejects(op(env, { op: "start", id: "referral-tracker" }), /no open system/);
   });
   it("keeps the switch to his own sign-in, and shows him when an agent used it on his words", async () => {

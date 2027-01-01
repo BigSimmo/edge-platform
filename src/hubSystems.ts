@@ -139,7 +139,7 @@ export const isSystemsItem = (args: Record<string, unknown>): boolean => args.so
  * Agents' side. The item's body is JSON:
  * - {op:"start", id}: a "self" system asks this first in every run. {go:false} means stop now. An unknown id is an error, never a yes.
  * - {op:"list"}: everything, with `waiting: true` where an agent still has to make his change.
- * - {op:"applied", id, state}: the change was made and checked. Refused if he has changed his mind since.
+ * - {op:"applied", id, state}: what is true now, after checking. If he has changed his mind since, the reply says so and it stays waiting.
  * - {op:"switch", id, state, because}: only when Josh said so in chat; `because` is shown to him.
  * - {op:"put", items:[{id, kind, category, name, what, when, off_means, state, made?, temporary?, review?, link?}]}: add or reword. `state` counts only the first time.
  * - {op:"close", id}: take it off the list. It does not stop anything by itself.
@@ -157,10 +157,12 @@ export async function systemsOp(env: Env, raw: string, nowMs = Date.now()): Prom
     return { ok: true, id, go: r.want === "on" };
   }
   if (body.op === "applied") {
-    if (!isState(body.state)) throw new SystemsError("systems: state must be on or off");
-    const r = await db.prepare("UPDATE new_systems SET actual = ?, actual_at = ? WHERE id = ? AND kind = 'agent' AND want = ? AND closed_at IS NULL").bind(body.state, nowMs, idOf(body.id), body.state).run();
-    if (!r.meta.changes) throw new SystemsError("systems: not recorded. Josh now wants the other setting, or this system isn't on the list. Read the list again");
-    return { ok: true, id: body.id, state: body.state };
+    // What is really true is always recorded, even when he has changed his mind since: the page then says waiting, and the reply says what he wants now.
+    if (!isState(body.state)) throw bad("state", "must be on or off");
+    const id = idOf(body.id);
+    const r = await db.prepare("UPDATE new_systems SET actual = ?, actual_at = ? WHERE id = ? AND kind = 'agent' AND closed_at IS NULL RETURNING want").bind(body.state, nowMs, id).first<{ want: State }>();
+    if (!r) throw new SystemsError("systems: no open system with that id that an agent switches");
+    return r.want === body.state ? { ok: true, id, state: body.state } : { ok: true, id, state: body.state, waiting: true, want: r.want, next: `He now wants it ${r.want}. Make that change, check it, and report again.` };
   }
   if (body.op === "switch") {
     await setWant(db, idOf(body.id), body.state, "an agent, as you asked", words("because", body.because, 160, true), nowMs);
@@ -184,7 +186,8 @@ export async function systemsOp(env: Env, raw: string, nowMs = Date.now()): Prom
   if (old.size + items.filter((i) => !old.has(i.id)).length > MAX_OPEN) throw new SystemsError("systems: the list is full, close something first");
   // One that was closed and comes back keeps the setting he last chose.
   await db.batch(items.map(({ id, kind, state, card }) => db.prepare(`INSERT INTO new_systems (id, kind, card, put_at, want, want_at, actual, actual_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, card = excluded.card, put_at = excluded.put_at, closed_at = NULL`)
+    ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, card = excluded.card, put_at = excluded.put_at,
+    actual = CASE WHEN closed_at IS NULL THEN actual ELSE excluded.actual END, actual_at = CASE WHEN closed_at IS NULL THEN actual_at ELSE excluded.actual_at END, closed_at = NULL`)
     .bind(id, kind, JSON.stringify(card), nowMs, state, nowMs, kind === "agent" ? state : null, kind === "agent" ? nowMs : null)));
   return { ok: true, saved: items.length };
 }
