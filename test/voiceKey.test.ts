@@ -62,7 +62,8 @@ async function post(env: Env, path: string, key: string, body: unknown, headers:
 
 describe("voice-only key", () => {
   const AI = { run: async (model: string) => (model.includes("whisper") ? { text: "Buy a new kettle" } : { response: "" }) };
-  const note = { audio_base64: "AAAA" };
+  const note = { text: "Buy a new kettle" };
+  const recording = { audio_base64: "AAAA" };
   it("saves a voice note and opens nothing else", async () => {
     const { env, rows } = setup({ AI });
     assert.equal((await post(env, "/api/voice-note", VOICE, note)).status, 202);
@@ -78,7 +79,7 @@ describe("voice-only key", () => {
     assert.equal((await post(off(undefined), "/api/voice-note", VOICE, note)).status, 401);
     assert.equal((await post(off("not json"), "/api/voice-note", VOICE, note)).status, 401);
     assert.equal((await post(off(JSON.stringify({ a: sha(VOICE), b: sha(VOICE) })), "/api/voice-note", VOICE, note)).status, 401);
-    assert.equal((await post(off(undefined), "/api/voice-note", SHARED, note)).status, 202);
+    assert.equal((await post(off(undefined), "/api/voice-note", SHARED, recording)).status, 202);
   });
   it("can't create an agent task or an urgent item, whatever the request says", async () => {
     let queued = 0;
@@ -88,13 +89,29 @@ describe("voice-only key", () => {
     assert.equal(queued, 0);
     assert.deepEqual([rows()[0].target, rows()[0].priority], ["inbox", "normal"]);
   });
-  it("stops at 20 notes an hour, before any AI call", async () => {
+  it("takes text only from the phone: no recording is accepted and no AI model is called", async () => {
     let calls = 0;
-    const { env } = setup({ AI: { run: async (m: string) => { calls++; return AI.run(m); } } });
+    const { env, rows } = setup({ AI: { run: async (m: string) => { calls++; return AI.run(m); } } });
+    const sent = await post(env, "/api/voice-note", VOICE, note);
+    assert.equal(sent.status, 202);
+    assert.equal(sent.body.structured.title, "Buy a new kettle");
+    assert.equal((await post(env, "/api/voice-note", VOICE, recording)).body.error, "text_only");
+    assert.equal((await post(env, "/api/voice-note", VOICE, recording, { "content-type": "audio/m4a" })).body.error, "text_only");
+    for (const bad of [{ text: " " }, { text: 7 }, { ...note, ...recording }]) assert.equal((await post(env, "/api/voice-note", VOICE, bad)).status, 400);
+    assert.equal((await post(env, "/api/voice-note", VOICE, { text: "a".repeat(3501) })).status, 413);
+    const blocked = await post(env, "/api/voice-note", VOICE, { text: "Patient Jane Citizen UMRN A1234567" });
+    assert.deepEqual([blocked.status, blocked.body.error], [400, "blocked_clinical_policy"]);
+    assert.equal(calls, 0);
+    assert.equal(rows().length, 1);
+  });
+  it("saves a typed note when no AI is connected", async () => {
+    assert.equal((await post(setup().env, "/api/voice-note", VOICE, note)).status, 202);
+  });
+  it("stops at 20 notes an hour", async () => {
+    const { env, rows } = setup({ AI });
     for (let i = 0; i < 20; i++) assert.equal((await post(env, "/api/voice-note", VOICE, note)).status, 202);
-    const before = calls;
     assert.equal((await post(env, "/api/voice-note", VOICE, note)).status, 429);
-    assert.equal(calls, before);
+    assert.equal(rows().length, 20);
   });
   it("saves nothing while the stop state can't be read", async () => {
     const { env, rows } = setup({ AI });

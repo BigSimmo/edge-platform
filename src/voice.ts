@@ -15,6 +15,7 @@ const WHISPER_MODEL = "@cf/openai/whisper-large-v3-turbo";
 const STRUCTURE_MODEL = "@cf/ibm-granite/granite-4.0-h-micro";
 const MAX_AUDIO_BYTES = 8 * 1024 * 1024; // 8 MiB raw audio / ~10.7 MiB base64 JSON
 const STRUCTURE_TIMEOUT_MS = 5000;
+const MAX_NOTE_TEXT_CHARS = 3500;
 const VALID_PRIORITIES = new Set<IntakeMessage["priority"]>(["low", "normal", "high", "critical"]);
 
 function uint8ArrayToBase64(bytes: Uint8Array): string {
@@ -218,18 +219,32 @@ export async function transcribeAndStructureVoice(
   };
 }
 
+/** A note the phone has already typed up. Same policy check as a transcript; no AI model sees it. */
+function checkTypedNote(text: string, priorityHint?: IntakeMessage["priority"]): VoiceTranscribeResult {
+  if (matchesClinicalPolicy(text)) {
+    return {
+      ok: false,
+      status: 400,
+      error: "blocked_clinical_policy",
+      detail: "Blocked by WA Health / clinical privacy policy",
+    };
+  }
+  return { ok: true, transcript: redactSecrets(text), structured: deterministicStructure(text, priorityHint) };
+}
+
 /**
  * Auth-gated 1-tap iPhone voice-to-task endpoint using Workers AI Whisper + clinical policy block.
  */
 export async function handleVoiceNote(request: Request, env: Env, url: URL, options: { phoneOnly?: boolean } = {}): Promise<Response> {
   const blocked = await checkEstopHttpGate(env); // before any paid AI call
   if (blocked) return blocked;
-  if (!env.AI || typeof env.AI.run !== "function") {
-    return jsonResponse({ error: "ai_binding_unavailable", detail: "Workers AI binding is not configured" }, 503);
-  }
 
   const ct = (request.headers.get("content-type") || "").toLowerCase();
   let audioInput: Uint8Array | string = "";
+  let typedNote: string | null = null;
+  // The phone types its own notes (Shortcuts "Dictate Text"), so its key accepts text only.
+  const textOnly = () =>
+    jsonResponse({ error: "text_only", detail: "Send the note as text. Recordings are not accepted from the phone." }, 415);
   let target: "inbox" | "paperclip" = url.searchParams.get("target") === "paperclip" ? "paperclip" : "inbox";
   const queryPri = (url.searchParams.get("priority") || "").trim().toLowerCase();
   let priorityHint: IntakeMessage["priority"] | undefined = VALID_PRIORITIES.has(queryPri as IntakeMessage["priority"])
@@ -243,12 +258,23 @@ export async function handleVoiceNote(request: Request, env: Env, url: URL, opti
       if (!body) {
         return jsonResponse({ error: "invalid_request", detail: "Valid JSON object required" }, 400);
       }
+      if (body.text !== undefined) {
+        if (typeof body.text !== "string" || !body.text.trim() || body.audio_base64 !== undefined) {
+          return jsonResponse({ error: "invalid_request", detail: "Send text on its own, and not empty" }, 400);
+        }
+        typedNote = body.text.trim();
+        if (typedNote.length > MAX_NOTE_TEXT_CHARS) {
+          return jsonResponse({ error: "payload_too_large", detail: `Notes are limited to ${MAX_NOTE_TEXT_CHARS} characters` }, 413);
+        }
+      } else if (options.phoneOnly) {
+        return textOnly();
+      }
       const rawB64 = typeof body.audio_base64 === "string" ? body.audio_base64.trim() : "";
-      if (!rawB64) {
+      if (typedNote === null && !rawB64) {
         return jsonResponse({ error: "invalid_request", detail: "audio_base64 is required" }, 400);
       }
       const stripped = rawB64.replace(/^data:audio\/[a-z0-9.+-]+;base64,/i, "").replace(/\s+/g, "");
-      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(stripped) || stripped.length % 4 !== 0) {
+      if (typedNote === null && (!/^[A-Za-z0-9+/]+={0,2}$/.test(stripped) || stripped.length % 4 !== 0)) {
         return jsonResponse({ error: "invalid_request", detail: "audio_base64 must be valid base64" }, 400);
       }
       audioInput = stripped;
@@ -262,6 +288,7 @@ export async function handleVoiceNote(request: Request, env: Env, url: URL, opti
         deliverAsync = true;
       }
     } else if (ct.startsWith("audio/") || ct.includes("octet-stream") || !ct) {
+      if (options.phoneOnly) return textOnly();
       const bytes = await readBoundedBytes(request, MAX_AUDIO_BYTES);
       if (bytes.byteLength === 0) {
         return jsonResponse({ error: "invalid_request", detail: "Audio body cannot be empty" }, 400);
@@ -290,7 +317,10 @@ export async function handleVoiceNote(request: Request, env: Env, url: URL, opti
     }
   }
 
-  const processed = await transcribeAndStructureVoice(env, audioInput, priorityHint);
+  const processed =
+    typedNote !== null
+      ? checkTypedNote(typedNote, priorityHint)
+      : await transcribeAndStructureVoice(env, audioInput, priorityHint);
   if (!processed.ok) {
     return jsonResponse({ error: processed.error, detail: processed.detail }, processed.status);
   }
