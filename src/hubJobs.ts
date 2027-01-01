@@ -247,7 +247,7 @@ export function joinJobs(directories: { at: number | null; rows: DirectoryRow[] 
     const last = useOwn ? time(c?.last) ?? row?.last ?? null : row!.last;
     const when = clean(c?.when, 60) ?? (row ? scheduleWords(row.schedule) : null);
     // Switching a job off or on is a dated reading too, even when the catalogue gives no result with it.
-    const ownNewer = useOwn || (ownAt !== null && at !== null && ownAt > at);
+    const ownNewer = !row || (ownAt !== null && (at === null || ownAt > at));
     const off = ownNewer && typeof c?.off === "boolean" ? c.off : row?.off ?? c?.off === true;
     const gap = usualGapMs(when);
     out.push({
