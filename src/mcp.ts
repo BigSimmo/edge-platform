@@ -168,7 +168,7 @@ const MCP_TOOLS = [
           enum: ["low", "normal", "high", "critical"],
           description: "Item priority (default: normal)",
         },
-        source: { type: "string", description: "Source label (default: mcp). 'today' puts a question on Josh's Today list or reads his answers: body is JSON with op ask (id, title, why, yes_means, agent, link?, typed?, urgent?), list, take, close or filed." },
+        source: { type: "string", description: "Source label (default: mcp). 'today' puts a question on Josh's Today list or reads his answers: body is JSON with op ask (id, title, why, yes_means, agent, typed, link?, urgent?), list, take, close or filed." },
       },
       required: ["title", "body"],
       additionalProperties: false,

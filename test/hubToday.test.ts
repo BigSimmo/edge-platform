@@ -38,7 +38,7 @@ function spy(reply: (url: string) => Response = () => Response.json({ ok: true, 
   return calls;
 }
 const ask = (env: Env, over: object = {}, nowMs = at("06:00")) =>
-  todayAgentOp(env, JSON.stringify({ op: "ask", id: "test-item", title: "Move the newsletter day?", why: "It clashes with a shift.", yes_means: "It moves to Friday.", agent: "Claude", ...over }), nowMs) as Promise<any>;
+  todayAgentOp(env, JSON.stringify({ op: "ask", id: "test-item", title: "Move the newsletter day?", why: "It clashes with a shift.", yes_means: "It moves to Friday.", agent: "Claude", typed: false, ...over }), nowMs) as Promise<any>;
 const op = (env: Env, o: string, id: string, nowMs = at("09:00"), more: object = {}) => todayAgentOp(env, JSON.stringify({ op: o, id, ...more }), nowMs) as Promise<any>;
 const today = (env: Env, nowMs = at("08:00")) => listToday(env, nowMs) as Promise<any>;
 
@@ -56,7 +56,8 @@ describe("today: questions", () => {
     await assert.rejects(answerAsk(env, { id: item.id, version: item.version, answer: "no" }, at("09:01")), /already_picked_up/);
     assert.equal((await op(env, "close", "test-item")).ok, true);
     assert.equal((await today(env)).answered.length, 0);
-    assert.equal((await ask(env)).state, "closed");
+    const again = await ask(env);
+    assert.deepEqual([again.state, again.answer], ["closed", null]);
   });
 
   it("new wording clears the answer and refuses one given to the old wording", async () => {
@@ -80,8 +81,16 @@ describe("today: questions", () => {
       await assert.rejects(answerAsk(env, { id: item.id, version: item.version, answer: "yes" }), /needs_typed_words/);
       await answerAsk(env, { id: item.id, version: item.version, answer: "no" }, at("08:00"));
     }
-    for (const t of ["Approve the clinical pages going live?", "Sign off the lithium page", "Change the patient filter", "Test the emergency stop", "Permanently delete 17 tables", "Delete the old logs for good", "Wipe the disk", "Put the library live"]) assert.ok(needsTypedWords(t), t);
+    for (const t of ["Approve the clinical pages going live?", "Sign off the lithium page", "Change the patient filter", "Test the emergency stop", "Permanently delete 17 tables", "Delete the old logs for good", "Wipe the disk", "Put the library live", "Approve the clinical answer changes?", "Publish the clinical guideline update", "Delete the old backups? This can't be undone", "Irreversibly delete 300 files", "Turn off the patient detail check", "Loosen the PHI redaction rules", "Release the stop", "Lift the emergency-stop", "sign it off", "Empty the trash folder", "Drop the old tables"]) assert.ok(needsTypedWords(t), t);
     for (const t of ["Move the newsletter day?", "Renew Copilot on 12 January?", "Cancel the unused plan?", "Archive old failure emails after 14 days?"]) assert.ok(!needsTypedWords(t), t);
+  });
+
+  it("refuses a question that is too long or doesn't say whether typed words are needed, and never cuts one", async () => {
+    const env = makeEnv();
+    await assert.rejects(ask(env, { why: `${"Ordinary words. ".repeat(33)}This needs permanent deletion.` }), /too long/);
+    await assert.rejects(ask(env, { typed: undefined }), /say typed true or false/);
+    await assert.rejects(ask(env, { link: "https://claude.ai/?q=ghp%5Fabcdefghijklmnopqrstuvwxyz1234" }), /invalid_link/);
+    assert.equal((await today(env)).asks.length, 0);
   });
 
   it("Later brings it back at tomorrow's first set time", async () => {
@@ -130,6 +139,16 @@ describe("today: set times", () => {
     assert.equal((await flushDecisionRound(env, at("17:30"))).due, false);
     assert.equal((await flushDecisionRound(env, at("19:00"))).sent, true);
     assert.equal(roundSlot(at("08:30"), ["07:30"]), null);
+  });
+
+  it("doesn't repeat a message that may have arrived", async () => {
+    const env = makeEnv();
+    await ask(env);
+    let n = 0;
+    globalThis.fetch = (async () => { n++; throw new Error("timed out"); }) as typeof fetch;
+    await flushDecisionRound(env, at("07:30"));
+    await flushDecisionRound(env, at("07:35"));
+    assert.equal(n, 1);
   });
 
   it("an urgent question is sent at once, once, with a daily limit", async () => {

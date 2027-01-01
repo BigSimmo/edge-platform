@@ -56,6 +56,13 @@ class TodayError extends Error {
 }
 
 const clean = (v: unknown, max: number): string => (typeof v === "string" ? redactSecrets(v.slice(0, 4000)).replace(/\s+/g, " ").trim().slice(0, max) : "");
+/** For a question: refused when too long, never cut, so he sees all of it and the wording check reads all of it. */
+function whole(name: string, v: unknown, max: number): string {
+  const text = typeof v === "string" ? redactSecrets(v).replace(/\s+/g, " ").trim() : "";
+  if (!text) throw new TodayError(`today: ${name} is needed`);
+  if (text.length > max || (v as string).length > max * 2) throw new TodayError(`today: ${name} is too long, ${max} characters at most`);
+  return text;
+}
 const ID = /^[a-z0-9][a-z0-9-]{2,63}$/;
 const idOf = (v: unknown): string => {
   if (typeof v !== "string" || !ID.test(v)) throw new TodayError("invalid_id");
@@ -63,7 +70,7 @@ const idOf = (v: unknown): string => {
 };
 
 /** Wording that means the answer has to be Josh's own typed words, whatever the agent said. Wide on purpose: No and Later still work. */
-const TYPED_WORDS = /\b(?:clinical(?:ly)?\b.{0,40}\b(?:sign|go|live|approv|releas|publish)|sign(?:s|ed|ing)?[ -]?off|library\b.{0,40}\b(?:live|upload|releas|publish)|(?:patient|privacy|phi)\b.{0,30}\bfilter|filter\b.{0,30}\bpatient|emergency stop|e-?stop|stop switch|(?:safety|mail|command|proxy|approval) guards?|guards?\b|hard[ -]?stops?|permanent(?:ly)?\b.{0,40}\b(?:delet|remov|eras|wip)|(?:delet|remov)\w*\b.{0,40}\b(?:permanent|forever|for good|for ever)|(?:eras|wip|purg)(?:e|es|ed|ing)\b)/i;
+const TYPED_WORDS = /\b(?:clinical\w*|guidelines?|medications?|dos(?:e|es|age|ing)|prescri\w*|patients?|privacy|phi|redact\w*|guard\w*|hard[ -]?(?:stops?|lines?)|e-?stop\w*|emergency\W{0,3}stops?|stop (?:switch|button|test|gate)|(?:the|a) stop|sign\w*[ -](?:\w+ )?off|signoffs?|permanent\w*|irrevers\w*|(?:can(?:not|['’]?t)|unable to) be (?:undone|reversed|recovered|restored)|no undo|(?:for good|forever)|delet\w*|destroy\w*|eras(?:e|es|ed|ing|ure)|wip(?:e|es|ed|ing)|purg\w*|(?:drop|empty|truncate)\w*\b.{0,40}\b(?:tables?|databases?|bins?|trash|buckets?|folders?|backups?)|library\b.{0,40}\b(?:live|upload\w*|releas\w*|publish\w*)|(?:publish|releas|upload)\w*\b.{0,40}\blibrary)\b/i;
 export const needsTypedWords = (text: string): boolean => TYPED_WORDS.test(text);
 
 const LINK_HOSTS = /^(?:claude\.ai|github\.com|app\.todoist\.com|(?:[a-z0-9-]+\.)*joshsimpson\.me)$/;
@@ -71,7 +78,10 @@ function safeLink(v: unknown): string | null {
   if (v === undefined || v === null || v === "") return null;
   try {
     const u = new URL(String(v));
-    if (u.protocol === "https:" && !u.username && !u.password && !u.port && LINK_HOSTS.test(u.hostname)) return redactSecrets(u.toString()).slice(0, 400);
+    if (u.protocol === "https:" && !u.username && !u.password && !u.port && LINK_HOSTS.test(u.hostname)) {
+      const plain = decodeURIComponent(u.toString());
+      if (plain.length <= 400 && redactSecrets(plain) === plain) return u.toString();
+    }
   } catch { /* refused below */ }
   throw new TodayError("invalid_link");
 }
@@ -129,16 +139,17 @@ async function undoAnswer(env: Env, body: Record<string, unknown>): Promise<void
 }
 
 const KINDS = ["todo", "agent", "keep"];
-/** Saved first, then filed, so a line is never lost when filing fails. The page's own id makes a resend harmless. */
+/** Saved first as "check", then filed, so a line is never lost, and one cut off half way is looked for before it is filed again. The page's own id makes a resend harmless. */
 export async function captureLine(env: Env, body: Record<string, unknown>, nowMs = Date.now()): Promise<Capture> {
-  const id = idOf(body.id), text = clean(body.text, 500), kind = body.kind;
+  const id = idOf(body.id), text = clean(body.text, 600), kind = body.kind;
+  if (typeof body.text === "string" && body.text.length > 500) throw new TodayError("too_long");
   if (!text || typeof kind !== "string" || !KINDS.includes(kind)) throw new TodayError("invalid_body");
   const db = await todayDb(env);
   const get = () => db.prepare("SELECT * FROM today_captures WHERE id = ?").bind(id).first<Capture>();
-  const added = await db.prepare("INSERT OR IGNORE INTO today_captures (id, text, kind, created_at, status) VALUES (?, ?, ?, ?, ?)").bind(id, text, kind, nowMs, kind === "keep" ? "kept" : "new").run();
+  const added = await db.prepare("INSERT OR IGNORE INTO today_captures (id, text, kind, created_at, status) VALUES (?, ?, ?, ?, ?)").bind(id, text, kind, nowMs, kind === "keep" ? "kept" : "check").run();
   if (added.meta.changes && kind !== "keep") {
     const r = await fileCapture(env, id, text, kind, nowMs);
-    if (r) await db.prepare("UPDATE today_captures SET status = ?, ref = ?, filed_at = ? WHERE id = ? AND status = 'new'").bind(r.status, r.ref, r.status === "filed" ? nowMs : null, id).run();
+    if (r?.status !== "check") await db.prepare("UPDATE today_captures SET status = ?, ref = ?, filed_at = ? WHERE id = ? AND status = 'check'").bind(r?.status ?? "new", r?.ref ?? null, r ? nowMs : null, id).run();
   }
   return (await get())!;
 }
@@ -192,7 +203,7 @@ export async function handleHubToday(request: Request, env: Env): Promise<Respon
 export const isTodayItem = (args: Record<string, unknown>): boolean => args.source === "today" && (args.target === undefined || args.target === null || args.target === "inbox");
 
 /**
- * Agents' side. The item's body is JSON: {op:"ask", id, title, why, yes_means, link?, agent, typed?, urgent?}, {op:"list"},
+ * Agents' side. The item's body is JSON: {op:"ask", id, title, why, yes_means, link?, agent, typed, urgent?}, {op:"list"},
  * {op:"take", id}, {op:"close", id} or {op:"filed", id, ref?}. Take an answer before acting on it: from then on Josh can't
  * change it, and the reply is the answer to act on. Nothing here can set an answer.
  */
@@ -230,12 +241,12 @@ export async function todayAgentOp(env: Env, raw: string, nowMs = Date.now()): P
 }
 
 async function putAsk(env: Env, db: D1Database, body: Record<string, unknown>, nowMs: number): Promise<Record<string, unknown>> {
-  const id = idOf(body.id), title = clean(body.title, 160), why = clean(body.why, 500), yesMeans = clean(body.yes_means, 300), agent = clean(body.agent, 40), link = safeLink(body.link);
-  if (!title || !why || !yesMeans || !agent) throw new TodayError("today: title, why, yes_means and agent are needed");
-  const typed = body.typed === true || needsTypedWords(`${title} ${why} ${yesMeans}`) ? 1 : 0, urgent = body.urgent === true ? 1 : 0;
+  const id = idOf(body.id), title = whole("title", body.title, 160), why = whole("why", body.why, 500), yesMeans = whole("yes_means", body.yes_means, 300), agent = whole("agent", body.agent, 40), link = safeLink(body.link);
+  if (typeof body.typed !== "boolean") throw new TodayError("today: say typed true or false. True when it needs Josh's own typed words: clinical or patient matters, guards, the emergency stop, or anything that can't be undone");
+  const typed = body.typed || needsTypedWords(`${title}. ${why}. ${yesMeans}`) ? 1 : 0, urgent = body.urgent === true ? 1 : 0;
   const old = await getAsk(db, id);
   if (old && old.title === title && old.why === why && old.yes_means === yesMeans && old.link === link && old.typed === typed) {
-    return { ok: true, id, state: old.closed_at !== null ? "closed" : waiting(old, nowMs) ? "waiting" : "answered", answer: old.answer, typed: typed === 1 };
+    return { ok: true, id, state: old.closed_at !== null ? "closed" : waiting(old, nowMs) ? "waiting" : "answered", answer: old.closed_at !== null ? null : old.answer, typed: typed === 1 };
   }
   if (!old || old.closed_at !== null) {
     const open = await db.prepare("SELECT COUNT(*) AS n FROM today_asks WHERE closed_at IS NULL").first<{ n: number }>();
@@ -255,14 +266,17 @@ async function stopped(env: Env, nowMs: number): Promise<boolean> {
   return !gate || gate.stopped || gate.corrupt;
 }
 
+/** Only a clear refusal is tried again. After a timeout the message may have arrived, and a repeat every five minutes is worse than one missed. */
+const refused = (r: { ok: boolean; error?: string }): boolean => !r.ok && /^Telegram HTTP |not configured/.test(r.error ?? "");
+
 /** One message per urgent question, a few a day at most. Past that it waits for the next set time. */
 async function pingUrgent(env: Env, db: D1Database, id: string, title: string, nowMs: number): Promise<boolean> {
   if (await stopped(env, nowMs)) return false;
   const claim = await db.prepare("UPDATE today_asks SET pinged_at = ? WHERE id = ? AND pinged_at IS NULL AND (SELECT COUNT(*) FROM today_asks WHERE pinged_at >= ?) < ?")
     .bind(nowMs, id, perthAt(perthDay(nowMs), "00:00"), MAX_URGENT_PINGS_A_DAY).run();
   if (!claim.meta.changes) return false;
-  const sent = await sendApprovalTelegramMessage(env, `Urgent question: ${title}\nAnswer: ${TODAY_URL}`).catch(() => ({ ok: false }));
-  if (!sent.ok) await db.prepare("UPDATE today_asks SET pinged_at = NULL WHERE id = ?").bind(id).run();
+  const sent = await sendApprovalTelegramMessage(env, `Urgent question: ${title}\nAnswer: ${TODAY_URL}`).catch(() => ({ ok: false, error: "unknown" }));
+  if (refused(sent)) await db.prepare("UPDATE today_asks SET pinged_at = NULL WHERE id = ?").bind(id).run();
   return sent.ok;
 }
 
@@ -287,7 +301,7 @@ export async function flushDecisionRound(env: Env, nowMs = Date.now()): Promise<
   if (!n || (await stopped(env, nowMs))) return { due: true, sent: false };
   const claim = await db.prepare("INSERT OR IGNORE INTO today_rounds (slot, sent_at) VALUES (?, ?)").bind(slot, nowMs).run();
   if (!claim.meta.changes) return { due: true, sent: false };
-  const sent = await sendApprovalTelegramMessage(env, `${n === 1 ? "1 question is" : `${n} questions are`} waiting for you.\n${TODAY_URL}`).catch(() => ({ ok: false }));
-  if (!sent.ok) await db.prepare("DELETE FROM today_rounds WHERE slot = ?").bind(slot).run();
+  const sent = await sendApprovalTelegramMessage(env, `${n === 1 ? "1 question is" : `${n} questions are`} waiting for you.\n${TODAY_URL}`).catch(() => ({ ok: false, error: "unknown" }));
+  if (refused(sent)) await db.prepare("DELETE FROM today_rounds WHERE slot = ?").bind(slot).run();
   return { due: true, sent: sent.ok };
 }
