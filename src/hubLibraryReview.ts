@@ -92,27 +92,35 @@ function readCard(kind: Kind, v: Record<string, unknown>): Card {
   if (v.said !== undefined && (!Array.isArray(v.said) || v.said.length > 6 || !v.said.every(isObj))) throw bad("said", "must be a list of up to 6 sources");
   const said = ((v.said ?? []) as Array<Record<string, unknown>>).map((s) => ({ name: words("said.name", s.name, 120, true), says: words("said.says", s.says, 500, true), date: dayOf("said.date", s.date), link: linkOf("said.link", s.link) }));
   if (kind === "clash" && said.length < 2) throw bad("said", "needs at least two sources that disagree");
-  return {
+  const card: Card = {
     title: words("title", v.title, 200, true), area: words("area", v.area, 60), importance, from: dayOf("from", v.from), found: dayOf("found", v.found),
     what: words("what", v.what, 1500, kind !== "clash"), why: words("why", v.why, 1000), docs: words("docs", v.docs, 1200), unsure: words("unsure", v.unsure, 1500),
     link: linkOf("link", v.link), source: linkOf("source", v.source), said, likely: words("likely", v.likely, 600, kind === "clash"),
   };
+  // Once more as a whole, so a detail split across two boxes is caught too.
+  words("card", [card.title, card.area, card.what, card.why, card.docs, ...said.flatMap((s) => [s.name, s.says]), card.likely, card.unsure].filter(Boolean).join(" "), 12_000);
+  return card;
 }
 /** The parts a choice rests on. A reworded reason or doubt does not bring a settled card back. */
-const facts = (c: Card): string => JSON.stringify([c.title, c.from, c.what, c.docs, c.said, c.likely]);
+const facts = (c: Card): string => JSON.stringify([c.title, c.from, c.what, c.docs, c.said, c.likely, c.link]);
 
-/** His choice in force: the Hub's own if it is for this wording, otherwise the one he marked in the source list. */
-function decision(r: Row, nowMs: number): string | null {
-  const own = r.choice !== null && r.choice_version === r.version;
-  const d = own ? r.choice : r.noted !== null && r.noted_version === r.version ? r.noted : null;
-  if (d === "open") return null;
-  if (d === "Later") return ((own ? r.chosen_at : r.noted_at) ?? 0) + LATER_DAYS * DAY_MS > nowMs ? d : null;
-  return d;
+const plain = (choice: string | null): string | null => (choice === "open" ? null : choice);
+/** The source list was marked differently after he chose here. An agent reported that, so it never replaces his own choice: the card asks him again. */
+const conflict = (r: Row): boolean => r.choice !== null && r.noted !== plain(r.choice) && (r.noted_at ?? 0) > (r.chosen_at ?? 0);
+
+/** His choice in force and where it was made: the Hub's own first, otherwise the mark an agent read in the source list. Only for this wording. */
+function decision(r: Row, nowMs: number): { value: string | null; from: "hub" | "source list" | null } {
+  const none = { value: null, from: null };
+  if (conflict(r)) return none;
+  const own = r.choice !== null, value = own ? plain(r.choice) : r.noted;
+  if (value === null || (own ? r.choice_version : r.noted_version) !== r.version) return none;
+  if (value === "Later" && ((own ? r.chosen_at : r.noted_at) ?? 0) + LATER_DAYS * DAY_MS <= nowMs) return none;
+  return { value, from: own ? "hub" : "source list" };
 }
 /** What the source list should now say, or undefined when it is already right. Null means blank. */
 function writeBack(r: Row): string | null | undefined {
-  if (r.choice === null || r.choice_version !== r.version) return undefined;
-  const want = r.choice === "open" ? null : r.choice;
+  if (r.choice === null || r.choice_version !== r.version || conflict(r)) return undefined;
+  const want = plain(r.choice);
   return want === r.noted ? undefined : want;
 }
 
@@ -125,9 +133,9 @@ export async function listLibraryReview(env: Env, nowMs = Date.now()): Promise<R
     now: nowMs,
     updated_at: all.length ? Math.max(...all.map((r) => r.put_at)) : null,
     cards: all.map((r) => {
-      const before = r.choice !== null && r.choice !== "open" && r.choice_version !== r.version ? r.choice : r.noted !== null && r.noted_version !== r.version ? r.noted : null;
-      const now = decision(r, nowMs);
-      return { id: r.id, kind: r.kind, version: r.version, decision: now, before: now ? null : before, ...(JSON.parse(r.card) as Card) };
+      const now = decision(r, nowMs), own = r.choice !== null, clash = conflict(r);
+      const before = clash ? plain(r.choice) : (own ? r.choice_version : r.noted_version) !== r.version ? plain(own ? r.choice : r.noted) : null;
+      return { id: r.id, kind: r.kind, version: r.version, decision: now.value, decision_from: now.from, before, ...(clash ? { marked_elsewhere: r.noted ?? "nothing" } : {}), ...(JSON.parse(r.card) as Card) };
     }),
   };
 }
@@ -167,8 +175,9 @@ export const isLibraryReviewItem = (args: Record<string, unknown>): boolean => a
 
 /**
  * Agents' side. The item's body is JSON: {op:"list"}, {op:"put", items:[card]}, {op:"note", items:[{id, noted}]} or {op:"close", id}. Every card has an id, a kind
- * and a title. For a card that mirrors a row elsewhere, `noted` is the choice that row shows now, and "list" gives `write_back`
- * when that row should be changed to match what Josh chose here. "note" updates only `noted`; `put_at` is when a card was last sent. Nothing in here can make a choice for him.
+ * and a title. For a card that mirrors a row elsewhere, `noted` is the choice that row shows now (left out means unchanged, null means blank), and
+ * "list" gives `write_back` when that row should be changed to match what Josh chose here. "note" updates only `noted`; `put_at` is when the agent last
+ * sent either. `noted` is an agent's report, so it is labelled as the source list's mark and never replaces or erases a choice he made here.
  */
 export async function libraryReviewOp(env: Env, raw: string, nowMs = Date.now()): Promise<Record<string, unknown>> {
   let body: unknown;
@@ -178,8 +187,8 @@ export async function libraryReviewOp(env: Env, raw: string, nowMs = Date.now())
   if (body.op === "list") {
     const all = await rows(db);
     return { ok: true, now: nowMs, cards: all.map((r) => {
-      const c = JSON.parse(r.card) as Card, back = writeBack(r);
-      return { id: r.id, kind: r.kind, title: c.title, source: c.source, noted: r.noted, put_at: r.put_at, decision: decision(r, nowMs), chosen_at: r.chosen_at, ...(back === undefined ? {} : { write_back: back }) };
+      const c = JSON.parse(r.card) as Card, back = writeBack(r), now = decision(r, nowMs);
+      return { id: r.id, kind: r.kind, title: c.title, source: c.source, noted: r.noted, put_at: r.put_at, decision: now.value, decision_from: now.from, ...(conflict(r) ? { conflict: true } : {}), chosen_at: r.chosen_at, ...(back === undefined ? {} : { write_back: back }) };
     }) };
   }
   if (body.op === "close") {
@@ -194,23 +203,25 @@ export async function libraryReviewOp(env: Env, raw: string, nowMs = Date.now())
     if (noteOnly && !had) throw bad("note", `has no open card called ${id}`);
     const kind = noteOnly ? had!.kind : (v.kind as Kind);
     if (!KINDS.includes(kind)) throw bad("kind", `must be one of ${KINDS.join(", ")}`);
-    const noted = v.noted === undefined || v.noted === null || v.noted === "" ? null : v.noted;
-    if (noted !== null && (noted === "open" || !CHOICES[kind].includes(noted as string))) throw bad("noted", "is not a choice for this kind of card");
-    return { id, kind, noted: noted as string | null, card: noteOnly ? (JSON.parse(had!.card) as Card) : readCard(kind, v) };
+    if (noteOnly && v.noted === undefined) throw bad("noted", "is needed, null for blank");
+    const noted = v.noted === null || v.noted === "" ? null : (v.noted as string | undefined);
+    if (typeof noted !== "undefined" && noted !== null && (noted === "open" || !CHOICES[kind].includes(noted))) throw bad("noted", "is not a choice for this kind of card");
+    return { id, kind, noted, card: noteOnly ? null : readCard(kind, v) };
   });
   if (new Set(items.map((i) => i.id)).size !== items.length) throw new ReviewError("library-review: the same id is there twice");
   if (old.size + items.filter((i) => !old.has(i.id)).length > MAX_OPEN) throw new ReviewError("library-review: the list is full, close something first");
   await db.batch(await Promise.all(items.map(async ({ id, kind, noted, card }) => {
     const was = old.get(id) ?? (await getRow(db, id));
-    const same = was !== null && was !== undefined && was.kind === kind && facts(JSON.parse(was.card) as Card) === facts(card);
-    const version = same ? was.version : Math.max(nowMs, (was?.version ?? 0) + 1);
-    // A mark that changed in the source list since the last run is his newer word, unless he chose here after that run.
-    const moved = !was || was.noted !== noted, notedVersion = noted === null ? null : moved ? version : was.noted_version;
-    const drop = was && moved && was.choice !== null && (was.chosen_at ?? 0) <= was.put_at ? 1 : 0;
+    const same = card === null || (was !== null && was.kind === kind && facts(JSON.parse(was.card) as Card) === facts(card));
+    const version = same ? was!.version : Math.max(nowMs, (was?.version ?? 0) + 1);
+    const mark = noted === undefined ? (was?.noted ?? null) : noted, moved = mark !== (was?.noted ?? null);
+    // A mark that arrives together with new facts was made on the old ones. One made before his latest choice here stays older than it.
+    const markVersion = moved ? (was?.version ?? version) : (was?.noted_version ?? null);
+    const markAt = !moved ? (was?.noted_at ?? null) : was && (was.chosen_at ?? 0) > was.put_at ? was.put_at : nowMs;
+    if (card === null) return db.prepare("UPDATE library_review SET noted = ?, noted_version = ?, noted_at = ?, put_at = ? WHERE id = ?").bind(mark, markVersion, markAt, nowMs, id);
     return db.prepare(`INSERT INTO library_review (id, kind, card, version, put_at, noted, noted_version, noted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, card = excluded.card, version = excluded.version, put_at = excluded.put_at, noted = excluded.noted, noted_version = excluded.noted_version, noted_at = excluded.noted_at, closed_at = NULL,
-      choice = CASE WHEN ? = 1 AND chosen_at IS ? THEN NULL ELSE choice END`)
-      .bind(id, kind, JSON.stringify(card), version, nowMs, noted, notedVersion, moved ? nowMs : was.noted_at, drop, was?.chosen_at ?? null);
+      ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, card = excluded.card, version = excluded.version, put_at = excluded.put_at, noted = excluded.noted, noted_version = excluded.noted_version, noted_at = excluded.noted_at, closed_at = NULL`)
+      .bind(id, kind, JSON.stringify(card), version, nowMs, mark, markVersion, markAt);
   })));
   return { ok: true, saved: items.length };
 }

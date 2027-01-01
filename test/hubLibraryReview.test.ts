@@ -60,17 +60,36 @@ describe("library review", () => {
     await assert.rejects(chooseForCard(env, { id: card.id, version, choice: "Fine as is" }), /changed/);
   });
 
-  it("lets the newest of the two places win", async () => {
+  it("never lets a mark an agent reports replace, erase or carry over his own choice", async () => {
     const env = makeEnv();
     await put(env, [card]);
+    await choose(env, card.id, "Fine as is", T + H);
+    await put(env, [{ ...card, what: "New facts.", noted: "Fine as is" }], T + 2 * H);
+    assert.deepEqual([(await view(env, T + 2 * H))[0].decision, (await view(env, T + 2 * H))[0].before], [null, "Fine as is"], "an echo does not settle new facts");
+    await choose(env, card.id, "Needs updating", T + 3 * H);
+    await put(env, [{ ...card, what: "New facts." }], T + 4 * H);
+    const [kept] = await op(env, T + 4 * H);
+    assert.deepEqual([kept.decision, kept.decision_from, kept.write_back], ["Needs updating", "hub", "Needs updating"], "leaving noted out changes nothing");
+    await put(env, [{ ...card, what: "New facts.", noted: "Needs updating" }], T + 5 * H);
+    await put(env, [{ ...card, what: "New facts.", noted: "Later" }], T + 6 * H);
+    const [asks] = await view(env, T + 6 * H), [told] = await op(env, T + 6 * H);
+    assert.deepEqual([asks.decision, asks.before, asks.marked_elsewhere, told.conflict, "write_back" in told], [null, "Needs updating", "Later", true, false], "two different marks: ask him");
+    await choose(env, card.id, "Fine as is", T + 7 * H);
+    assert.equal((await op(env, T + 7 * H))[0].write_back, "Fine as is");
+  });
+
+  it("keeps his Hub choice when an older source mark turns up later, and labels a source mark as one", async () => {
+    const env = makeEnv();
+    await put(env, [card, { ...clash, noted: "Check again" }]);
     await choose(env, card.id, "Needs updating", T + H);
-    await put(env, [{ ...card, noted: "Needs updating" }], T + 2 * H);
-    await put(env, [{ ...card, noted: "Fine as is" }], T + 3 * H);
-    assert.equal((await op(env, T + 3 * H))[0].decision, "Fine as is", "he changed the source list after the last run");
-    await choose(env, card.id, "Needs updating", T + 4 * H);
-    await put(env, [{ ...card, noted: "Fine as is" }], T + 5 * H);
-    const [c] = await op(env, T + 5 * H);
-    assert.deepEqual([c.decision, c.write_back], ["Needs updating", "Needs updating"], "he chose on the Hub after the last run");
+    await put(env, [{ ...card, noted: "Fine as is" }, { ...clash, likely: "B.", noted: "Use the likely one" }], T + 2 * H);
+    const cards = await op(env, T + 2 * H), c = cards.find((x) => x.id === card.id), s = cards.find((x) => x.id === clash.id);
+    assert.deepEqual([c.decision, c.write_back], ["Needs updating", "Needs updating"]);
+    assert.equal(s.decision, null, "a mark that arrives with new facts was made on the old ones");
+    await libraryReviewOp(env, JSON.stringify({ op: "note", items: [{ id: clash.id, noted: "Check again" }] }), T + 3 * H);
+    const marked = (await view(env, T + 3 * H)).find((x) => x.id === clash.id);
+    assert.deepEqual([marked.decision, marked.decision_from], ["Check again", "source list"]);
+    await assert.rejects(libraryReviewOp(env, JSON.stringify({ op: "note", items: [{ id: clash.id }] })), /needed/);
   });
 
   it("brings Later back after a week, wherever he marked it", async () => {
