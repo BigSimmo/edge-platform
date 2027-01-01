@@ -15,13 +15,7 @@ const UNIT = String.raw`(?:mg|mcg|ug|microg(?:rams?)?|micrograms?|milligrams?|gr
 const LABEL = String.raw`(?:U\.?M\.?R\.?N|M\.?R\.?N|U\.?R\.?N|U\.?R\.?(?=[ .]*(?:no|num|number|id|#|:))|hosp(?:ital)?[ .]*(?:no|num|number|id)\b|medical[ ]+record(?:[ ]+(?:no|num|number|id))?|(?:patient|pt|chart)[ ]*(?:no|num|number|id)\b)`;
 // Words allowed between a label and its number ("UMRN is", "MRN no.", "hospital number: #", "UMRN for Jane is").
 const LINK = String.raw`(?:[ ]+(?:for|of)[ ]+[^\n\d:|]{1,40}?(?=[ ]+is\b|:))?(?:[\s:=#.,;"'()\[\]{}\\/>-]|\b(?:is|was|no|num|number|id|code|of)\b){0,14}`;
-// A patient number split in an unusual place: seven or eight digits in all. SPLIT_LONG: the first part could be a whole number
-// by itself ("UMRN 12345 678"), so the line or phrase must end there. SPLIT_SHORT: the first part is too short for that
-// ("UMRN 12 34567", "UMRN 1 234567"), and what follows must not make it a dose.
-const SPLIT = String.raw`(?:-|[ ]{1,3})`;
-const SPLIT_LONG = String.raw`(?:\d{5}${SPLIT}\d{2,3}|\d{6}${SPLIT}\d{1,2})(?=[ ]*(?:$|[\n,;)\]|]|\.(?!\d)))(?!,\d)`;
-const SPLIT_SHORT = String.raw`(?!\d{1,2}[ -]\d{1,2}[ -](?:19|20)\d\d(?!\d))(?:[A-Za-z][ -]{0,3}\d(?:${SPLIT}?\d){6}|(?!\d{5})\d(?:${SPLIT}?\d){6,7}?(?![A-Za-z0-9])(?!(?:[ ,]\d{3})*(?:\.\d+)?(?:(?:-|[ ]?to[ ]?)\d[\d.]*)?[ -]{0,3}${UNIT})(?!\.\d|[ ]?\/[ ]?\d))`;
-const NUMBER = String.raw`(?!\d{4}-\d\d-\d\d(?!\d))(?!0\d{3}[ -]\d{3}[ -]\d{3}(?!\d))(?!0\d[ -]\d{4}[ -]\d{4}(?!\d))(?:[A-Za-z][ -]?\d(?:[ -]?\d){6}|${SPLIT_LONG}|\d{5,10}|\d{2,4}[ -]\d{2,4}[ -]\d{2,4}(?!(?:[ ,]\d{3})*(?:\.\d+)?(?:[ ]?(?:-|to)[ ]?\d[\d.]*)?[ -]?${UNIT})(?!\.\d|[ ]?\/[ ]?\d)|\d{3,4}[ -]\d{3,4}(?!(?:\.\d+)?[ -]?${UNIT})|${SPLIT_SHORT})(?![A-Za-z0-9]|-[0-9A-Fa-f]{4}-)`;
+const NUMBER = String.raw`(?!\d{4}-\d\d-\d\d(?!\d))(?!0\d{3}[ -]\d{3}[ -]\d{3}(?!\d))(?!0\d[ -]\d{4}[ -]\d{4}(?!\d))(?:[A-Za-z][ -]?\d(?:[ -]?\d){6}|\d{5,10}|\d{2,4}[ -]\d{2,4}[ -]\d{2,4}(?!(?:[ ,]\d{3})*(?:\.\d+)?(?:[ ]?(?:-|to)[ ]?\d[\d.]*)?[ -]?${UNIT})(?!\.\d|[ ]?\/[ ]?\d)|\d{3,4}[ -]\d{3,4}(?!(?:\.\d+)?[ -]?${UNIT}))(?![A-Za-z0-9]|-[0-9A-Fa-f]{4}-)`;
 // The amount and unit of a dose, tested where a number starts. One-letter units count only after a short number, so
 // "MRN 1234567 L knee" stays hidden while "25000 U heparin" stays readable.
 const AMOUNT = String.raw`(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?`;
@@ -31,10 +25,10 @@ const DOSE_UNIT = String.raw`(?:mg|mcg|ug|[\u00b5\u03bc]g|microg(?:rams?)?|micro
 const LONG_UNIT = String.raw`(?:mcg|ug|[\u00b5\u03bc]g|microg(?:rams?)?|micrograms?|iu|international units?|units?)(?![A-Za-z])`;
 const DOSE_AT_RE = new RegExp(String.raw`^(?:${AMOUNT}[ -]?${LONG_UNIT}|(?!\d{7})${AMOUNT}[ -]?${DOSE_UNIT}|(?!\d{7})(?:(?!\d(?:[ ,]?\d){4})${AMOUNT}[ ]?(?:-|\/|to)[ ]?|${AMOUNT}[ ]?(?:-|\/|to)[ ]?(?=\d(?:[ ,]?\d){4}))${AMOUNT}[ -]?${DOSE_UNIT}|(?!\d{7})${AMOUNT}[ ]?[glu](?![A-Za-z])(?!\/(?!(?:h|hr|hour|min|day|kg|ml|l)(?![A-Za-z]))))`, 'i');
 const isDose = (text, at) => DOSE_AT_RE.test(text.slice(at, at + 60));
-const LABELLED_RE = new RegExp(String.raw`(?<![A-Za-z0-9])(?:patient|client|pt)?${LABEL}s?(?![A-Za-z])${LINK}(?<![A-Za-z]|[A-Za-z]\d+)(${NUMBER})`, 'gid');
+const LABELLED_RE = new RegExp(String.raw`(?<![A-Za-z0-9])${LABEL}s?(?![A-Za-z])${LINK}(?<![A-Za-z]|[A-Za-z]\d+)(${NUMBER})`, 'gid');
 const GLUED_RE = /(?<![A-Za-z0-9])(?:U?MRN|URN)([A-Za-z]?\d{6,8})(?![A-Za-z0-9])/gid;
 // More numbers in the same list ("MRNs: 1234567, 2345678 and 3456789").
-const MORE_RE = new RegExp(String.raw`[ ]*(?:,|;|/|&|\band\b|\bor\b)[ ]*(?:and[ ]+)?(?:(?=[A-Za-z]?\d{6})|(?!\d{4}[ -])(?=(?:${SPLIT_LONG}|${SPLIT_SHORT})(?![A-Za-z0-9])))(${NUMBER})`, 'iyd');
+const MORE_RE = new RegExp(String.raw`[ ]*(?:,|;|/|&|\band\b|\bor\b)[ ]*(?:and[ ]+)?(?=[A-Za-z]?\d{6})(${NUMBER})`, 'iyd');
 const LABEL_AFTER_RE = /(?<![A-Za-z0-9])([A-Za-z]?\d{6,8})(?=[ ]{0,2}[(\[]?[ ]?(?:U?MRN|URN)\b(?![ ]*[:=#]))/gid;
 const LABEL_LINE_RE = new RegExp(String.raw`(?<![A-Za-z0-9])${LABEL}s?(?![A-Za-z0-9])[^\n|]{0,60}$`, 'i');
 // A letter and seven digits with a patient word shortly before it on the line ("Patient Jane Citizen B1234567").
@@ -45,7 +39,7 @@ const CLIENT_ONLY_RE = /(?<![A-Za-z0-9])(?:patients?|pts?)(?![A-Za-z0-9])[^\n]{0
 // Column headings and side-by-side cells in tables, and what counts as their value.
 const SECRET_LABEL = String.raw`(?:password|passcode|passphrase|passwd|pwd|pin|secret|api[ _-]?key|secret[ _-]?key|access[ _-]?token|auth[ _-]?token|private[ _-]?key)`;
 const COLUMNS = [
-  ['number', new RegExp(String.raw`^\W*${LABEL}s?\W*$|^\W*UR\W*$`, 'i'), new RegExp(String.raw`(?<![A-Za-z0-9])[A-Za-z]?\d{5,10}(?![A-Za-z0-9]|-[0-9A-Fa-f]{4}-)|(?<![A-Za-z0-9])(?<![A-Za-z0-9][ -])(?:${SPLIT_LONG}|${SPLIT_SHORT})(?=\W*$)`, 'g')],
+  ['number', new RegExp(String.raw`^\W*${LABEL}s?\W*$|^\W*UR\W*$`, 'i'), /(?<![A-Za-z0-9])[A-Za-z]?\d{5,10}(?![A-Za-z0-9]|-[0-9A-Fa-f]{4}-)/g],
   ['medicare', /^\W*medicare(?:[ ]+(?:card|no|num|number))*\W*$/i, /(?<!\d)[2-6]\d{3}[ .-]?\d{5}[ .-]?\d(?:[/-]?\d(?![\d.,]*\d|[ ]?[/-][ ]?\d|(?:[ ]\d{3})*[ -]?(?:mg|mcg|ug|microg(?:rams?)?|micrograms?|milligrams?|grams?|g|kg|ml|l|mmol|iu|u|units?|tabs?|tablets?|caps?|capsules?|puffs?|drops?|sprays?|patch(?:es)?|amps?|ampoules?|wafers?|vials?|lozenges?|sachets?|suppositor(?:y|ies)|pills?|doses?|times|x|hourly|hours?|hrs?|h|days?|daily|weeks?|weekly|months?|mane|nocte|bd|tds|qid|od|prn|%)(?![A-Za-z])))?(?!\d)/gi],
   ['secret', new RegExp(String.raw`^\W*${SECRET_LABEL}s?\W*$`, 'i'), /(?<!\S)(?=\S{0,200}\d)(?!\[)\S{4,200}(?!\S)/g],
 ];
@@ -229,19 +223,19 @@ function keyKind(key) {
 /**
  * Returns the same value with the three kinds hidden. `hits` lists where: { kind, path, kept }. It never refuses.
  * options.extraSecrets(text): more secret spans a caller wants hidden.
- * options.keep(path, kind, text): true leaves that field as it is and marks the hit `kept` (settings that hiding would break).
+ * options.keep(path, kind): true leaves that field as it is and marks the hit `kept` (settings that hiding would break).
  * options.openJson: false reads JSON held as text as plain text, so that only the hidden characters change.
  */
 export function lightFilter(value, { extraSecrets = null, keep = null, openJson = true } = {}) {
   const hits = [];
   const seen = new Map();
   // Notes each hit; returns the ones to hide.
-  const note = (spans, path, s = '') => spans.filter(([from, to, kind]) => {
-    const kept = Boolean(keep?.(path, kind, s.slice(from, to)));
+  const note = (spans, path) => spans.filter(([, , kind]) => {
+    const kept = Boolean(keep?.(path, kind));
     hits.push({ kind, path: [...path], kept });
     return !kept;
   });
-  const hide = (s, spans, path) => { const go = note(spans, path, s); return go.length ? cut(s, go) : s; };
+  const hide = (s, spans, path) => { const go = note(spans, path); return go.length ? cut(s, go) : s; };
   const text = (s, path, key) => {
     if (!s || UUID_RE.test(s)) return s;
     // JSON held as text is opened, so that hiding a number can't break it.

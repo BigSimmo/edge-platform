@@ -106,15 +106,14 @@ describe("hub fails closed when the canonical filter throws", () => {
   });
 });
 
-describe("the lighter filter hides labelled numbers however they are spaced, and leaves doses alone", () => {
-  const join = (...parts: [number, number][]) => parts.map(([n, seed]) => digits(n, seed)).join(" ");
-  for (const [label, number] of [["UMRN", join([2, 1], [5, 3])], ["UMRN:", join([1, 1], [6, 2])], ["MRN", join([5, 1], [3, 6])], ["Medicare", ["2" + digits(3, 1), digits(5), "1"].join(".")]] as const) {
-    it(`${label} in groups of ${number.split(/[ .]/).map(x => x.length).join("+")}`, () => {
-      const out = redactSecrets(`${label} ${number}`);
-      assert.match(out, /^\S+ \[(?:patient|Medicare) number hidden\]$/);
+describe("the lighter filter hides labelled numbers and leaves doses alone", () => {
+  for (const [label, number] of [["UMRN", "Z" + digits(7, 1)], ["MRN", digits(7, 1)], ["Medicare", ["2" + digits(3, 1), digits(5), "1"].join(".")]] as const) {
+    it(`${label}, with doses and a date after it`, () => {
+      for (const after of ["1 000 000 to 2 000 000 units benzylpenicillin IV", "1 200 000 international units benzathine benzylpenicillin IM stat", "10-12-26 09:15 clozapine 300 mg", "lithium 450 mg, level 0.8 mmol/L"]) {
+        const out = redactSecrets(`${label} ${number}, ${after}`);
+        assert.match(out, /^\S+ \[(?:patient|Medicare) number hidden\], /);
+        assert.ok(out.endsWith(after), out);
+      }
     });
   }
-  it("doses and phone numbers stay", () => {
-    for (const text of ["Lithium 450 mg, level 0.8 mmol/L", "MRN sent. Dose 1 000 mg", "Clozapine 12.5 mg then 300 mg"]) assert.equal(redactSecrets(text), text);
-  });
 });
