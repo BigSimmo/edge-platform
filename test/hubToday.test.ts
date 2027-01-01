@@ -51,7 +51,7 @@ describe("today: questions", () => {
     await answerAsk(env, { id: item.id, version: item.version, answer: "yes" }, at("08:00"));
     assert.deepEqual([(await today(env)).asks.length, (await today(env)).answered[0].answer], [0, "yes"]);
     const took = await op(env, "take", "test-item");
-    assert.deepEqual([took.ok, took.answer], [true, "yes"]);
+    assert.deepEqual([took.ok, took.answer, took.yes_means, took.version], [true, "yes", "It moves to Friday.", item.version]);
     assert.equal((await op(env, "take", "test-item")).reason, "already_taken");
     await assert.rejects(answerAsk(env, { id: item.id, version: item.version, answer: "no" }, at("09:01")), /already_picked_up/);
     assert.equal((await op(env, "close", "test-item")).ok, true);
@@ -81,7 +81,7 @@ describe("today: questions", () => {
       await assert.rejects(answerAsk(env, { id: item.id, version: item.version, answer: "yes" }), /needs_typed_words/);
       await answerAsk(env, { id: item.id, version: item.version, answer: "no" }, at("08:00"));
     }
-    for (const t of ["Approve the clinical pages going live?", "Sign off the lithium page", "Change the patient filter", "Test the emergency stop", "Permanently delete 17 tables", "Delete the old logs for good", "Wipe the disk", "Put the library live", "Approve the clinical answer changes?", "Publish the clinical guideline update", "Delete the old backups? This can't be undone", "Irreversibly delete 300 files", "Turn off the patient detail check", "Loosen the PHI redaction rules", "Release the stop", "Lift the emergency-stop", "sign it off", "Empty the trash folder", "Drop the old tables"]) assert.ok(needsTypedWords(t), t);
+    for (const t of ["Approve the clinical pages going live?", "Sign off the lithium page", "Change the patient filter", "Test the emergency stop", "Permanently delete 17 tables", "Delete the old logs for good", "Wipe the disk", "Put the library live", "Approve the clinical answer changes?", "Publish the clinical guideline update", "Delete the old backups? This can't be undone", "Irreversibly delete 300 files", "Turn off the patient detail check", "Loosen the PHI redaction rules", "Release the stop", "Lift the emergency-stop", "sign it off", "Empty the trash folder", "Drop the old tables", "Turn off the kill switch"]) assert.ok(needsTypedWords(t), t);
     for (const t of ["Move the newsletter day?", "Renew Copilot on 12 January?", "Cancel the unused plan?", "Archive old failure emails after 14 days?"]) assert.ok(!needsTypedWords(t), t);
   });
 
@@ -180,6 +180,14 @@ describe("today: capture", () => {
     await captureLine(ready, line);
     assert.equal((await captureLine(ready, line)).status, "filed");
     assert.deepEqual(sent, [line.text]);
+  });
+
+  it("patient details are refused before anything is stored or sent", async () => {
+    const env = makeEnv(), calls = spy(), text = "Patient: Jane Example DOB 01/02/1980 UMRN Z1234567";
+    await assert.rejects(captureLine(env, { id: "line-pt", text, kind: "agent" }), /patient_details/);
+    await assert.rejects(ask(env, { why: text }), /patient_details/);
+    const list = await today(env);
+    assert.deepEqual([list.asks.length, list.captures.length, calls.length], [0, 0, 0]);
   });
 
   it("an unclear result is marked for checking, never filed blindly again", async () => {

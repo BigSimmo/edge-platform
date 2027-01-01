@@ -2,7 +2,7 @@ import { verifyOwnerHubAuth } from "./dashboard";
 import { readStopGate } from "./estop";
 import { createPaperclipTask, csrfProblem } from "./hubActions";
 import { hubSettings } from "./hubSettings";
-import { jsonResponse, parseBoundedJsonObject, redactSecrets } from "./security";
+import { checkStoreSendPatientData, jsonResponse, parseBoundedJsonObject, redactSecrets } from "./security";
 import { sendApprovalTelegramMessage } from "./telegram";
 import type { Env } from "./types";
 
@@ -61,6 +61,11 @@ function whole(name: string, v: unknown, max: number): string {
   const text = typeof v === "string" ? redactSecrets(v).replace(/\s+/g, " ").trim() : "";
   if (!text) throw new TodayError(`today: ${name} is needed`);
   if (text.length > max || (v as string).length > max * 2) throw new TodayError(`today: ${name} is too long, ${max} characters at most`);
+  return screened(text);
+}
+/** The Hub's own patient check, in whichever form is installed, before anything is stored or sent on. */
+function screened(text: string): string {
+  if (checkStoreSendPatientData(text).blocked) throw new TodayError("patient_details");
   return text;
 }
 const ID = /^[a-z0-9][a-z0-9-]{2,63}$/;
@@ -70,7 +75,7 @@ const idOf = (v: unknown): string => {
 };
 
 /** Wording that means the answer has to be Josh's own typed words, whatever the agent said. Wide on purpose: No and Later still work. */
-const TYPED_WORDS = /\b(?:clinical\w*|guidelines?|medications?|dos(?:e|es|age|ing)|prescri\w*|patients?|privacy|phi|redact\w*|guard\w*|hard[ -]?(?:stops?|lines?)|e-?stop\w*|emergency\W{0,3}stops?|stop (?:switch|button|test|gate)|(?:the|a) stop|sign\w*[ -](?:\w+ )?off|signoffs?|permanent\w*|irrevers\w*|(?:can(?:not|['’]?t)|unable to) be (?:undone|reversed|recovered|restored)|no undo|(?:for good|forever)|delet\w*|destroy\w*|eras(?:e|es|ed|ing|ure)|wip(?:e|es|ed|ing)|purg\w*|(?:drop|empty|truncate)\w*\b.{0,40}\b(?:tables?|databases?|bins?|trash|buckets?|folders?|backups?)|library\b.{0,40}\b(?:live|upload\w*|releas\w*|publish\w*)|(?:publish|releas|upload)\w*\b.{0,40}\blibrary)\b/i;
+const TYPED_WORDS = /\b(?:clinical\w*|guidelines?|medications?|dos(?:e|es|age|ing)|prescri\w*|patients?|privacy|phi|redact\w*|guard\w*|hard[ -]?(?:stops?|lines?)|e-?stop\w*|emergency\W{0,3}stops?|kill\W{0,3}switch\w*|stop (?:switch|button|test|gate)|(?:the|a) stop|sign\w*[ -](?:\w+ )?off|signoffs?|permanent\w*|irrevers\w*|(?:can(?:not|['’]?t)|unable to) be (?:undone|reversed|recovered|restored)|no undo|(?:for good|forever)|delet\w*|destroy\w*|eras(?:e|es|ed|ing|ure)|wip(?:e|es|ed|ing)|purg\w*|(?:drop|empty|truncate)\w*\b.{0,40}\b(?:tables?|databases?|bins?|trash|buckets?|folders?|backups?)|library\b.{0,40}\b(?:live|upload\w*|releas\w*|publish\w*)|(?:publish|releas|upload)\w*\b.{0,40}\blibrary)\b/i;
 export const needsTypedWords = (text: string): boolean => TYPED_WORDS.test(text);
 
 const LINK_HOSTS = /^(?:claude\.ai|github\.com|app\.todoist\.com|(?:[a-z0-9-]+\.)*joshsimpson\.me)$/;
@@ -144,6 +149,7 @@ export async function captureLine(env: Env, body: Record<string, unknown>, nowMs
   const id = idOf(body.id), text = clean(body.text, 600), kind = body.kind;
   if (typeof body.text === "string" && body.text.length > 500) throw new TodayError("too_long");
   if (!text || typeof kind !== "string" || !KINDS.includes(kind)) throw new TodayError("invalid_body");
+  screened(text);
   const db = await todayDb(env);
   const get = () => db.prepare("SELECT * FROM today_captures WHERE id = ?").bind(id).first<Capture>();
   const added = await db.prepare("INSERT OR IGNORE INTO today_captures (id, text, kind, created_at, status) VALUES (?, ?, ?, ?, ?)").bind(id, text, kind, nowMs, kind === "keep" ? "kept" : "check").run();
@@ -225,9 +231,10 @@ export async function todayAgentOp(env: Env, raw: string, nowMs = Date.now()): P
   }
   const id = idOf(body.id);
   if (body.op === "take") {
-    const took = await db.prepare("UPDATE today_asks SET taken_at = ? WHERE id = ? AND closed_at IS NULL AND taken_at IS NULL AND answer IN ('yes', 'no')").bind(nowMs, id).run();
-    const ask = await getAsk(db, id);
-    return { ok: Boolean(took.meta.changes), id, answer: took.meta.changes ? ask?.answer : null, title: ask?.title ?? null, yes_means: ask?.yes_means ?? null, answered_at: ask?.answered_at ?? null, ...(took.meta.changes ? {} : { reason: ask?.taken_at ? "already_taken" : "no_answer_yet" }) };
+    // Claimed and read in one step, so the answer handed over always belongs to the wording handed over with it.
+    const got = await db.prepare("UPDATE today_asks SET taken_at = ? WHERE id = ? AND closed_at IS NULL AND taken_at IS NULL AND answer IN ('yes', 'no') RETURNING answer, title, why, yes_means, version, answered_at").bind(nowMs, id).first<Record<string, unknown>>();
+    if (got) return { ok: true, id, ...got };
+    return { ok: false, id, answer: null, reason: (await getAsk(db, id))?.taken_at ? "already_taken" : "no_answer_yet" };
   }
   if (body.op === "close") {
     const r = await db.prepare("UPDATE today_asks SET closed_at = ? WHERE id = ? AND closed_at IS NULL").bind(nowMs, id).run();
