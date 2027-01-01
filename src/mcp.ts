@@ -1,4 +1,5 @@
 import { getAgentBrief } from "./agentBrief";
+import { isLibraryReviewItem, libraryReviewOp } from "./hubLibraryReview";
 import { buildCommandDigest } from "./commandDigest";
 import { recordCheckin, validateCheckin } from "./hub";
 import type { Env, JobPayload } from "./types";
@@ -167,7 +168,7 @@ const MCP_TOOLS = [
           enum: ["low", "normal", "high", "critical"],
           description: "Item priority (default: normal)",
         },
-        source: { type: "string", description: "Source label (default: mcp)" },
+        source: { type: "string", description: "Source label (default: mcp). 'library-review' is the card list on Josh's Clinical library page: body is JSON with op list, put (items), note (items) or close (id)." },
       },
       required: ["title", "body"],
       additionalProperties: false,
@@ -589,6 +590,7 @@ async function executeTool(
         typeof args.target === "string" ? (args.target as "inbox" | "paperclip" | "pc-mail-cmd") : "inbox";
       const priority = typeof args.priority === "string" ? args.priority : "normal";
       const source = typeof args.source === "string" && args.source.trim() ? args.source.trim() : "mcp";
+      if (isLibraryReviewItem(args)) return await libraryReviewOp(env, body);
       let normalizedTitle = title;
       let normalizedBody = body;
       if (target === "pc-mail-cmd") {

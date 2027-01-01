@@ -16,6 +16,7 @@
  *  - No secrets and no patient details, ever.
  */
 import { reportedBackupLimitMs } from "./backupList";
+import { LIBRARY_REVIEW_PATH } from "./hubLibraryReview";
 import { settleCheckinMemory } from "./checkinMemory";
 import { isHubV2Path, loadHubV2 } from "./hubV2.ts";
 import { HUB_MAP_PATH } from "./hubMap.ts";
@@ -914,6 +915,7 @@ export async function handleRulesRefreshPost(env: Env): Promise<Response> {
 /** On the hub hostname only the hub page, its read-only JSON routes, the PWA assets and /health are served. */
 export function hubHostRouteAllowed(method: string, path: string): boolean {
   if ((path === ALERTS_API_PATH || path === HUB_SETTINGS_PATH) && method === "POST") return true;
+  if (path === LIBRARY_REVIEW_PATH) return method === "GET" || method === "POST";
   if (path === "/hub-api/search" || path === "/hub-api/action") return method === "POST";
   if (isLiveReadPath(path) || path === HUB_MAP_PATH || path === HUB_TRACKERS_PATH) return method === "GET";
   if (method !== "GET" && method !== "HEAD") return false;

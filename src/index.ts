@@ -66,6 +66,7 @@ import { handleDashboardRoute, handleGlobalStopPost, verifyDashboardAuth, verify
 import { getEncryptedBackup, listBackups, putEncryptedBackup } from "./backups";
 import { handleIncomingEmail, ingestStructuredEmail } from "./email";
 import { handleHubLiveRead, isLiveReadPath } from "./hubLiveReads";
+import { LIBRARY_REVIEW_PATH, handleLibraryReview } from "./hubLibraryReview";
 import { HUB_MAP_PATH, handleHubMap, refreshHubMap } from "./hubMap";
 import { HUB_TRACKERS_PATH, handleHubTrackers } from "./hubTrackers";
 import { handleVoiceNote } from "./voice";
@@ -224,6 +225,7 @@ export default {
       // Owner sign-in is checked inside, always for the hub's own audience.
       if (isLiveReadPath(path)) return await handleHubLiveRead(request, env);
       if (path === HUB_MAP_PATH) return await handleHubMap(request, env);
+      if (path === LIBRARY_REVIEW_PATH) return await handleLibraryReview(request, env);
       if (path === HUB_TRACKERS_PATH) return await handleHubTrackers(request, env);
       if ((method === "GET" || method === "HEAD") && path === "/hub-api/digest") {
         const auth = await verifyHubAuth(request, env);
