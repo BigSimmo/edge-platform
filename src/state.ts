@@ -14,6 +14,7 @@ import type {
   ProbeResult,
   StuckAlertsTold,
   WebhookEventRecord,
+  CheckPair,
 } from "./types";
 import { matchesClinicalPolicy, redactSecrets, validatePcMailCommand } from "./security";
 import { isRetiredMonitorTarget, observedMonitorStatus } from "./monitorStatus";
@@ -34,6 +35,10 @@ const TELEGRAM_RETRY_MAX = 20;
 const TUNNEL_OUTAGE_MS = 6 * 3_600_000;
 const CHECK_FAILURE_TOLD_MS = 24 * 3_600_000;
 const CHECK_FAILURE_SENDING_MS = 2 * 60_000;
+/** Recent first notices by GitHub run, so a workflow and the job inside it are told once. One short list, pruned on each write. */
+const CHECK_SENDS = "check-failure-sends";
+const CHECK_SENDS_MAX = 200;
+type CheckSend = CheckPair & { at: number; sender: string; told: boolean; also: string[] };
 const RECENT_STOP_MS = 5 * 60_000;
 
 /** Titles the webhook producer gives queued GitHub failure and security notices (`[github] <event>.<detail> on <repo>`). */
@@ -897,13 +902,25 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
   /**
    * True when this failure should be sent: nobody has told Josh about it in the last day, and no other run is sending it now.
    * A sender that dies holds the claim for two minutes at most, and the same run may always try again.
+   * "same" means GitHub's other notice of this very failure (a workflow and the job inside it) has gone, or is going, out.
+   * A notice that names safety or security is never held back for one that doesn't.
    */
-  async claimCheckFailure(sourceKey: string, sender: string, nowMs = Date.now()): Promise<boolean> {
+  async claimCheckFailure(sourceKey: string, sender: string, nowMs = Date.now(), pair?: CheckPair): Promise<boolean | "same"> {
     return this.ctx.storage.transaction(async (txn) => {
       const key = `check-failing:${sourceKey}`;
       const last = await txn.get<{ at: number; sender: string; told: boolean }>(key);
       const age = last ? nowMs - last.at : Infinity;
       if (last && (last.told ? age < CHECK_FAILURE_TOLD_MS : last.sender !== sender && age < CHECK_FAILURE_SENDING_MS)) return false;
+      if (pair) {
+        const sends = ((await txn.get<CheckSend[]>(CHECK_SENDS)) ?? [])
+          .filter((s) => nowMs - s.at < (s.told ? CHECK_FAILURE_TOLD_MS : CHECK_FAILURE_SENDING_MS) && s.sender !== sender);
+        const other = sends.find((s) => s.run === pair.run && s.event !== pair.event && (s.guarded || !pair.guarded));
+        if (other?.told) await txn.put(key, { at: nowMs, sender, told: true });
+        else if (other) other.also = [...new Set([...other.also, sourceKey])];
+        else sends.push({ ...pair, at: nowMs, sender, told: false, also: [] });
+        await txn.put(CHECK_SENDS, sends.slice(-CHECK_SENDS_MAX));
+        if (other) return "same";
+      }
       await txn.put(key, { at: nowMs, sender, told: false });
       return true;
     });
@@ -912,6 +929,12 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
   /** Records whether the claimed message went out. Does nothing if a pass or a later run has replaced the claim. */
   async finishCheckFailure(sourceKey: string, sender: string, told: boolean, nowMs = Date.now()): Promise<void> {
     await this.ctx.storage.transaction(async (txn) => {
+      const sends = (await txn.get<CheckSend[]>(CHECK_SENDS)) ?? [];
+      const mine = sends.find((s) => s.sender === sender);
+      if (mine && told) {
+        for (const other of mine.also) await txn.put(`check-failing:${other}`, { at: nowMs, sender, told: true });
+        await txn.put(CHECK_SENDS, sends.map((s) => (s === mine ? { ...mine, at: nowMs, told: true, also: [] } : s)));
+      } else if (mine && !mine.told) await txn.put(CHECK_SENDS, sends.filter((s) => s !== mine));
       const key = `check-failing:${sourceKey}`;
       const last = await txn.get<{ at: number; sender: string; told: boolean }>(key);
       if (!last || last.told || last.sender !== sender) return;
@@ -920,8 +943,14 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
     });
   }
 
-  async clearCheckFailure(sourceKey: string): Promise<void> {
-    await this.ctx.storage.delete(`check-failing:${sourceKey}`);
+  /** A check passed. When the whole run passed, its earlier failure notices no longer stand for a later one. */
+  async clearCheckFailure(sourceKey: string, pair?: CheckPair): Promise<void> {
+    await this.ctx.storage.transaction(async (txn) => {
+      await txn.delete(`check-failing:${sourceKey}`);
+      if (!pair || pair.event === "check_run") return;
+      const sends = (await txn.get<CheckSend[]>(CHECK_SENDS)) ?? [];
+      if (sends.some((s) => s.run === pair.run)) await txn.put(CHECK_SENDS, sends.filter((s) => s.run !== pair.run));
+    });
   }
 
   async alertEventCounts(): Promise<{ pending: number; unmatched: number; legacyUnreconciled: number }> {

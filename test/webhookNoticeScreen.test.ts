@@ -476,6 +476,67 @@ describe("repeated GitHub check failures", () => {
     assert.equal(await state.claimCheckFailure("k", "d", now + 129_000), true, "a pass during the send is remembered");
   });
 
+  describe("one failure that GitHub reports as a workflow and as the job inside it", () => {
+    const job = (f: ReturnType<typeof fixture>, name: string, suite: number | undefined, conclusion = "failure") =>
+      f.post("github", { action: "completed", repository: { id: 7, full_name: REPO, default_branch: "main" },
+        check_run: { id: ++n, name, status: "completed", conclusion, app: { id: 9 }, check_suite: { id: suite, head_branch: "main" } } },
+      { "x-github-event": "check_run", "x-github-delivery": `00000000-0000-4000-8000-${String(n).padStart(12, "0")}` });
+    const twice = `GitHub reported the same failure twice in ${REPO}`, again = `GitHub check still failing in ${REPO}`;
+
+    it("sends the first at once, whichever it is, and lists the other", async () => {
+      for (const order of ["job first", "workflow first", "together"]) {
+        const f = fixture();
+        const both = [() => job(f, "build", 50), () => workflow(f, "CI", { check_suite_id: 50 })];
+        if (order === "workflow first") both.reverse();
+        if (order === "together") await Promise.all(both.map((go) => go())); else for (const go of both) await go();
+        assert.equal(f.sent.length, 1, order);
+        assert.deepEqual(digest(f), [twice], order);
+        await job(f, "build", 51); await workflow(f, "CI", { check_suite_id: 51 });
+        assert.equal(f.sent.length, 1, `${order}: the next run is a repeat of both`);
+        assert.deepEqual(digest(f), [twice, again, again]);
+      }
+    });
+
+    it("still sends another job's failure, another run's new failure, and both when GitHub's number is missing", async () => {
+      const f = fixture();
+      await job(f, "build", 50); await job(f, "lint", 50); await workflow(f, "CI", { check_suite_id: 50 });
+      assert.equal(f.sent.length, 2);
+      await workflow(f, "Nightly", { workflow_id: 6, check_suite_id: 51 });
+      assert.equal(f.sent.length, 3);
+      await job(f, "docs", undefined); await workflow(f, "Docs", { workflow_id: 8 });
+      assert.equal(f.sent.length, 5);
+    });
+
+    it("sends a job that names safety or security after an ordinary workflow notice", async () => {
+      const f = fixture();
+      await workflow(f, "CI", { check_suite_id: 50 }); await job(f, "secret scan", 50);
+      assert.equal(f.sent.length, 2);
+      const g = fixture();
+      await workflow(g, "Secret scan", { check_suite_id: 50 }); await job(g, "secret scan", 50);
+      assert.equal(g.sent.length, 1);
+    });
+
+    it("sends again after the run is tried again and passes, and after a send that failed", async () => {
+      const f = fixture();
+      const fail = async () => { await job(f, "build", 50); await workflow(f, "CI", { check_suite_id: 50 }); };
+      await fail();
+      await job(f, "build", 50, "success"); await workflow(f, "CI", { check_suite_id: 50, conclusion: "success" });
+      await fail();
+      assert.equal(f.sent.length, 2);
+      const { state } = fixture(), now = Date.now(), pair = (event: string) => ({ run: "7:1", event, guarded: false });
+      assert.equal(await state.claimCheckFailure("job", "a", now, pair("check_run")), true);
+      assert.equal(await state.claimCheckFailure("flow", "b", now + 1, pair("workflow_run")), "same");
+      await state.finishCheckFailure("job", "a", false, now + 2);
+      assert.equal(await state.claimCheckFailure("flow", "c", now + 3, pair("workflow_run")), true);
+    });
+
+    it("keeps a short list of numbers only", async () => {
+      const f = fixture();
+      for (let i = 0; i < 205; i++) await f.state.claimCheckFailure(`k${i}`, `s${i}`, Date.now(), { run: `7:${i}`, event: "check_run", guarded: false });
+      assert.equal((f.storage.get("check-failure-sends") as unknown[]).length, 200);
+    });
+  });
+
   it("keeps no wording from a check's name in what it stores", async () => {
     const f = fixture();
     for (let i = 0; i < 2; i++) await checkRun(f, DETAILS, "main");
