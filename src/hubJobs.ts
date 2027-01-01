@@ -99,7 +99,9 @@ export function parseDirectory(body: string): { at: number | null; rows: Directo
     const stateCell = windows ? `${cells[2]} · ${cells[3]}` : cells[3];
     const state = readState(stateCell);
     const name = clean(cells[1], 100);
-    if (!state.present || !name || /^\[private detail withheld\]$/.test(name)) continue;
+    // Windows makes and removes its own SoftLanding promotion tasks; they aren't Josh's jobs.
+    const windowsPromo = windows && /^SoftLanding/.test(name ?? "");
+    if (!state.present || !name || windowsPromo || /^\[private detail withheld\]$/.test(name)) continue;
     const failed = stateCell.match(/(\d+) failed in last (\d+)/);
     const note = failed && Number(failed[1]) > 0 && state.result !== "failed" ? `Failed ${failed[1]} of its last ${failed[2]} runs` : null;
     rows.push({ id: key[2], name, where: windows ? "Your PC" : key[1], schedule: windows ? "" : cells[2].replace(/\\\*/g, "*"), result: state.result, off: state.off, last: windows ? null : perthTime(cells[4] ?? ""), note });
@@ -237,12 +239,15 @@ export function joinJobs(directories: { at: number | null; rows: DirectoryRow[] 
     const ownAt = time(c?.checked) ?? catalogue?.at ?? null;
     const own = c && typeof c.result === "string" && RESULTS.includes(c.result) ? c.result : null;
     // The newer reading wins, so a dated catalogue reading fills in until the directory catches up.
-    const useOwn = !row || (own !== null && ownAt !== null && (at === null || ownAt > at));
+    const ownLast = time(c?.last);
+    // A reading about a later run beats a newer directory that only knows an older run.
+    const laterRun = ownLast !== null && row !== undefined && row.last !== null && ownLast > row.last;
+    const useOwn = !row || (own !== null && ownAt !== null && (at === null || ownAt > at || laterRun));
     const checked = useOwn ? ownAt : at;
     const last = useOwn ? time(c?.last) ?? row?.last ?? null : row!.last;
     const when = clean(c?.when, 60) ?? (row ? scheduleWords(row.schedule) : null);
     // Switching a job off or on is a dated reading too, even when the catalogue gives no result with it.
-    const ownNewer = useOwn || (ownAt !== null && at !== null && ownAt > at);
+    const ownNewer = !row || (ownAt !== null && (at === null || ownAt > at));
     const off = ownNewer && typeof c?.off === "boolean" ? c.off : row?.off ?? c?.off === true;
     const gap = usualGapMs(when);
     out.push({

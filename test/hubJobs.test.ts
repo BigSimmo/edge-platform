@@ -85,6 +85,23 @@ describe("job list", () => {
     assert.equal(j.result, "ok");
     assert.equal(j.off, true);
   });
+  it("lets a reading of a later run beat a newer directory, and never an older one", () => {
+    const body = agents.replace(/\d{4}-\d{2}-\d{2} \d{2}:\d{2} Perth/, "2027-01-01 09:40 Perth");
+    const dir = parseDirectory(body);
+    const old = dir.rows.find((r) => r.result === "failed" && r.last !== null)!;
+    const read = (last: number) => joinJobs([dir], parseCatalogue(catalogue([{ id: old.id, name: old.name, result: "ok", last: new Date(last).toISOString() }], "2026-12-31T22:00:00Z")))
+      .find((j) => j.id === old.id)!.result;
+    assert.ok(dir.at! > Date.parse("2026-12-31T22:00:00Z"));
+    assert.equal(read(old.last! + 3_600_000), "ok");
+    assert.equal(read(old.last! - 3_600_000), "failed");
+    // Whether it is switched on still comes from whichever looked more recently: here, the directory.
+    const offCat = parseCatalogue(catalogue([{ id: old.id, name: old.name, result: "ok", last: new Date(old.last! + 3_600_000).toISOString(), off: !old.off }], "2026-12-31T22:00:00Z"));
+    assert.equal(joinJobs([dir], offCat).find((j) => j.id === old.id)!.off, old.off);
+  });
+  it("leaves out Windows' own promotion tasks", () => {
+    const rows = parseDirectory(windows.replace("Example\\_Copy", "SoftLandingCreativeManagementTask")).rows;
+    assert.deepEqual(rows, []);
+  });
   it("removes key-like text and refuses other shapes", () => {
     const cat = parseCatalogue(catalogue([{ id: "x-job", name: "Job Bearer abcdefghijklmnopqrstuvwxyz012345" }]));
     assert.doesNotMatch(joinJobs([], cat)[0].name, /abcdefghijklmnop/);
