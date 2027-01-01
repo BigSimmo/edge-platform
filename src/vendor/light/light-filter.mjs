@@ -48,6 +48,8 @@ const SECRET_LINE_RE = new RegExp(String.raw`(?<![A-Za-z0-9])${SECRET_LABEL}(?:(
 
 const KEY_NUMBER_RE = /^(?:patient|client|pt|hospital)?[ _-]?(?:u?mrn|urn)s?(?:[ _-]?(?:no|num|number|id|value)s?)?$|^(?:hospital|medical[ _-]?record|patient|pt)[ _-]?(?:no|num|number|id)s?$/i;
 const KEY_MEDICARE_RE = /^medicare(?:[ _-]?(?:no|num|number|card|card[ _-]?number))?$/i;
+// A field named Medicare may also hold dots, or the card's last digit after a dot, slash or space.
+const MEDICARE_FIELD_RE = /^\W*[2-6]\d{3}[ .-]?\d{5}[ .-]?\d(?:[ .\/-]?\d)?\W*$/;
 const ID_VALUE_RE = /^(?!\s*\d{4}-\d\d-\d\d\s*$)\W*[A-Za-z]?(?:[ -]?\d){5,11}\W*$/;
 // Fields that carry their parent's label: { umrn: { value: "..." } }.
 const VALUE_KEY_RE = /^(?:value|val|number|num|no|text|id)$/i;
@@ -246,7 +248,7 @@ export function lightFilter(value, { extraSecrets = null, keep = null, openJson 
       } catch { hits.length = count; }
     }
     const kind = keyKind(key);
-    if (kind && ID_VALUE_RE.test(s)) return hide(s, [[0, s.length, kind]], path);
+    if (kind && (ID_VALUE_RE.test(s) || (kind === 'medicare' && MEDICARE_FIELD_RE.test(s)))) return hide(s, [[0, s.length, kind]], path);
     const spans = lightSpans(s, extraSecrets);
     if (spans.length) return hide(s, spans, path);
     // A password held under its own name ({ "password": "..." }) has no label inside the text itself.
