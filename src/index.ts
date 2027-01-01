@@ -67,6 +67,7 @@ import { getEncryptedBackup, listBackups, putEncryptedBackup } from "./backups";
 import { handleIncomingEmail, ingestStructuredEmail } from "./email";
 import { handleHubLiveRead, isLiveReadPath } from "./hubLiveReads";
 import { HUB_MAP_PATH, handleHubMap, refreshHubMap } from "./hubMap";
+import { HUB_SYSTEMS_PATH, handleHubSystems } from "./hubSystems";
 import { HUB_TODAY_PATH, flushDecisionRound, handleHubToday } from "./hubToday";
 import { HUB_TRACKERS_PATH, handleHubTrackers } from "./hubTrackers";
 import { handleVoiceNote } from "./voice";
@@ -225,6 +226,7 @@ export default {
       // Owner sign-in is checked inside, always for the hub's own audience.
       if (isLiveReadPath(path)) return await handleHubLiveRead(request, env);
       if (path === HUB_MAP_PATH) return await handleHubMap(request, env);
+      if (path === HUB_SYSTEMS_PATH) return await handleHubSystems(request, env);
       if (path === HUB_TODAY_PATH) return await handleHubToday(request, env);
       if (path === HUB_TRACKERS_PATH) return await handleHubTrackers(request, env);
       if ((method === "GET" || method === "HEAD") && path === "/hub-api/digest") {
