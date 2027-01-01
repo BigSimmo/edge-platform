@@ -78,13 +78,13 @@ describe("library review", () => {
     assert.equal((await op(env, T + 7 * H))[0].write_back, "Fine as is");
   });
 
-  it("keeps his Hub choice when an older source mark turns up later, and labels a source mark as one", async () => {
+  it("asks him when two different marks turn up between runs, whichever is newer, and labels a source mark as one", async () => {
     const env = makeEnv();
     await put(env, [card, { ...clash, noted: "Check again" }]);
     await choose(env, card.id, "Needs updating", T + H);
     await put(env, [{ ...card, noted: "Fine as is" }, { ...clash, likely: "B.", noted: "Use the likely one" }], T + 2 * H);
     const cards = await op(env, T + 2 * H), c = cards.find((x) => x.id === card.id), s = cards.find((x) => x.id === clash.id);
-    assert.deepEqual([c.decision, c.write_back], ["Needs updating", "Needs updating"]);
+    assert.deepEqual([c.decision, c.conflict, "write_back" in c], [null, true, false], "never overwrites a mark that may be the newer one");
     assert.equal(s.decision, null, "a mark that arrives with new facts was made on the old ones");
     await libraryReviewOp(env, JSON.stringify({ op: "note", items: [{ id: clash.id, noted: "Check again" }] }), T + 3 * H);
     const marked = (await view(env, T + 3 * H)).find((x) => x.id === clash.id);

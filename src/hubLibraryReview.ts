@@ -105,7 +105,7 @@ function readCard(kind: Kind, v: Record<string, unknown>): Card {
 const facts = (c: Card): string => JSON.stringify([c.title, c.from, c.what, c.docs, c.said, c.likely, c.link]);
 
 const plain = (choice: string | null): string | null => (choice === "open" ? null : choice);
-/** The source list was marked differently after he chose here. An agent reported that, so it never replaces his own choice: the card asks him again. */
+/** The source list turned out to be marked differently after he chose here. An agent reported that, so it never replaces his own choice: the card asks him again. */
 const conflict = (r: Row): boolean => r.choice !== null && r.noted !== plain(r.choice) && (r.noted_at ?? 0) > (r.chosen_at ?? 0);
 
 /** His choice in force and where it was made: the Hub's own first, otherwise the mark an agent read in the source list. Only for this wording. */
@@ -215,9 +215,9 @@ export async function libraryReviewOp(env: Env, raw: string, nowMs = Date.now())
     const same = card === null || (was !== null && was.kind === kind && facts(JSON.parse(was.card) as Card) === facts(card));
     const version = same ? was!.version : Math.max(nowMs, (was?.version ?? 0) + 1);
     const mark = noted === undefined ? (was?.noted ?? null) : noted, moved = mark !== (was?.noted ?? null);
-    // A mark that arrives together with new facts was made on the old ones. One made before his latest choice here stays older than it.
+    // A mark that arrives together with new facts was made on the old ones. Which of two different marks is newer can't be known, so he is asked.
     const markVersion = moved ? (was?.version ?? version) : (was?.noted_version ?? null);
-    const markAt = !moved ? (was?.noted_at ?? null) : was && (was.chosen_at ?? 0) > was.put_at ? was.put_at : nowMs;
+    const markAt = moved ? nowMs : (was?.noted_at ?? null);
     if (card === null) return db.prepare("UPDATE library_review SET noted = ?, noted_version = ?, noted_at = ?, put_at = ? WHERE id = ?").bind(mark, markVersion, markAt, nowMs, id);
     return db.prepare(`INSERT INTO library_review (id, kind, card, version, put_at, noted, noted_version, noted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, card = excluded.card, version = excluded.version, put_at = excluded.put_at, noted = excluded.noted, noted_version = excluded.noted_version, noted_at = excluded.noted_at, closed_at = NULL`)
