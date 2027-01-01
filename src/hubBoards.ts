@@ -8,8 +8,9 @@ import type { Env } from "./types";
  * - "signoffs": clinical sign-offs that wait for his own typed words. It only lists. Nothing here signs anything off.
  * - "deadlines": dates that matter to the AI system (key end dates, renewals, booked checks). Never personal, work or patient dates.
  * - "apps": one line per app: whether it answers, its last good test and its last backup.
+ * - "models": which model each agent uses for everyday, quick and helper jobs. Changing one is a job for an agent, not this page.
  * - "trackers": his own trackers, so that his phone and computer show the same ones. Only his sign-in writes or reads these.
- * Agents replace the first three whole, so a finished item can't linger. An old list is shown as old, never as current.
+ * Agents replace the shared ones whole, so a finished item can't linger. An old list is shown as old, never as current.
  */
 export const HUB_BOARDS_PATH = "/hub-api/boards";
 const TRACKERS_MAX = 400_000;
@@ -63,7 +64,7 @@ const oneOf = <T extends string>(name: string, v: unknown, all: readonly T[]): T
   return v as T;
 };
 type Reader = (r: Record<string, unknown>, nowMs: number) => Record<string, unknown>;
-const READ: Record<"signoffs" | "deadlines" | "apps", Reader> = {
+const READ: Record<"signoffs" | "deadlines" | "apps" | "models", Reader> = {
   signoffs: (r) => ({ name: words("name", r.name, 100, true), detail: words("detail", r.detail, 240), link: link(r.link), since: r.since == null ? null : day("since", r.since) }),
   deadlines: (r) => {
     if (typeof r.you !== "boolean") throw bad("you", "must be true when it needs Josh, or false");
@@ -73,6 +74,7 @@ const READ: Record<"signoffs" | "deadlines" | "apps", Reader> = {
     name: words("name", r.name, 60, true), up: oneOf("up", r.up, ["up", "down", "unknown"]), test: oneOf("test", r.test, ["passed", "failed", "unknown"]),
     good_test_at: time("good_test_at", r.good_test_at, nowMs), backup_at: time("backup_at", r.backup_at, nowMs), note: words("note", r.note, 160), link: link(r.link),
   }),
+  models: (r) => ({ agent: words("agent", r.agent, 40, true), everyday: words("everyday", r.everyday, 60, true), quick: words("quick", r.quick, 60), helpers: words("helpers", r.helpers, 60), note: words("note", r.note, 160) }),
 };
 const isShared = (v: unknown): v is keyof typeof READ => typeof v === "string" && Object.hasOwn(READ, v);
 
