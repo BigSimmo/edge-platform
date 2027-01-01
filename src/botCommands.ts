@@ -1,5 +1,5 @@
 import type { Env, IntakeMessage } from "./types";
-import { LibraryHidesError, readLibraryHides, searchLibrary, showLibraryChunks } from "./libraryHides";
+import { LibraryHidesError, LibraryUncheckedError, checkInGateway, readLibraryHides, searchLibrary, showLibraryChunks } from "./libraryHides";
 import {
   jsonResponse,
   matchesClinicalPolicy,
@@ -406,7 +406,7 @@ async function handleRagCommand(env: Env, question: string): Promise<{ blocked?:
     const answersOff = !answersOn;
     const passagesOnly = async (): Promise<Record<string, unknown>> => ({
       chunks: await searchLibrary(hides, places, (max_num_results) =>
-        env.PUBLIC_RAG_SEARCH!.search({ query: trimmed, ai_search_options: { retrieval: { ...retrieval, max_num_results } } })),
+        env.PUBLIC_RAG_SEARCH!.search({ query: trimmed, ai_search_options: { retrieval: { ...retrieval, max_num_results } } }), env),
     });
     let res = answersOff
       ? await passagesOnly()
@@ -419,7 +419,9 @@ async function handleRagCommand(env: Env, question: string): Promise<{ blocked?:
     // The same goes for one written with a wrong passage in view.
     if (!answersOff) {
       const shown = showLibraryChunks(hides, res.chunks);
-      if (!shown.complete || shown.chunks.length === 0) res = shown.hidden > 0 ? await passagesOnly() : { chunks: shown.chunks };
+      const checked = await checkInGateway(env, hides, shown.chunks.filter((chunk) => typeof chunk.text === "string"));
+      const same = checked.length === shown.chunks.length && checked.every((chunk, i) => chunk.text === shown.chunks[i].text);
+      if (!shown.complete || !same || shown.chunks.length === 0) res = shown.hidden > 0 ? await passagesOnly() : { chunks: checked };
       const choices = Array.isArray(res.choices) ? res.choices : [];
       const chunks = Array.isArray(res.chunks) ? res.chunks : [];
       const hasAnswer =
@@ -441,6 +443,10 @@ async function handleRagCommand(env: Env, question: string): Promise<{ blocked?:
     }
     await sendApprovalTelegramMessage(env, formatted);
   } catch (err) {
+    if (err instanceof LibraryUncheckedError) {
+      await sendApprovalTelegramMessage(env, "The library couldn't be checked just now, so nothing is shown. Try again, or open the original documents.");
+      return {};
+    }
     if (err instanceof LibraryHidesError) {
       await sendApprovalTelegramMessage(env, "The library is paused: the list of its wrong pages can't be read, so nothing is shown. Open the original documents instead.");
       return {};

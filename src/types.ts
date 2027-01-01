@@ -410,6 +410,8 @@ export interface PublicRagSearchBinding {
 export interface GatewayReads {
   /** Screened public titles for the scheduled library check. No private search or excerpts. */
   searchPublicCanary?(args: { query: string }): Promise<unknown>;
+  /** Public library passages found here, with everything the gateway hides taken out. Each comes back by its place in the list. */
+  checkPublicPassages?(args: { passages: unknown[] }): Promise<unknown>;
   /** `mainOnly`: each account's own main calendar alone. A gateway that honours it says so in its reply. */
   calendars(args: { start: string; days: number; mainOnly?: boolean }): Promise<unknown>;
   todos(): Promise<unknown>;

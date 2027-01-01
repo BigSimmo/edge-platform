@@ -14,7 +14,7 @@
  *   dropped. Never the query text or any result.
  */
 import type { Env, GatewayReads } from "./types";
-import { isAllowedPublicRagChunk, readLibraryHides, searchLibrary, showLibraryChunks } from "./libraryHides";
+import { LIBRARY_TIMEOUT_MS, isAllowedPublicRagChunk, readLibraryHides, searchLibrary, showLibraryChunks } from "./libraryHides";
 import { checkStoreSendPatientData, matchesClinicalPolicy, onlyOwnNumbers, redactSecrets as redactGatewaySecrets, resolveSecret } from "./security";
 import { readStopGate } from "./estop";
 import { fetchTarget, resolveAccessAndBridgeAuth } from "./monitor";
@@ -1069,7 +1069,7 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
       return shown.map((row) => ({ title: String(row.title), id: String(row.key), link: typeof row.link === "string" ? row.link : undefined }));
     }, { timeoutMs: GATEWAY_SEARCH_MS + 2000 });
   } else if (rag) {
-    adapters.clinical_rag = async ({ query, limit, live }) => {
+    adapters.clinical_rag = Object.assign(async ({ query, limit, live }: SearchAdapterArgs) => {
       // Public RAG is outside Josh's own systems: never send it a query that looks like patient details,
       // matching the /rag bot command's input check.
       if (matchesClinicalPolicy(query)) throw new Error("query not sent: Public RAG takes no patient details");
@@ -1097,7 +1097,7 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
         rag.search({
           query,
           ai_search_options: { retrieval: { max_num_results: places, return_on_failure: false } },
-        }));
+        }), env);
       return chunks.filter(isAllowedPublicRagChunk).map((c) => {
         const item = (c.item && typeof c.item === "object" ? c.item : {}) as Record<string, unknown>;
         const meta = (item.metadata && typeof item.metadata === "object" ? item.metadata : {}) as Record<string, unknown>;
@@ -1110,7 +1110,7 @@ export function buildCloudSearchAdapters(env: Env, options: { hubOwner?: boolean
           path: typeof item.key === "string" ? item.key : undefined,
         };
       });
-    };
+    }, { timeoutMs: LIBRARY_TIMEOUT_MS });
   } else {
     unavailable.clinical_rag = "public RAG binding not configured";
   }

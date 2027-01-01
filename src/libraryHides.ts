@@ -30,11 +30,23 @@ const SECOND_SEARCH_MS = 3000;
 const RANDOM_ID = /(?<![0-9a-z])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9a-z])/gi;
 /** The most passages the library gives for one search. */
 const MOST_PASSAGES = 50;
+/** The gateway's own limit is 10 s. */
+const CHECK_MS = 12_000;
+/** A search, its second try and the check together; stays under the 30 s the MCP gateway allows. */
+export const LIBRARY_TIMEOUT_MS = 20_000;
 
 export class LibraryHidesError extends Error {
   constructor(why: string, list = "wrong pages") {
     super(`library paused: its list of ${list} ${why}`);
     this.name = "LibraryHidesError";
+  }
+}
+
+/** The tool gateway couldn't check the passages, so none is shown. */
+export class LibraryUncheckedError extends Error {
+  constructor() {
+    super("library passages couldn't be checked against their full documents, so none are shown");
+    this.name = "LibraryUncheckedError";
   }
 }
 
@@ -292,11 +304,66 @@ export function showLibraryChunks(hides: LibraryHides | null, stored: unknown): 
   return { chunks: clean.chunks, complete: hidden === 0 && !clean.changed && !unread, hidden };
 }
 
+/** What the gateway lets each passage show, in order: null is not at all. No full answer means an error, so nothing is shown. */
+async function gatewayTexts(env: Env, chunks: Chunk[]): Promise<Array<string | null>> {
+  if (chunks.length === 0) return [];
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    // A passage without words, or past the most the gateway takes, can't be checked.
+    if (!env.GATEWAY_READS?.checkPublicPassages || chunks.length > MOST_PASSAGES || chunks.some((chunk) => typeof chunk.text !== "string")) throw new LibraryUncheckedError();
+    const reply: unknown = await Promise.race([
+      env.GATEWAY_READS.checkPublicPassages({ passages: chunks }),
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), CHECK_MS); }),
+    ]);
+    if (!isRecord(reply) || reply.state !== "ok" || !Array.isArray(reply.passages)) throw new LibraryUncheckedError();
+    const texts = new Map<number, string>();
+    for (const row of reply.passages as unknown[]) {
+      if (!isRecord(row) || typeof row.at !== "number" || !chunks[row.at] || texts.has(row.at) || typeof row.text !== "string") throw new LibraryUncheckedError();
+      texts.set(row.at, row.text);
+    }
+    return chunks.map((_, at) => texts.get(at) ?? null);
+  } catch {
+    throw new LibraryUncheckedError();
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+/**
+ * `text` without what `kept` lost from `stored`. When it lost anything, only lines of `text` that are word for word in
+ * `kept` stay: one the gateway shortened can't be told apart from what was lost.
+ */
+function withoutHidden(text: string, stored: string, kept: string): string {
+  if (stored === kept) return text;
+  const after = new Set(kept.split("\n"));
+  const out: string[] = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim() || after.has(line) || line.startsWith("[Withheld")) out.push(line);
+    else if (out[out.length - 1] !== PASSAGE_NOTICE) out.push(PASSAGE_NOTICE);
+  }
+  return out.join("\n");
+}
+
+/**
+ * The tool gateway's hides, which read each passage's whole document and the main library's copy of it, as well as the
+ * hub's own. A line can look fine in a passage and be hidden there. There is no way round this check: no answer means no
+ * passages. The hub's rules run on the stored words too, because some need to see a wrong sentence split over two passages.
+ */
+export async function checkInGateway(env: Env, hides: LibraryHides | null, chunks: Chunk[]): Promise<Chunk[]> {
+  const texts = await gatewayTexts(env, chunks);
+  const own = hides === null ? chunks : cleaned(chunks, hides).chunks;
+  const checked = chunks.flatMap((chunk, at) => {
+    const text = texts[at];
+    return text === null ? [] : [{ ...chunk, text: withoutHidden(text, String(chunk.text), String(own[at].text)) }];
+  });
+  return hides === null ? checked : cleaned(checked, hides).chunks;
+}
+
 /**
  * One library search. A hidden or disallowed document can fill most of the places and leave few for the others, so when one took any,
  * the search runs once more for a longer list and the best of the rest take them.
  */
-export async function searchLibrary(hides: LibraryHides | null, limit: number, search: LibrarySearch): Promise<Chunk[]> {
+export async function searchLibrary(hides: LibraryHides | null, limit: number, search: LibrarySearch, env: Env): Promise<Chunk[]> {
   const first = chunksOf(await search(limit));
   const visible = (chunks: Chunk[]) =>
     chunks.filter((chunk) => isAllowedPublicRagChunk(chunk) && (hides === null || !isWithheldChunk(chunk, hides.documents)));
@@ -311,5 +378,5 @@ export async function searchLibrary(hides: LibraryHides | null, limit: number, s
     const longer = visible(chunksOf(second)).slice(0, limit);
     if (longer.length > shown.length) shown = longer;
   }
-  return hides === null ? shown : cleaned(shown, hides).chunks;
+  return checkInGateway(env, hides, shown);
 }

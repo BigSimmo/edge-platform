@@ -20,7 +20,7 @@ import { buildCloudSearchAdapters, runSearchEverywhere } from "../src/searchEver
 import { __proximityForTests, checkCorePatientData, checkStoreSendPatientData } from "../src/security.ts";
 import type { Env } from "../src/types.ts";
 import { isWithheldChart } from "../src/withheldCharts.ts";
-import { MADE_UP_LIST, MADE_UP_READINGS, withLibraryHides } from "./libraryHidesFixture.ts";
+import { GATEWAY_PASSES, MADE_UP_LIST, MADE_UP_READINGS, withLibraryHides } from "./libraryHidesFixture.ts";
 
 const join = (...parts: string[]) => parts.join("");
 const noEstop = async () => false;
@@ -163,6 +163,7 @@ describe("VER-CL-03: Decision 2A strict BUCKET_1 + integer phi_flags === 0 and r
     const seenOptions: Array<unknown> = [];
     const env = {
       OAUTH_KV: withLibraryHides(undefined),
+      GATEWAY_READS: GATEWAY_PASSES,
       PUBLIC_RAG_SEARCH: {
         search: async (req: { ai_search_options?: { retrieval?: { return_on_failure?: boolean } } }) => {
           seenOptions.push(req.ai_search_options?.retrieval?.return_on_failure);
@@ -188,7 +189,7 @@ describe("VER-CL-03: Decision 2A strict BUCKET_1 + integer phi_flags === 0 and r
         { text: "Unlabelled", item: { key: "u.md" } },
         { text: "Safe B1", item: { key: "s.md", metadata: PUB_META } },
       ],
-    }));
+    }), { GATEWAY_READS: GATEWAY_PASSES } as Env);
     assert.equal(correctedChunks.length, 1);
     assert.equal(correctedChunks[0]?.text, "Safe B1");
   });
@@ -208,7 +209,8 @@ describe("VER-CL-03: Decision 2A strict BUCKET_1 + integer phi_flags === 0 and r
           idFromName: () => "primary",
           get: () => ({ recordWebhook: async () => {}, recentStop: async () => null }),
         },
-        PUBLIC_RAG_SEARCH: {
+        GATEWAY_READS: GATEWAY_PASSES,
+      PUBLIC_RAG_SEARCH: {
           search: async (req: { ai_search_options?: { retrieval?: { return_on_failure?: boolean } } }) => {
             seen.push(req.ai_search_options?.retrieval?.return_on_failure);
             return { chunks: [{ text: "Safe B1", item: { key: "s.md", metadata: PUB_META } }] };

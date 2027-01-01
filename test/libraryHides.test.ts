@@ -4,7 +4,7 @@ import { LIBRARY_CORRECTED_KEY, LIBRARY_HIDES_KEY, LIBRARY_READINGS_KEY, parseLi
 import { buildCloudSearchAdapters } from "../src/searchEverywhere.ts";
 import type { Env } from "../src/types.ts";
 import { PASSAGE_NOTICE } from "../src/withheldPassages.ts";
-import { MADE_UP_LIST, MADE_UP_READINGS, MISREAD, readingsList, withLibraryHides } from "./libraryHidesFixture.ts";
+import { GATEWAY_PASSES, MADE_UP_LIST, MADE_UP_READINGS, MISREAD, readingsList, withLibraryHides } from "./libraryHidesFixture.ts";
 
 const RAW = JSON.stringify(MADE_UP_LIST);
 const READINGS = JSON.stringify(MADE_UP_READINGS);
@@ -106,7 +106,7 @@ describe("the library's private list of wrong pages", () => {
         asked.push(places);
         if (fail && asked.length > 1) throw new Error("made-up fault");
         return { chunks: all.slice(0, places) };
-      });
+      }, { GATEWAY_READS: GATEWAY_PASSES } as Env);
       return { asked, ids: chunks.map((c) => c.id) };
     };
     const mixed = [book(1), guide(1), book(2), guide(2), guide(3), guide(4)];
@@ -121,7 +121,7 @@ describe("the library's private list of wrong pages", () => {
     let asked = 0;
     const PUBLIC_RAG_SEARCH = { search: async () => { asked += 1; return { chunks: [guide(1)] }; } };
     const search = (OAUTH_KV: unknown) =>
-      buildCloudSearchAdapters({ OAUTH_KV, PUBLIC_RAG_SEARCH } as unknown as Env).adapters.clinical_rag!({ query: "wombat care", limit: 5, since: null });
+      buildCloudSearchAdapters({ OAUTH_KV, GATEWAY_READS: GATEWAY_PASSES, PUBLIC_RAG_SEARCH } as unknown as Env).adapters.clinical_rag!({ query: "wombat care", limit: 5, since: null });
     const bad = (change: object) => JSON.stringify({ ...MADE_UP_LIST, ...change });
     const { count, documents: { codes, names }, passages: [rule] } = MADE_UP_LIST;
     const damaged = [
@@ -192,7 +192,7 @@ describe("the library's private list of wrong pages", () => {
     let asked = 0;
     const PUBLIC_RAG_SEARCH = { search: async () => { asked += 1; return { chunks: [guide(1)] }; } };
     const search = (OAUTH_KV: unknown) =>
-      buildCloudSearchAdapters({ OAUTH_KV, PUBLIC_RAG_SEARCH } as unknown as Env).adapters.clinical_rag!({ query: "wombat care", limit: 5, since: null });
+      buildCloudSearchAdapters({ OAUTH_KV, GATEWAY_READS: GATEWAY_PASSES, PUBLIC_RAG_SEARCH } as unknown as Env).adapters.clinical_rag!({ query: "wombat care", limit: 5, since: null });
     const bad = (change: object) => JSON.stringify({ ...MADE_UP_READINGS, ...change });
     const [first, second] = MADE_UP_READINGS.documents;
     const damaged = [
@@ -235,7 +235,7 @@ describe("the library's private list of wrong pages", () => {
         asked.push(o.ai_search_options.retrieval.max_num_results);
         return { chunks: [book(1), wrong] };
       } };
-      const rows = await buildCloudSearchAdapters({ OAUTH_KV, PUBLIC_RAG_SEARCH, ...(indexVersion === null ? {} : { LIBRARY_INDEX_VERSION: indexVersion }) } as unknown as Env).adapters.clinical_rag!({ query: "wombat care", limit: 5, since: null });
+      const rows = await buildCloudSearchAdapters({ OAUTH_KV, GATEWAY_READS: GATEWAY_PASSES, PUBLIC_RAG_SEARCH, ...(indexVersion === null ? {} : { LIBRARY_INDEX_VERSION: indexVersion }) } as unknown as Env).adapters.clinical_rag!({ query: "wombat care", limit: 5, since: null });
       return { asked, text: rows.map((r) => r.snippet) };
     };
     const good = JSON.stringify({ covers: "none", version: ACTIVE });
@@ -256,5 +256,38 @@ describe("the library's private list of wrong pages", () => {
     assert.deepEqual(showLibraryChunks(null, [book(1), wrong]), { chunks: [book(1), wrong], complete: true, hidden: 0 });
     // A written answer still needs sources that can be read and named.
     for (const unclear of [{ id: "x", item: pubItem({ key: "a.md" }) }, { text: "No name.", item: pubItem({ key: "" }) }]) assert.equal(showLibraryChunks(null, [unclear]).complete, false);
+  });
+
+  it("shows a library passage only as the gateway returns it, and nothing when the gateway can't check it", async () => {
+    const asked: unknown[] = [];
+    const ask = async (checkPublicPassages: unknown) => {
+      const env = { OAUTH_KV: withLibraryHides(undefined), PUBLIC_RAG_SEARCH: { search: async () => ({ chunks: [guide(1), book(1), guide(2), guide(3)] }) }, GATEWAY_READS: checkPublicPassages ? { checkPublicPassages } : undefined } as unknown as Env;
+      return (await buildCloudSearchAdapters(env).adapters.clinical_rag!({ query: "wombat care", limit: 5, since: null })).map((r) => r.snippet);
+    };
+    const reply = (passages: unknown, state = "ok") => async (sent: { passages: unknown[] }) => { asked.push(sent.passages.length); return { state, passages }; };
+    // The hidden book is never sent; the second passage is hidden in part and the third is left out.
+    assert.deepEqual(await ask(reply([{ at: 1, text: "[Withheld: made up]" }, { at: 0, text: "First." }])), ["First.", "[Withheld: made up]"]);
+    assert.deepEqual(asked, [3]);
+    for (const bad of [
+      undefined, async () => null, async () => { throw new Error("down"); }, reply([], "unavailable"), reply("x"), reply([{ at: 9, text: "x" }]),
+      reply([{ at: 0 }]), reply([{ at: 0, text: "a" }, { at: 0, text: "b" }]), reply([{ at: "0", text: "a" }]),
+    ]) await assert.rejects(ask(bad), /couldn't be checked against their full documents/);
+  });
+
+  it("still sees wrong wording split over two passages when the gateway has already cut one of them", async () => {
+    const item = pubItem({ key: "Wombat_Guide.md" });
+    const pair = [{ text: "Give 900 mg of", item }, { text: "eucalyptus daily.\nThen give 40 mg of gum oil.", item }];
+    const cut = { checkPublicPassages: async () => ({ state: "ok", passages: [{ at: 0, text: "Give 900 mg of" }, { at: 1, text: "[Withheld: made up]\nThen give 40 mg of gum oil." }] }) };
+    const shown = await searchLibrary(hides, 5, async () => ({ chunks: pair }), { GATEWAY_READS: cut } as unknown as Env);
+    assert.doesNotMatch(shown.map((c) => c.text).join("\n"), /900 mg|eucalyptus|40 mg/);
+    assert.match(String(shown[1].text), /^\[Withheld: /);
+  });
+
+  it("keeps its own hide when the gateway has only shortened the hidden line", async () => {
+    const item = pubItem({ key: "Wombat_Guide.md" });
+    const pair = [{ text: "Intro. Give 900 mg of", item }, { text: "eucalyptus daily.\nAfter.", item }];
+    const cut = { checkPublicPassages: async () => ({ state: "ok", passages: [{ at: 0, text: "Give 900 mg of" }, { at: 1, text: "[Withheld: made up]\nAfter." }] }) };
+    const shown = await searchLibrary(hides, 5, async () => ({ chunks: pair }), { GATEWAY_READS: cut } as unknown as Env);
+    assert.doesNotMatch(shown.map((c) => c.text).join("\n"), /900 mg|eucalyptus/);
   });
 });

@@ -1,5 +1,5 @@
 // search_everywhere cloud door tests. All data below is made up; no real mail, clinical or patient data.
-import { withLibraryHides } from "./libraryHidesFixture.ts";
+import { GATEWAY_PASSES, withLibraryHides } from "./libraryHidesFixture.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { handleHubSearch } from "../src/hubSearch.ts";
@@ -203,7 +203,7 @@ describe("search_everywhere: filtering", () => {
     const fakeEnv = {
       ...env,
       OAUTH_KV: withLibraryHides(env.OAUTH_KV),
-      PUBLIC_RAG_SEARCH: {
+      GATEWAY_READS: GATEWAY_PASSES, PUBLIC_RAG_SEARCH: {
         search: async (req: { query: string }) => {
           queries.push(req.query);
           return { chunks: [{ text: "Lithium levels every 3 months", item: { key: "guides/lithium.pdf", metadata: { privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 } } }] };
@@ -230,7 +230,7 @@ describe("search_everywhere: filtering", () => {
   it("shows a library passage with a lone Medicare or bank number, and still hides one that names a patient (31 Dec 2026)", async () => {
     const { env } = createEnv();
     const search = async (text: string) => {
-      const fakeEnv = { ...env, OAUTH_KV: withLibraryHides(env.OAUTH_KV), PUBLIC_RAG_SEARCH: { search: async () => ({ chunks: [{ text, item: { key: "guides/lithium.pdf", metadata: { privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 } } }] }) } } as unknown as Env;
+      const fakeEnv = { ...env, OAUTH_KV: withLibraryHides(env.OAUTH_KV), GATEWAY_READS: GATEWAY_PASSES, PUBLIC_RAG_SEARCH: { search: async () => ({ chunks: [{ text, item: { key: "guides/lithium.pdf", metadata: { privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 } } }] }) } } as unknown as Env;
       const { adapters } = buildCloudSearchAdapters(fakeEnv);
       return JSON.stringify(await runSearchEverywhere(
         fakeEnv,
@@ -247,7 +247,7 @@ describe("search_everywhere: filtering", () => {
   it("replaces a wrong library passage with a pointer to the original, and keeps the text around it", async () => {
     const { env } = createEnv();
     const text = "Lithium intro.\nFor atrial fibrillation: ≥50 mL/min - 150mg twice daily, <75 years & ≤49 mL/min - 110mg twice daily.\nLithium end.";
-    const fakeEnv = { ...env, OAUTH_KV: withLibraryHides(env.OAUTH_KV), PUBLIC_RAG_SEARCH: { search: async () => ({ chunks: [{ text, item: { key: "DOAC_Algorithm.md", metadata: { privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 } } }] }) } } as unknown as Env;
+    const fakeEnv = { ...env, OAUTH_KV: withLibraryHides(env.OAUTH_KV), GATEWAY_READS: GATEWAY_PASSES, PUBLIC_RAG_SEARCH: { search: async () => ({ chunks: [{ text, item: { key: "DOAC_Algorithm.md", metadata: { privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 } } }] }) } } as unknown as Env;
     const { adapters } = buildCloudSearchAdapters(fakeEnv);
     const out = JSON.stringify(await runSearchEverywhere(
       fakeEnv,
@@ -287,7 +287,7 @@ describe("search_everywhere: filtering", () => {
     const fakeEnv = {
       ...env,
       OAUTH_KV: withLibraryHides(env.OAUTH_KV),
-      PUBLIC_RAG_SEARCH: {
+      GATEWAY_READS: GATEWAY_PASSES, PUBLIC_RAG_SEARCH: {
         search: async () => ({
           chunks: [
             { text, item: { key: "library__b1__Depression_Algorithm.md", metadata: pub } },

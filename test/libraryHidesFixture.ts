@@ -41,3 +41,8 @@ export function withLibraryHides<T extends object>(kv: T | undefined, raw: strin
     get: async (key: string, options?: unknown) => (key === LIBRARY_HIDES_KEY ? raw : key === LIBRARY_READINGS_KEY ? readings : ((await base.get?.(key, options)) ?? null)),
   } as unknown as T;
 }
+
+/** A stand-in for the tool gateway whose check hides nothing more. */
+export const GATEWAY_PASSES = {
+  checkPublicPassages: async ({ passages }: { passages: unknown[] }) => ({ state: "ok", passages: passages.map((p, at) => ({ at, text: (p as { text: string }).text })) }),
+} as never;
