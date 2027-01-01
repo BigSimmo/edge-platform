@@ -420,6 +420,8 @@ export interface GatewayReads {
   /** Ticks off, un-ticks or moves one to-do, with that same sign-in. It can't delete. `due` and `due_at` are what the page was showing. */
   changeTodo?(args: { op: "done" | "reopen" | "move"; id: string; due?: string | null; due_at?: string | null; date?: string | null; time?: string }): Promise<unknown>;
   mail(): Promise<unknown>;
+  /** Done, Archive, Flag or Undo on one personal message (src/hubMailActions.ts). Never sends or deletes. */
+  mailAction?(args: { action: string; account: string; id: string; undo?: string }): Promise<unknown>;
   /** Which of the owner's sign-ins work right now: states only. Absent until the gateway that has it is live. */
   connections?(): Promise<unknown>;
   /** The private library, by title. For the signed-in owner page alone: an agent's key must never reach it. */
