@@ -330,16 +330,15 @@ async function gatewayTexts(env: Env, chunks: Chunk[]): Promise<Array<string | n
 }
 
 /**
- * `text` without the lines of `stored` that are missing from `kept`. When `kept` lost any, a line of `text` that isn't
- * word for word in `stored` goes too: the gateway shortened it, so it can't be told apart from what was lost.
+ * `text` without what `kept` lost from `stored`. When it lost anything, only lines of `text` that are word for word in
+ * `kept` stay: one the gateway shortened can't be told apart from what was lost.
  */
 function withoutHidden(text: string, stored: string, kept: string): string {
   if (stored === kept) return text;
-  const before = new Set(stored.split("\n"));
   const after = new Set(kept.split("\n"));
   const out: string[] = [];
   for (const line of text.split("\n")) {
-    if (!line.trim() || (before.has(line) ? after.has(line) : line.startsWith("[Withheld"))) out.push(line);
+    if (!line.trim() || after.has(line) || line.startsWith("[Withheld")) out.push(line);
     else if (out[out.length - 1] !== PASSAGE_NOTICE) out.push(PASSAGE_NOTICE);
   }
   return out.join("\n");
