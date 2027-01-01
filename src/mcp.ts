@@ -1,3 +1,4 @@
+import { isSystemsItem, systemsOp } from "./hubSystems";
 import { isTodayItem, todayAgentOp } from "./hubToday";
 import { getAgentBrief } from "./agentBrief";
 import { isLibraryReviewItem, libraryReviewOp } from "./hubLibraryReview";
@@ -593,6 +594,7 @@ async function executeTool(
       const source = typeof args.source === "string" && args.source.trim() ? args.source.trim() : "mcp";
       if (isLibraryReviewItem(args)) return await libraryReviewOp(env, body);
       if (isTodayItem(args)) return await todayAgentOp(env, body);
+      if (isSystemsItem(args)) return await systemsOp(env, body);
       let normalizedTitle = title;
       let normalizedBody = body;
       if (target === "pc-mail-cmd") {
