@@ -239,7 +239,7 @@ async function confirmShown(db: D1Database, botId: string, msg: TgMessage, recId
   let sent: TgMessage | void;
   try {
     sent = await tell(String(msg.chat.id), Number(row.message_id),
-      "I'm reading your yes as the answer to this question. It counts only if the question hasn't changed since. Not what you meant? Send \"no\" within ten minutes.");
+      "I'm reading your yes as the answer to this question. It counts only if the question hasn't changed since. Not what you meant? Send \"no\" to take it back.");
   } catch {
     // Not confirmed, so nothing is signed. A later fetch of the same update may try again.
     await db.prepare("DELETE FROM notary_told WHERE bot_id = ? AND note_id = ?").bind(botId, noteId).run();

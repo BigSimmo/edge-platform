@@ -818,10 +818,14 @@ export function meansStop(text: string): boolean {
   // A thumbs-down or other "no" sign sent on its own is a stop too.
   if (!n0) return NEG_EMOJI_RE.test(raw);
   // "no need to wait", "don't wait for me" and "wait for CI" anywhere are not stops.
-  const n = n0.replace(/\byeah nah\b/g, "nah").replace(/\bnever ?mind\b/g, "nvm").replace(STOP_FILLER_RE, "")
+  const whole = n0.replace(/\byeah nah\b/g, "nah").replace(/\bnever ?mind\b/g, "nvm").replace(STOP_FILLER_RE, "").trim();
+  if (PLAIN_NO_RE.test(whole)) return true;
+  const n = whole
     .replace(/\b(?:no need to|don t|dont|do not|needn t) (?:wait|stop|hold|pause)\b|\bwait (?:for|until|till)\b/g, " ")
     .replace(/\b(?:i )?(?:don t|dont|do not) mind\b/g, " nomind ").replace(/\s+/g, " ").trim();
-  if (PLAIN_NO_RE.test(n)) return true;
+  // "No, don't wait" tells the agent to carry on: a "no" left over once that is cut is not a stop.
+  if (/\b(?:no need to|don t|dont|do not|needn t) (?:wait|stop|hold|pause)\b/.test(whole)
+    && /^(?:(?:no+|nope|nah+|mate|please|sorry|thanks|thank you)\s*)+$/.test(n)) return false;
   if (!n || NOT_STOP_RE.test(n) || ERRAND_RE.test(n)) return false;
   // A "no" with more after it is a stop only when the rest says stop too: "no", "no wait" and "no, not yet" are,
   // "no, go for it", "no, that's right" and "no, I don't mind" are not.
