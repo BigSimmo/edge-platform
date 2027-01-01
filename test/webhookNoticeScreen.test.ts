@@ -61,6 +61,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
   const prompts: string[] = [];
   const logs: string[] = [];
   const storage = new Map<string, unknown>();
+  let turn: Promise<unknown> = Promise.resolve();
   let state!: EdgeHubState;
   const env = {
     HUB_STATE: { idFromName: () => "primary", get: () => state },
@@ -77,6 +78,11 @@ function fixture(overrides: Record<string, unknown> = {}) {
       get: async (key: string) => storage.get(key),
       put: async (key: string, value: unknown) => void storage.set(key, value),
       delete: async (key: string) => storage.delete(key),
+      transaction(work: (txn: unknown) => Promise<unknown>) { // one at a time, as the real store does
+        const done = turn.then(() => work(this));
+        turn = done.catch(() => {});
+        return done;
+      },
       sql: {
         exec(query: string, ...args: (string | number | null)[]) {
           if (!args.length && /CREATE TABLE/.test(query)) return void hubDb.exec(query);
@@ -444,8 +450,30 @@ describe("repeated GitHub check failures", () => {
     await workflow(f, "Secret scan");
     assert.equal(f.sent.length, 5, "a new failure after a pass");
     const key = createHash("sha256").update("7:workflow_run:5:main").digest("hex");
-    assert.equal(await f.state.checkFailureTold(key), true);
-    assert.equal(await f.state.checkFailureTold(key, Date.now() + 25 * 3_600_000), false);
+    assert.equal(await f.state.claimCheckFailure(key, "made-up run"), false);
+    assert.equal(await f.state.claimCheckFailure(key, "made-up run", Date.now() + 25 * 3_600_000), true);
+  });
+
+  it("sends one message when several runs of a check fail at the same moment", async () => {
+    const f = fixture();
+    await Promise.all([1, 2, 3].map(() => workflow(f, "Secret scan")));
+    assert.equal(f.sent.length, 1);
+    assert.equal(digest(f).length, 2);
+  });
+
+  it("never lets an unfinished or failed send hide the next failure", async () => {
+    const { state } = fixture();
+    const now = Date.now();
+    assert.equal(await state.claimCheckFailure("k", "a", now), true);
+    assert.equal(await state.claimCheckFailure("k", "b", now + 1000), false, "another run is sending it");
+    assert.equal(await state.claimCheckFailure("k", "a", now + 1000), true, "the same run may try again");
+    assert.equal(await state.claimCheckFailure("k", "b", now + 125_000), true, "a sender that died lets go after two minutes");
+    await state.finishCheckFailure("k", "a", true, now + 126_000);
+    await state.finishCheckFailure("k", "b", false, now + 126_000);
+    assert.equal(await state.claimCheckFailure("k", "c", now + 127_000), true, "a failed send lets go at once");
+    await state.clearCheckFailure("k");
+    await state.finishCheckFailure("k", "c", true, now + 128_000);
+    assert.equal(await state.claimCheckFailure("k", "d", now + 129_000), true, "a pass during the send is remembered");
   });
 
   it("keeps no wording from a check's name in what it stores", async () => {
@@ -488,7 +516,7 @@ describe("repeated GitHub check failures", () => {
     await workflow(critical, "CI", { head_branch: "made-up-branch" });
     assert.equal(critical.sent.length, 3);
     const broken = fixture();
-    (broken.state as any).checkFailureTold = async () => { throw new Error("made up failure"); };
+    (broken.state as any).claimCheckFailure = async () => { throw new Error("made up failure"); };
     for (let i = 0; i < 2; i++) await workflow(broken, "CI");
     assert.equal(broken.sent.length, 2);
     const noList = fixture({ OPS_DB: undefined });

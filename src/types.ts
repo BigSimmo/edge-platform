@@ -298,8 +298,9 @@ export interface EdgeHubStateRpc {
   takeTelegramRetries(): Promise<{ texts: string[]; dropped: number }>;
   tunnelOutage(id: string, nowMs?: number): Promise<"down" | "degraded" | null>;
   noteTunnelOutage(id: string, status: "down" | "degraded" | null, nowMs?: number): Promise<void>;
-  checkFailureTold(sourceKey: string, nowMs?: number): Promise<boolean>;
-  noteCheckFailure(sourceKey: string, failing: boolean, nowMs?: number): Promise<void>;
+  claimCheckFailure(sourceKey: string, sender: string, nowMs?: number): Promise<boolean>;
+  finishCheckFailure(sourceKey: string, sender: string, told: boolean, nowMs?: number): Promise<void>;
+  clearCheckFailure(sourceKey: string): Promise<void>;
   alertEventCounts(): Promise<{ pending: number; unmatched: number; legacyUnreconciled: number }>;
   earliestPendingAlertEvent(sourceKey: string): Promise<(import("./alertEvents").AlertEventInput & { seq: number; attempts: number; createdAt: string }) | null>;
   listPendingSourceHeads(limit?: number, excludeSources?: string[], healthOnly?: boolean): Promise<Array<import("./alertEvents").AlertEventInput & { seq: number; attempts: number }>>;

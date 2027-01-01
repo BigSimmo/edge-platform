@@ -623,19 +623,23 @@ export async function sendTelegramAlert(
  * he has been told about, or an ordinary failure on a working branch. If that can't be looked up, it is sent.
  */
 export async function dispatchCheckFailure(
-  env: Env, text: string, check: CheckSendRule, send: () => Promise<boolean>,
+  env: Env, text: string, check: CheckSendRule, send: () => Promise<boolean>, sender: string = crypto.randomUUID(),
 ): Promise<boolean> {
   const state = getHubState(env);
   const key = check.githubWorkflowAlertKey;
-  const repeat = key ? await state.checkFailureTold(key).catch(() => false) : false;
+  const repeat = key ? !(await state.claimCheckFailure(key, sender).catch(() => true)) : false;
   if (repeat || check.githubWorkflowAlertRoutine) {
     const repo = / on (\S+)$/.exec(text.split("\n")[0])?.[1] ?? "GitHub";
     const digestText = repeat ? `GitHub check still failing in ${repo}` : `GitHub check failed on a working branch in ${repo}`;
     const res = await dispatchTelegramAlert(env, text, { category: "routine_notice", digestText });
     if (res.sent || res.queued || res.heldBySettings) return true;
   }
-  const sent = await send();
-  if (sent && key) await state.noteCheckFailure(key, true).catch(() => {});
+  let sent = false;
+  try {
+    sent = await send();
+  } finally {
+    if (key) await state.finishCheckFailure(key, sender, sent).catch(() => {});
+  }
   return sent;
 }
 
@@ -650,7 +654,7 @@ export async function notifyGithubWorkflow(
     // Only a plain refusal: after a lost answer the message may have arrived.
     if (receipt.error?.startsWith("Telegram HTTP")) await queueTelegramRetry(env, alertText);
     return receipt.ok && Number.isSafeInteger(receipt.messageId);
-  });
+  }, id);
   const outcome = handled ? "sent" : "uncertain";
   await state.finishGithubWorkflowEffect(id, "telegram", token, outcome);
   return outcome;

@@ -33,6 +33,7 @@ const TELEGRAM_RETRY = "telegram-retry";
 const TELEGRAM_RETRY_MAX = 20;
 const TUNNEL_OUTAGE_MS = 6 * 3_600_000;
 const CHECK_FAILURE_TOLD_MS = 24 * 3_600_000;
+const CHECK_FAILURE_SENDING_MS = 2 * 60_000;
 const RECENT_STOP_MS = 5 * 60_000;
 
 /** Titles the webhook producer gives queued GitHub failure and security notices (`[github] <event>.<detail> on <repo>`). */
@@ -893,15 +894,34 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
     else await this.ctx.storage.delete(`tunnel-outage:${id}`);
   }
 
-  /** True while a main-branch check Josh was told about is still failing. A day at most, so a missed pass can't hide it for long. */
-  async checkFailureTold(sourceKey: string, nowMs = Date.now()): Promise<boolean> {
-    const at = await this.ctx.storage.get<number>(`check-failing:${sourceKey}`);
-    return typeof at === "number" && nowMs - at < CHECK_FAILURE_TOLD_MS;
+  /**
+   * True when this failure should be sent: nobody has told Josh about it in the last day, and no other run is sending it now.
+   * A sender that dies holds the claim for two minutes at most, and the same run may always try again.
+   */
+  async claimCheckFailure(sourceKey: string, sender: string, nowMs = Date.now()): Promise<boolean> {
+    return this.ctx.storage.transaction(async (txn) => {
+      const key = `check-failing:${sourceKey}`;
+      const last = await txn.get<{ at: number; sender: string; told: boolean }>(key);
+      const age = last ? nowMs - last.at : Infinity;
+      if (last && (last.told ? age < CHECK_FAILURE_TOLD_MS : last.sender !== sender && age < CHECK_FAILURE_SENDING_MS)) return false;
+      await txn.put(key, { at: nowMs, sender, told: false });
+      return true;
+    });
   }
 
-  async noteCheckFailure(sourceKey: string, failing: boolean, nowMs = Date.now()): Promise<void> {
-    if (failing) await this.ctx.storage.put(`check-failing:${sourceKey}`, nowMs);
-    else await this.ctx.storage.delete(`check-failing:${sourceKey}`);
+  /** Records whether the claimed message went out. Does nothing if a pass or a later run has replaced the claim. */
+  async finishCheckFailure(sourceKey: string, sender: string, told: boolean, nowMs = Date.now()): Promise<void> {
+    await this.ctx.storage.transaction(async (txn) => {
+      const key = `check-failing:${sourceKey}`;
+      const last = await txn.get<{ at: number; sender: string; told: boolean }>(key);
+      if (!last || last.told || last.sender !== sender) return;
+      if (told) await txn.put(key, { at: nowMs, sender, told: true });
+      else await txn.delete(key);
+    });
+  }
+
+  async clearCheckFailure(sourceKey: string): Promise<void> {
+    await this.ctx.storage.delete(`check-failing:${sourceKey}`);
   }
 
   async alertEventCounts(): Promise<{ pending: number; unmatched: number; legacyUnreconciled: number }> {

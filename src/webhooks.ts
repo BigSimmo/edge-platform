@@ -655,7 +655,7 @@ export async function handleWebhook(request: Request, env: Env, source: string):
 
   const finished = typedSource === "github" && !dryRun ? await finishedCheck(request, body) : null;
   if (finished?.key) {
-    if (finished.passed) await state.noteCheckFailure(finished.key, false).catch(() => {});
+    if (finished.passed) await state.clearCheckFailure(finished.key).catch(() => {});
     else check.githubWorkflowAlertKey = finished.key;
   } else if (finished && !finished.onDefault) {
     // Ordinary only when its wording names nothing about safety, security, backups or a release.
