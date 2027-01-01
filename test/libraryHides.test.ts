@@ -18,6 +18,25 @@ const book = (n: number) => ({ id: `b${n}`, text: "BOOK DOSE", item: pubItem({ k
 const guide = (n: number) => ({ id: `g${n}`, text: `Guide text ${n}.`, item: pubItem({ key: `Guide_${n}.md` }) });
 
 describe("the library's private list of wrong pages", () => {
+  it("hides every table, however it was stored, and keeps ordinary text", () => {
+    const item = pubItem({ key: "Kookaburra.md" });
+    const text = (t: string) => showLibraryChunks(hides, [{ text: t, item }]).chunks[0].text;
+    const shown = (rows: string) => `Before the table.\n\n${rows}\n\nAfter the table.`;
+    for (const rows of [
+      "| Level | Dose |\n|---|---|\n| 4 | 2 units |", "Level | Dose\n4 | 2 units", "<table><tr><td>4</td></tr></table>",
+      "Level\n4 to 8\n2 units\n8 to 12\n4 units", "Gum leaf 5 mg 10 mg 20 mg",
+    ]) assert.equal((text(shown(rows)) as string).replace(/\n+/g, "\n"), `Before the table.\n${PASSAGE_NOTICE}\nAfter the table.`, rows);
+    for (const plainText of ["Give 5 mg of gum leaf at night, then review.", "Call 08 1234 5678.", "- Gum leaf 5 mg 10 mg 20 mg"]) assert.equal(text(plainText), plainText);
+    const beside = "Level\n4 to 8\nDo not exceed 9\n2 units\n\nThen give a further 5 mg of gum leaf slowly through the longer of the two lines.";
+    assert.equal(text(beside), `${PASSAGE_NOTICE}\n`, "a dose goes when the warning beside it is hidden");
+    const rowOnOneLine = text("| Gum leaf | Koala Co | Clear |\n|---|---|---|\n| Wattle tip | Emu Co | Cloudy |\n\nGum leaf Koala Co Clear\n\nOrdinary words.");
+    assert.equal(rowOnOneLine, `${PASSAGE_NOTICE}\n\nOrdinary words.`.replace("\n\n", "\n\n\n"));
+    for (const line of ["[Source: Koala | 5 mg | 10 mg]", "[Source: Koala | Zoo | p3] Gum | 5 mg bd [3]"]) assert.equal(text(line), PASSAGE_NOTICE, line);
+    assert.equal(text("[Source: Koala | Zoo | 1.0 | p.3]\n\nto 20 mg twice daily\nGum | Wattle\nWords here."), `[Source: Koala | Zoo | 1.0 | p.3]\n\n${PASSAGE_NOTICE}\nWords here.`);
+    const typed = showLibraryChunks(hides, [{ text: "Gum leaf then two", item: pubItem({ key: "Kookaburra.md", metadata: { chunk_type: "table_row" } }) }]);
+    assert.deepEqual([typed.chunks[0].text, typed.complete], [PASSAGE_NOTICE, false]);
+  });
+
   it("hides a listed document whole, by code or by its exact name, and nothing with a similar name", () => {
     const gone = [
       { text: "x", item: pubItem({ key: "library__0f0f0f0f0f0f__Anything.md" }) },
