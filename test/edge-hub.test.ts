@@ -46,7 +46,7 @@ import { checkWatchers, listWatchers, normalizePageText } from "../src/watchers.
 import { awstDigestWindow, flushAlertDigest, readAlertDigestState } from "../src/alertBudget.ts";
 import { createShareLink, revokeShareLink, servePublicShare } from "../src/shares.ts";
 import type { Env, InboxItem } from "../src/types.ts";
-import { withLibraryHides } from "./libraryHidesFixture.ts";
+import { GATEWAY_PASSES, withLibraryHides } from "./libraryHidesFixture.ts";
 
 // Josh, 30 Dec 2026: only a confirmed patient blocks. A lone record, IHI, NDIS, DVA or MHA number is still read, but as
 // a notice, so these tests check it is noticed rather than blocked. A lone Medicare number is held (31 Dec 2026).
@@ -1257,10 +1257,11 @@ describe("Telegram Bot Commands & Voice Notes (DM-locked)", () => {
     const hidden = { text: "No: address the illness.", item: { key: "library__b1__MDD_Episode_Algorithm.md", metadata: pub } };
     const other = { text: "Lithium levels every 3 months.", item: { key: "guides/lithium.md", metadata: pub } };
     let answers = 0;
-    const ask = async (chunks: unknown[] | undefined, switchValue: string | undefined = "on", found: unknown[] = chunks ?? [], list?: string | null) => {
+    const ask = async (chunks: unknown[] | undefined, switchValue: string | undefined = "on", found: unknown[] = chunks ?? [], list?: string | null, gateway: unknown = GATEWAY_PASSES) => {
       const { env } = createFakeEnv({
         TELEGRAM_APPROVAL_CHAT_ID: "7094862245",
         RAG_WRITTEN_ANSWERS: switchValue,
+        GATEWAY_READS: gateway as Env["GATEWAY_READS"],
         PUBLIC_RAG_SEARCH: {
           async chatCompletions() {
             answers += 1;
@@ -1294,6 +1295,16 @@ describe("Telegram Bot Commands & Voice Notes (DM-locked)", () => {
     assert.match(mixed, /Lithium levels/);
     assert.doesNotMatch(await ask([hidden]), /WRITTEN ANSWER|address the illness|MDD_Episode/);
     assert.match(await ask([other]), /WRITTEN ANSWER/);
+    // The gateway hides part of a passage, or can't check it: no written answer, and never the unchecked words.
+    const partly = { checkPublicPassages: async () => ({ state: "ok", passages: [{ at: 0, text: "[Withheld: made up]" }] }) };
+    for (const switched of ["on", "off"]) {
+      const shown = await ask([other], switched, [other], undefined, partly);
+      assert.match(shown, /\[Withheld: made up\]/);
+      assert.doesNotMatch(shown, /WRITTEN ANSWER|every 3 months/);
+      const unchecked = await ask([other], switched, [other], undefined, {});
+      assert.match(unchecked, /couldn't be checked just now/);
+      assert.doesNotMatch(unchecked, /WRITTEN ANSWER|Lithium levels/);
+    }
     for (const unsourced of [undefined, [], [other, { text: "No name." }], [{ text: "No name.", item: { key: " " } }]]) {
       const shown = await ask(unsourced, "on", [hidden, other]);
       assert.doesNotMatch(shown, /WRITTEN ANSWER|address the illness/);
@@ -1328,7 +1339,8 @@ describe("Telegram Bot Commands & Voice Notes (DM-locked)", () => {
     const { env } = createFakeEnv({
       TELEGRAM_APPROVAL_CHAT_ID: "7094862245",
       RAG_WRITTEN_ANSWERS: "on",
-      PUBLIC_RAG_SEARCH: {
+      GATEWAY_READS: GATEWAY_PASSES,
+        PUBLIC_RAG_SEARCH: {
         async chatCompletions() {
           ragCalled += 1;
           return {

@@ -10,7 +10,7 @@ import { buildCloudSearchAdapters } from "../src/searchEverywhere.ts";
 import { SHARE_WARNING_FOUND, SHARE_WARNING_PICTURES, SHARE_WARNING_SECRET, sharedDocumentWarning } from "../src/shareCheck.ts";
 import { createShareLink, ShareBlockedError } from "../src/shares.ts";
 import { handleTelegramWebhook } from "../src/webhooks.ts";
-import { MADE_UP_LIST, MADE_UP_READINGS, withLibraryHides } from "./libraryHidesFixture.ts";
+import { GATEWAY_PASSES, MADE_UP_LIST, MADE_UP_READINGS, withLibraryHides } from "./libraryHidesFixture.ts";
 import type { Env } from "../src/types.ts";
 
 function makeMemoryD1(): D1Database {
@@ -515,6 +515,7 @@ describe("PR2 clinical safety hides, passages, readings, and RAG fail-closed", (
         TELEGRAM_APPROVAL_CHAT_ID: "7094862245",
         OAUTH_KV: withLibraryHides(undefined),
         HUB_STATE: { idFromName: () => "p", get: () => ({ recentStop: async () => null, recordWebhook: async () => {} }) },
+        GATEWAY_READS: GATEWAY_PASSES,
         PUBLIC_RAG_SEARCH: {
           async chatCompletions() {
             chatCalls += 1;

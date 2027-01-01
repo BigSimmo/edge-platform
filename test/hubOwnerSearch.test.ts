@@ -2,7 +2,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { withLibraryHides } from "./libraryHidesFixture.ts";
+import { GATEWAY_PASSES, withLibraryHides } from "./libraryHidesFixture.ts";
 import { setGlobalEstop } from "../src/estop.ts";
 import worker from "../src/index.ts";
 import { handleHubSearch } from "../src/hubSearch.ts";
@@ -29,6 +29,7 @@ function setup(w: { library?: () => unknown; mail?: () => unknown; pc?: () => Re
     MAIL_MCP_URL: "https://pc.example.test", MAIL_MCP_TOKEN: "pc-test", ACCESS_TEAM_DOMAIN: "hub-fixture.cloudflareaccess.com", HUB_ACCESS_AUD: "hub-aud", ACCESS_AUD: "dash-aud",
     PUBLIC_RAG_SEARCH: { search: async () => { calls.push("public"); return { chunks: [{ text: "x", item: { key: "p.md", metadata: { title: "Public leaflet", privacy_bucket: "BUCKET_1_PUBLIC_LITERATURE_COLAB_OK", phi_flags: 0 } } }] }; } },
     GATEWAY_READS: {
+      ...(GATEWAY_PASSES as object),
       searchLibrary: async (a: Any) => { calls.push(`library:${a.query}`); return (w.library ?? (() => ok([GUIDE])))(); },
       searchMail: async (a: Any) => { calls.push(`mail:${a.query}`); return (w.mail ?? (() => ok([{ subject: "Conference booking", date: "2026-12-20" }], { workMailExcluded: true })))(); },
     },
