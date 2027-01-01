@@ -68,6 +68,7 @@ import { handleIncomingEmail, ingestStructuredEmail } from "./email";
 import { handleHubLiveRead, isLiveReadPath } from "./hubLiveReads";
 import { LIBRARY_REVIEW_PATH, handleLibraryReview } from "./hubLibraryReview";
 import { HUB_MAP_PATH, handleHubMap, refreshHubMap } from "./hubMap";
+import { HUB_BOARDS_PATH, handleHubBoards } from "./hubBoards";
 import { HUB_SYSTEMS_PATH, handleHubSystems } from "./hubSystems";
 import { HUB_TODAY_PATH, flushDecisionRound, handleHubToday } from "./hubToday";
 import { HUB_TRACKERS_PATH, handleHubTrackers } from "./hubTrackers";
@@ -228,6 +229,7 @@ export default {
       // Owner sign-in is checked inside, always for the hub's own audience.
       if (isLiveReadPath(path)) return await handleHubLiveRead(request, env);
       if (path === HUB_MAP_PATH) return await handleHubMap(request, env);
+      if (path === HUB_BOARDS_PATH) return await handleHubBoards(request, env);
       if (path === HUB_SYSTEMS_PATH) return await handleHubSystems(request, env);
       if (path === LIBRARY_REVIEW_PATH) return await handleLibraryReview(request, env);
       if (path === HUB_TODAY_PATH) return await handleHubToday(request, env);
@@ -1273,7 +1275,7 @@ export default {
             const item = await state.enqueueItem(msg.body);
             if (msg.body.githubWorkflowCompletion) await state.confirmGithubWorkflowQueued(item.id);
             if (msg.body.githubWorkflowCompletion && msg.body.githubWorkflowAlert) {
-              await notifyGithubWorkflow(env, item.id, msg.body.githubWorkflowAlert);
+              await notifyGithubWorkflow(env, item.id, msg.body.githubWorkflowAlert, msg.body);
             }
             msg.ack();
           } else {
@@ -1298,7 +1300,7 @@ export default {
           }
         }
         if (msg.body.githubWorkflowCompletion && msg.body.githubWorkflowAlert) {
-          await notifyGithubWorkflow(env, item.id, msg.body.githubWorkflowAlert);
+          await notifyGithubWorkflow(env, item.id, msg.body.githubWorkflowAlert, msg.body);
         }
         msg.ack();
       } catch (err) {

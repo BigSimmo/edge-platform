@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readAgentAnswers, saveAgentAnswers } from "../src/agentAnswers.ts";
+import { agentRoster } from "../src/agentRoster.ts";
 import { describe, it } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
@@ -262,6 +264,12 @@ describe("cloud agent health check-in evidence and wording", () => {
     assert.deepEqual(waiting.agents.silent, ["hermes-cloud"]);
     assert.match(waiting.problems[0], /no Paperclip run for waiting work; Hub check-in fresh/);
     assert.match(await renderHealthHtml(waiting).text(), /check-in fresh/);
+
+    // The whole way to the page: a made-up agent that goes silent while work waits is "waiting", which the Hub shows red.
+    const env = makeEnv([]);
+    await saveAgentAnswers(env, waiting, now);
+    const shown = agentRoster({ agents: [{ id: "hermes-cloud", place: "VM" }], answers: await readAgentAnswers(env, now), out: [], talk: null, checkins: [], monitors: [], stopped: [], nowMs: now });
+    assert.equal(shown.items[0].state, "waiting");
 
     await evaluateHealthAlerts(makeEnv([]), waiting, now);
     const ev = events.find((e) => e.sourceKey === "health:silent:hermes-cloud")!;

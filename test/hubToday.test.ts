@@ -182,6 +182,12 @@ describe("today: capture", () => {
     assert.deepEqual(sent, [line.text]);
   });
 
+  it("a line the Hub wrote is filed word for word", async () => {
+    const sent: unknown[] = [];
+    await captureLine(makeEnv({ GATEWAY_READS: { addTodo: async (q: unknown) => { sent.push(q); return { ok: true }; } } }), { ...line, plain: true });
+    assert.deepEqual(sent, [{ text: line.text, plain: true }]);
+  });
+
   it("a patient number is hidden before anything is stored or sent", async () => {
     const env = makeEnv(), calls = spy(), text = "Patient: Jane Example DOB 01/02/1980 UMRN Z1234567";
     const captured = await captureLine(env, { id: "line-pt", text, kind: "agent" });
@@ -239,6 +245,28 @@ describe("today: the page's route", () => {
     assert.equal((await post({ op: "capture", id: "line-0002", text: "milk", kind: "keep" }))[1].captures.length, 1);
     assert.equal((await post({ op: "drop", id: "line-0002" }))[1].captures.length, 0);
     assert.equal((await post({ op: "nonsense" }))[0], 400);
+    // His own to-dos: one exact change each, with a clear "no" kept apart from "not sure".
+    const tick = { op: "todo", do: "done", id: "a1", due: "2027-01-02", due_at: null };
+    assert.deepEqual(await post(tick), [409, { error: "todo_sign_in_needed" }]);
+    const asked: unknown[] = []; let reply: any = { ok: true };
+    (env as any).GATEWAY_READS = { changeTodo: async (q: unknown) => { asked.push(q); if (reply instanceof Error) throw reply; return reply; } };
+    assert.equal((await post(tick))[0], 200);
+    assert.equal((await post({ op: "todo", do: "reopen", id: "a1" }))[0], 200);
+    assert.equal((await post({ op: "todo", do: "move", id: "a1", due: null, due_at: null, date: "2027-01-05", time: "18:00" }))[0], 200);
+    assert.deepEqual(asked, [{ op: "done", id: "a1", due: "2027-01-02", due_at: null }, { op: "reopen", id: "a1" }, { op: "move", id: "a1", due: null, due_at: null, date: "2027-01-05", time: "18:00" }]);
+    for (const bad of [{ ...tick, do: "delete" }, { ...tick, id: "../a" }, { ...tick, due: undefined }, { ...tick, due_at: undefined }, { ...tick, due_at: "later" }, { ...tick, do: "move", date: "soon" }]) assert.equal((await post(bad))[0], 400);
+    assert.equal(asked.length, 3);
+    for (const [r, status, error] of [[{ ok: false, sent: false, why: "changed" }, 409, "todo_changed"], [{ ok: false, sent: false, why: "subtasks" }, 409, "todo_subtasks"], [{ ok: false, sent: false, why: "odd" }, 409, "todo_unavailable"], [{ ok: false, sent: true }, 502, "todo_unsure"], [null, 502, "todo_unsure"], [new Error("lost"), 502, "todo_unsure"]] as const) {
+      reply = r;
+      assert.deepEqual(await post(tick), [status, { error }]);
+    }
+    const calls = asked.length;
+    assert.equal((await go({ method: "POST", body: JSON.stringify(tick), headers: { ...H, authorization: "Bearer fixture-token" } })).status, 401);
+    assert.equal(asked.length, calls);
+    // An emergency stop, or one that can't be checked, holds the change before it reaches Todoist.
+    (env as any).HUB_STATE = { idFromName: () => "p", get: () => ({ recentStop: async () => { throw new Error("unreadable"); } }) };
+    assert.deepEqual(await post(tick), [409, { error: "stopped" }]);
+    assert.equal(asked.length, calls);
     for (const [m, ok] of [["GET", true], ["POST", true], ["PUT", false], ["DELETE", false]] as const) assert.equal(hubHostRouteAllowed(m, HUB_TODAY_PATH), ok);
     const edge = await worker.fetch(new Request(`https://edge.joshsimpson.me${HUB_TODAY_PATH}`, { headers: signIn() }), env, {} as ExecutionContext);
     assert.notEqual(edge.status, 200);

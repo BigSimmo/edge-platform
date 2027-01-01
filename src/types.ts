@@ -37,8 +37,15 @@ export interface BrowserRunBinding {
   fetch?(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
 }
 
+/** How a failed-check notice is sent. Empty means straight away. */
+export type CheckSendRule = { githubWorkflowAlertKey?: string; githubWorkflowAlertRoutine?: boolean };
+
 export interface IntakeMessage {
   githubWorkflowAlert?: string;
+  /** Names one check on a main branch. While it keeps failing, Josh is told once and repeats go in the morning list. */
+  githubWorkflowAlertKey?: string;
+  /** An ordinary check failed on a working branch: its author sees it there, so it goes in the morning list. */
+  githubWorkflowAlertRoutine?: boolean;
   githubWorkflowCompletion?: boolean;
   id: string;
   source: string;
@@ -291,6 +298,9 @@ export interface EdgeHubStateRpc {
   takeTelegramRetries(): Promise<{ texts: string[]; dropped: number }>;
   tunnelOutage(id: string, nowMs?: number): Promise<"down" | "degraded" | null>;
   noteTunnelOutage(id: string, status: "down" | "degraded" | null, nowMs?: number): Promise<void>;
+  claimCheckFailure(sourceKey: string, sender: string, nowMs?: number): Promise<boolean>;
+  finishCheckFailure(sourceKey: string, sender: string, told: boolean, nowMs?: number): Promise<void>;
+  clearCheckFailure(sourceKey: string): Promise<void>;
   alertEventCounts(): Promise<{ pending: number; unmatched: number; legacyUnreconciled: number }>;
   earliestPendingAlertEvent(sourceKey: string): Promise<(import("./alertEvents").AlertEventInput & { seq: number; attempts: number; createdAt: string }) | null>;
   listPendingSourceHeads(limit?: number, excludeSources?: string[], healthOnly?: boolean): Promise<Array<import("./alertEvents").AlertEventInput & { seq: number; attempts: number }>>;
@@ -416,8 +426,12 @@ export interface GatewayReads {
   calendars(args: { start: string; days: number; mainOnly?: boolean }): Promise<unknown>;
   todos(): Promise<unknown>;
   /** Adds one to-do and can do nothing else. Absent until Josh has given that sign-in. `sent: false` means it certainly was not added. */
-  addTodo?(args: { text: string }): Promise<unknown>;
+  addTodo?(args: { text: string; plain?: boolean }): Promise<unknown>;
+  /** Ticks off, un-ticks or moves one to-do, with that same sign-in. It can't delete. `due` and `due_at` are what the page was showing. */
+  changeTodo?(args: { op: "done" | "reopen" | "move"; id: string; due?: string | null; due_at?: string | null; date?: string | null; time?: string }): Promise<unknown>;
   mail(): Promise<unknown>;
+  /** Done, Archive, Flag or Undo on one personal message (src/hubMailActions.ts). Never sends or deletes. */
+  mailAction?(args: { action: string; account: string; id: string; undo?: string }): Promise<unknown>;
   /** Which of the owner's sign-ins work right now: states only. Absent until the gateway that has it is live. */
   connections?(): Promise<unknown>;
   /** The private library, by title. For the signed-in owner page alone: an agent's key must never reach it. */

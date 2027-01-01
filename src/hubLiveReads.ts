@@ -30,6 +30,8 @@ export const WEEK_SWITCH_KEY = "hub:v2:week";
 export const ROSTER_KEY = "hub:v2:roster";
 export const TODOS_SWITCH_KEY = "hub:v2:todos";
 export const MAIL_SWITCH_KEY = "hub:v2:mail";
+/** Done, Archive and Flag on the Mail page (src/hubMailActions.ts). Off unless exactly "on". */
+export const MAIL_ACTIONS_SWITCH_KEY = "hub:v2:mail-actions";
 
 export const SOURCE_LIMIT_MS = 10_000;
 export const GATEWAY_LIMIT_MS = 12_000;
@@ -494,7 +496,7 @@ async function myWeek(env: Env, days: number, now: () => number, limitMs: number
 // ---------------------------------------------------------------------------------------------------------------------
 // Tasks
 
-interface Task { id: string; title: string; project: string; labels: string[]; due: string | null; due_at: string | null; priority: number; recurring: boolean; parked?: true }
+interface Task { id: string; title: string; project: string; labels: string[]; due: string | null; due_at: string | null; priority: number; recurring: boolean; deadline?: string; parked?: true }
 interface Done { id: string; title: string; project: string; at: string }
 
 /** Title, project and labels as they may be shown. */
@@ -511,13 +513,14 @@ function taskWords(row: Record<string, unknown>, labels: string[]) {
 }
 
 function openTask(row: Record<string, unknown>): { row: Task; held: boolean } {
-  const { id, labels, due, due_at: dueAt, priority, recurring, parked } = row;
+  const { id, labels, due, due_at: dueAt, priority, recurring, deadline, parked } = row;
   if (!isId(id) || !Array.isArray(labels) || !labels.every(isText) || typeof recurring !== "boolean" || ![1, 2, 3, 4].includes(priority as number) || !optionalFlag(parked)) throw new Error("task_row_unknown");
   if (due !== null) perthMidnight(String(due));
+  if (deadline !== undefined) perthMidnight(String(deadline));
   const at = dueAt === null ? null : perthTime(dueAt);
   if (dueAt !== null && at === null) throw new Error("task_row_unknown");
   const words = taskWords(row, labels);
-  return { held: words.blocked, row: { id, title: words.title, project: words.project, labels: words.labels, due: due as string | null, due_at: at, priority: priority as number, recurring, ...(parked === true ? { parked: true as const } : {}) } };
+  return { held: words.blocked, row: { id, title: words.title, project: words.project, labels: words.labels, due: due as string | null, due_at: at, priority: priority as number, recurring, ...(deadline === undefined ? {} : { deadline: String(deadline) }), ...(parked === true ? { parked: true as const } : {}) } };
 }
 
 function doneTask(row: Record<string, unknown>): { row: Done; held: boolean } {
@@ -563,6 +566,7 @@ async function todos(env: Env, now: () => number, limitMs: number, storeLimitMs:
       read_at: new Date(now()).toISOString(),
       items: items.kept,
       done: done?.kept ?? null,
+      ...(data.can_change === true ? { can_change: true } : {}),
       ...(leftOut(data.truncated) || items.cut || done?.cut ? { truncated: true } : {}),
       ...(partial ? { partial } : {}),
       ...(withheld ? { withheld } : {}),
@@ -683,7 +687,7 @@ function workMail(data: Record<string, unknown>, readAt: string): { view: WorkMa
 async function mail(env: Env, now: () => number, limitMs: number, storeLimitMs: number) {
   const none = (state: "off" | "unavailable") => ({ state, read_at: null, accounts: eachAccount(state), flagged: [], unread: [], waiting: [], drafts: [], work: emptyWorkMail(state) });
   if (await readStore(env, MAIL_SWITCH_KEY, storeLimitMs) !== "on") return none("off");
-  if (await isStopped(env, storeLimitMs)) return none("unavailable");
+  if (await isStopped(env, storeLimitMs)) return { ...none("unavailable"), stopped: true };   // the page clears kept headings
   try {
     const data = await askGateway(env, limitMs, (gateway) => gateway.mail());
     const readAt = new Date(now()).toISOString();
@@ -694,7 +698,9 @@ async function mail(env: Env, now: () => number, limitMs: number, storeLimitMs: 
     const accounts: Record<MailAccount | "wa_health", AccountView> = { ...own.accounts, wa_health: { state: work.view.state, ...(work.view.partial ? { partial: true } : {}) } };
     // One mailbox is enough for a real answer; each of the others says for itself why it is missing.
     const ok = Object.values(accounts).some((account) => account.state === "ok");
+    const actions = await readStore(env, MAIL_ACTIONS_SWITCH_KEY, storeLimitMs) === "on";
     return {
+      ...(actions ? { actions } : {}),
       state: ok ? "ok" : "unavailable", read_at: ok ? readAt : null, accounts,
       flagged: [...own.flagged, ...work.flagged], unread: [...own.unread, ...work.unread], waiting: own.waiting, drafts: own.drafts,
       work: work.view, ...(withheld ? { withheld } : {}),
