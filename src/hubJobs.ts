@@ -211,18 +211,26 @@ export function parseCatalogue(body: string): { at: number | null; jobs: Catalog
   return { at: time(v.checked), jobs };
 }
 
-/** Lays the short readings document over the catalogue. An older reading, or an ID the catalogue lacks, changes nothing. */
+/**
+ * Lays the short readings document over the catalogue. An older reading changes nothing. An ID the catalogue lacks is
+ * ignored, unless its row says what the job is (name and what): then it is listed as a job of its own.
+ */
 export function withReadings(catalogue: ReturnType<typeof parseCatalogue>, readings: ReturnType<typeof parseCatalogue>): ReturnType<typeof parseCatalogue> {
   if (!catalogue || !readings) return catalogue;
   const byId = new Map(readings.jobs.map((j) => [j.id, j]));
+  const known = new Set(catalogue.jobs.flatMap((j) => (typeof j.task === "string" ? [j.id, taskId(j.task)] : [j.id])));
+  const added = readings.jobs.filter((j) => !known.has(j.id) && clean(j.name, 100) !== null && clean(j.what, 160) !== null)
+    .map((j) => ({ ...j, checked: j.checked ?? (readings.at === null ? undefined : new Date(readings.at).toISOString()) }));
   return {
     at: catalogue.at,
-    jobs: catalogue.jobs.map((j) => {
+    jobs: [...catalogue.jobs.map((j) => {
       const r = byId.get(j.id) ?? (typeof j.task === "string" ? byId.get(taskId(j.task)) : undefined);
       const at = time(r?.checked) ?? readings.at;
       if (!r || at === null || at <= (time(j.checked) ?? catalogue.at ?? 0)) return j;
-      return { ...j, last: r.last ?? j.last, result: r.result, off: r.off ?? j.off, note: r.note ?? j.note, checked: new Date(at).toISOString() };
-    }),
+      // Proof of an earlier good run says nothing about a later bad one.
+      const note = r.result !== "ok" && typeof j.note === "string" && j.note.startsWith("Proof: ") ? undefined : j.note;
+      return { ...j, when: r.when ?? j.when, last: r.last ?? j.last, result: r.result, off: r.off ?? j.off, note: r.note ?? note, checked: new Date(at).toISOString() };
+    }), ...added],
   };
 }
 
