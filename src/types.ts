@@ -415,6 +415,8 @@ export interface GatewayReads {
   /** `mainOnly`: each account's own main calendar alone. A gateway that honours it says so in its reply. */
   calendars(args: { start: string; days: number; mainOnly?: boolean }): Promise<unknown>;
   todos(): Promise<unknown>;
+  /** Adds one to-do and can do nothing else. Absent until Josh has given that sign-in. `sent: false` means it certainly was not added. */
+  addTodo?(args: { text: string }): Promise<unknown>;
   mail(): Promise<unknown>;
   /** Which of the owner's sign-ins work right now: states only. Absent until the gateway that has it is live. */
   connections?(): Promise<unknown>;

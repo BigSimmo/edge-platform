@@ -1,3 +1,4 @@
+import { isTodayItem, todayAgentOp } from "./hubToday";
 import { getAgentBrief } from "./agentBrief";
 import { buildCommandDigest } from "./commandDigest";
 import { recordCheckin, validateCheckin } from "./hub";
@@ -167,7 +168,7 @@ const MCP_TOOLS = [
           enum: ["low", "normal", "high", "critical"],
           description: "Item priority (default: normal)",
         },
-        source: { type: "string", description: "Source label (default: mcp)" },
+        source: { type: "string", description: "Source label (default: mcp). 'today' puts a question on Josh's Today list or reads his answers: body is JSON with op ask (id, title, why, yes_means, agent, link?, typed?, urgent?), list, take, close or filed." },
       },
       required: ["title", "body"],
       additionalProperties: false,
@@ -589,6 +590,7 @@ async function executeTool(
         typeof args.target === "string" ? (args.target as "inbox" | "paperclip" | "pc-mail-cmd") : "inbox";
       const priority = typeof args.priority === "string" ? args.priority : "normal";
       const source = typeof args.source === "string" && args.source.trim() ? args.source.trim() : "mcp";
+      if (isTodayItem(args)) return await todayAgentOp(env, body);
       let normalizedTitle = title;
       let normalizedBody = body;
       if (target === "pc-mail-cmd") {

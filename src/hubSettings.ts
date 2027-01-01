@@ -23,6 +23,8 @@ interface SettingDef { name: string; values: readonly string[]; fallback: string
 export const HUB_SETTINGS = {
   quiet_start: { name: "Quiet hours start", values: halfHours(18, 23), fallback: DEFAULT_QUIET_HOURS_CONFIG.start as string },
   quiet_end: { name: "Quiet hours end", values: halfHours(5, 11), fallback: DEFAULT_QUIET_HOURS_CONFIG.end as string },
+  decision_1: { name: "First question time", values: halfHours(5, 11), fallback: "07:30" },
+  decision_2: { name: "Second question time", values: halfHours(12, 21), fallback: "17:30" },
   morning_message: { name: "Morning Telegram summary", values: ON_OFF, fallback: "on" },
   morning_brief: { name: "Morning brief", values: ON_OFF, fallback: "on" },
   brief_mail: { name: "Personal mail in the brief", values: ON_OFF, fallback: "on" },
@@ -103,7 +105,7 @@ export async function listHubSettings(env: Env, nowMs = Date.now()): Promise<Rec
     now: nowMs,
     settings: await readStored(db),
     defaults: defaults(),
-    choices: { quiet_start: HUB_SETTINGS.quiet_start.values, quiet_end: HUB_SETTINGS.quiet_end.values },
+    choices: { quiet_start: HUB_SETTINGS.quiet_start.values, quiet_end: HUB_SETTINGS.quiet_end.values, decision_1: HUB_SETTINGS.decision_1.values, decision_2: HUB_SETTINGS.decision_2.values },
     changes: log.map((l) => ({ at: l.at, name: HUB_SETTINGS[l.key as HubSettingKey]?.name ?? "Removed setting", value: l.value })),
   };
 }
