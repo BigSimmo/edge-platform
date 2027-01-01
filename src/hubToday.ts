@@ -184,20 +184,22 @@ async function dropCapture(env: Env, body: Record<string, unknown>): Promise<voi
 
 const TODO_ID = /^[A-Za-z0-9]{1,40}$/;
 const dayOrNone = (v: unknown): v is string | null => v === null || (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(perthAt(v, "00:00")));
+const CLOCK = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+const timeOrNone = (v: unknown): boolean => v === null || (typeof v === "string" && /^\d{4}-\d{2}-\d{2}T[\d:.]{5,12}(?:Z|[+-]\d{2}:\d{2})$/.test(v) && !Number.isNaN(Date.parse(v)));
 /** Ticks off, un-ticks or moves one of his own to-dos. Only his own sign-in reaches this, and the emergency stop holds it. */
 async function changeTodo(env: Env, body: Record<string, unknown>, nowMs = Date.now()): Promise<void> {
-  const { do: op, id, due, date } = body;
+  const { do: op, id, due, due_at: dueAt, date, time } = body;
   if (typeof id !== "string" || !TODO_ID.test(id) || (op !== "done" && op !== "reopen" && op !== "move")) throw new TodayError("invalid_body");
-  if ((op !== "reopen" && !dayOrNone(due)) || (op === "move" && !dayOrNone(date))) throw new TodayError("invalid_body");
+  if ((op !== "reopen" && (!dayOrNone(due) || !timeOrNone(dueAt))) || (op === "move" && (!dayOrNone(date) || !(time === undefined || CLOCK.test(String(time)))))) throw new TodayError("invalid_body");
   const gate = await readStopGate(env, nowMs).catch(() => null);
   if (!gate || gate.stopped || gate.corrupt) throw new TodayError("stopped", 409);
   if (!env.GATEWAY_READS?.changeTodo) throw new TodayError("todo_sign_in_needed", 409);
-  const ask = { op, id, ...(op === "reopen" ? {} : { due: due as string | null }), ...(op === "move" ? { date: date as string | null } : {}) } as const;
+  const ask = { op, id, ...(op === "reopen" ? {} : { due: due as string | null, due_at: dueAt as string | null }), ...(op === "move" ? { date: date as string | null, ...(time === undefined ? {} : { time: String(time) }) } : {}) } as const;
   const r = (await env.GATEWAY_READS.changeTodo(ask).catch(() => null)) as { ok?: unknown; sent?: unknown; why?: unknown } | null;
   if (r?.ok === true) return;
   // Only a clear "not sent" is called a refusal. Anything else may have happened, so the page reads the list again.
   if (r?.sent !== false) throw new TodayError("todo_unsure", 502);
-  throw new TodayError(r.why === "changed" || r.why === "repeats" || r.why === "gone" || r.why === "sign_in_needed" ? `todo_${r.why}` : "todo_unavailable", 409);
+  throw new TodayError(r.why === "changed" || r.why === "repeats" || r.why === "subtasks" || r.why === "gone" || r.why === "sign_in_needed" ? `todo_${r.why}` : "todo_unavailable", 409);
 }
 
 /** Owner only, for reading as well: the list can hold personal lines. */
