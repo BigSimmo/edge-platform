@@ -32,6 +32,7 @@ const STUCK_TOLD = "stuck-alerts-told";
 const TELEGRAM_RETRY = "telegram-retry";
 const TELEGRAM_RETRY_MAX = 20;
 const TUNNEL_OUTAGE_MS = 6 * 3_600_000;
+const CHECK_FAILURE_TOLD_MS = 24 * 3_600_000;
 const RECENT_STOP_MS = 5 * 60_000;
 
 /** Titles the webhook producer gives queued GitHub failure and security notices (`[github] <event>.<detail> on <repo>`). */
@@ -890,6 +891,17 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
   async noteTunnelOutage(id: string, status: "down" | "degraded" | null, nowMs = Date.now()): Promise<void> {
     if (status) await this.ctx.storage.put(`tunnel-outage:${id}`, { status, at: nowMs });
     else await this.ctx.storage.delete(`tunnel-outage:${id}`);
+  }
+
+  /** True while a main-branch check Josh was told about is still failing. A day at most, so a missed pass can't hide it for long. */
+  async checkFailureTold(sourceKey: string, nowMs = Date.now()): Promise<boolean> {
+    const at = await this.ctx.storage.get<number>(`check-failing:${sourceKey}`);
+    return typeof at === "number" && nowMs - at < CHECK_FAILURE_TOLD_MS;
+  }
+
+  async noteCheckFailure(sourceKey: string, failing: boolean, nowMs = Date.now()): Promise<void> {
+    if (failing) await this.ctx.storage.put(`check-failing:${sourceKey}`, nowMs);
+    else await this.ctx.storage.delete(`check-failing:${sourceKey}`);
   }
 
   async alertEventCounts(): Promise<{ pending: number; unmatched: number; legacyUnreconciled: number }> {
