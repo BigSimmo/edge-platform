@@ -42,6 +42,16 @@ export function withholdTables(text: string): { text: string; withheld: number }
       if (cs.length > 1) rows.add(cs.join(""));
     } else if (table || (n > 1 || /[a-z]{3}/i.test(s)) && isNumberRow(s)) hide[i] = 2;
   }
+  // An open HTML cell or row hides everything up to its closing tag; a closing tag with no opening one hides what came before it.
+  for (const step of [1, -1]) {
+    let open = false;
+    for (let i = step > 0 ? 0 : n - 1; i >= 0 && i < n; i += step) {
+      const tags = t[i].match(/<\/?(?:table|tr|td|th)\b/gi);
+      if (tags) { const end = tags[step > 0 ? tags.length - 1 : 0].toLowerCase(); open = step > 0 ? end !== "</table" : end !== "<table"; }
+      else if (/^(?:#{1,6}\s|Library: )/.test(t[i])) open = false;
+      else if (open && !hide[i] && !own(t[i])) hide[i] = 3;
+    }
+  }
   // Lines wrapped inside a row.
   let last = -9, gap: number[] = [];
   for (let i = 0; i < n; i++) {
@@ -93,7 +103,7 @@ export function withholdTables(text: string): { text: string; withheld: number }
     let near = 0;
     for (let i = step > 0 ? 0 : n - 1; i >= 0 && i < n; i += step) {
       if (t[i] === "") continue;
-      if (loose[i] > 1 && TABLE_WARNING.test(t[i])) near = 2;
+      if (loose[i] && TABLE_WARNING.test(t[i])) near = 2;
       else if (frame(t[i])) near = 0;
       else if (!loose[i] && !own(t[i]) && near > 0) {
         near--;

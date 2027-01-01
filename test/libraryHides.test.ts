@@ -29,6 +29,10 @@ describe("the library's private list of wrong pages", () => {
     for (const plainText of ["Give 5 mg of gum leaf at night, then review.", "Call 08 1234 5678.", "- Gum leaf 5 mg 10 mg 20 mg"]) assert.equal(text(plainText), plainText);
     const beside = "Level\n4 to 8\nDo not exceed 9\n2 units\n\nThen give a further 5 mg of gum leaf slowly through the longer of the two lines.";
     assert.equal(text(beside), `${PASSAGE_NOTICE}\n`, "a dose goes when the warning beside it is hidden");
+    assert.doesNotMatch(text("# Made-up\n\nGive 5 mg at night.\n\n| Do not use | in pregnancy |\n\nCall the ward.") ?? "", /5 mg/, "a dose goes when the warning row beside it is hidden");
+    const cell = text("# Made-up\n\n<table><tr><td>\none sentence here\ntwo sentence here\nthree sentence here\nfour sentence here\nfive sentence here\n</td></tr></table>\n\nAfter the table.") ?? "";
+    assert.doesNotMatch(cell, /sentence here/, "text inside an open cell goes, however long");
+    assert.match(cell, /After the table\./);
     const rowOnOneLine = text("| Gum leaf | Koala Co | Clear |\n|---|---|---|\n| Wattle tip | Emu Co | Cloudy |\n\nGum leaf Koala Co Clear\n\nOrdinary words.");
     assert.equal(rowOnOneLine, `${PASSAGE_NOTICE}\n\nOrdinary words.`.replace("\n\n", "\n\n\n"));
     for (const line of ["[Source: Koala | 5 mg | 10 mg]", "[Source: Koala | Zoo | p3] Gum | 5 mg bd [3]"]) assert.equal(text(line), PASSAGE_NOTICE, line);
