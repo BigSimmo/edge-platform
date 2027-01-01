@@ -1,6 +1,6 @@
 // Incoming service notices are screened before they are stored, queued, assessed or sent. All details are made up.
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { buildGithubAlertEvent } from "../src/alertEvents.ts";
@@ -61,6 +61,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
   const prompts: string[] = [];
   const logs: string[] = [];
   const storage = new Map<string, unknown>();
+  let turn: Promise<unknown> = Promise.resolve();
   let state!: EdgeHubState;
   const env = {
     HUB_STATE: { idFromName: () => "primary", get: () => state },
@@ -77,6 +78,11 @@ function fixture(overrides: Record<string, unknown> = {}) {
       get: async (key: string) => storage.get(key),
       put: async (key: string, value: unknown) => void storage.set(key, value),
       delete: async (key: string) => storage.delete(key),
+      transaction(work: (txn: unknown) => Promise<unknown>) { // one at a time, as the real store does
+        const done = turn.then(() => work(this));
+        turn = done.catch(() => {});
+        return done;
+      },
       sql: {
         exec(query: string, ...args: (string | number | null)[]) {
           if (!args.length && /CREATE TABLE/.test(query)) return void hubDb.exec(query);
@@ -117,7 +123,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
     }
   }
   const everything = (json?: unknown) => JSON.stringify({ hub: dump(hubDb), ops: dump(opsDb), kv: [...kv], queued, sent, prompts, logs, json });
-  return { env, state, hubDb, opsDb, queued, sent, prompts, logs, post, everything };
+  return { env, state, hubDb, opsDb, queued, sent, prompts, logs, post, everything, storage };
 }
 
 const pr = (title: string, extra: Record<string, unknown> = {}) => ({
@@ -415,5 +421,106 @@ describe("routine GitHub notices", () => {
     const before = rows();
     assert.equal((await send("3", "success", 3)).json.accepted, false);
     assert.deepEqual([rows() - before, ops()], [1, ["open", "resolve"]], "the pass that closed the alert is kept");
+  });
+});
+
+describe("repeated GitHub check failures", () => {
+  const digest = (f: ReturnType<typeof fixture>) => (f.opsDb.prepare("SELECT text FROM alert_digest_queue ORDER BY id").all() as Array<{ text: string }>).map((r) => r.text);
+  let n = 0;
+  const workflow = (f: ReturnType<typeof fixture>, name: string, extra: Record<string, unknown> = {}) => {
+    const body = run(name, { id: 100 + ++n, ...extra });
+    return f.post("github", { ...body, repository: { ...body.repository, default_branch: "main" } },
+      { "x-github-event": "workflow_run", "x-github-delivery": `00000000-0000-4000-8000-${String(n).padStart(12, "0")}` });
+  };
+  const checkRun = (f: ReturnType<typeof fixture>, name: string, head_branch: string) =>
+    f.post("github", { action: "completed", repository: { id: 7, full_name: REPO, default_branch: "main" },
+      check_run: { id: ++n, name, status: "completed", conclusion: "failure", app: { id: 9 }, check_suite: { head_branch } } },
+    { "x-github-event": "check_run", "x-github-delivery": `00000000-0000-4000-8000-${String(n).padStart(12, "0")}` });
+
+  it("tells him once about a main-branch failure, lists the repeats, and tells him again after a pass or a day", async () => {
+    const f = fixture();
+    for (let i = 0; i < 4; i++) assert.equal((await workflow(f, "Secret scan")).status, 202);
+    assert.equal(f.sent.length, 1);
+    assert.deepEqual(digest(f), Array(3).fill(`GitHub check still failing in ${REPO}`));
+    await workflow(f, "CI", { workflow_id: 6 });
+    assert.equal(f.sent.length, 2, "another check is its own news");
+    for (let i = 0; i < 2; i++) await workflow(f, "Secret scan", { workflow_id: undefined });
+    assert.equal(f.sent.length, 4, "sent each time when GitHub's number is missing");
+    await workflow(f, "Secret scan", { conclusion: "success" });
+    await workflow(f, "Secret scan");
+    assert.equal(f.sent.length, 5, "a new failure after a pass");
+    const key = createHash("sha256").update("7:workflow_run:5:main").digest("hex");
+    assert.equal(await f.state.claimCheckFailure(key, "made-up run"), false);
+    assert.equal(await f.state.claimCheckFailure(key, "made-up run", Date.now() + 25 * 3_600_000), true);
+  });
+
+  it("sends one message when several runs of a check fail at the same moment", async () => {
+    const f = fixture();
+    await Promise.all([1, 2, 3].map(() => workflow(f, "Secret scan")));
+    assert.equal(f.sent.length, 1);
+    assert.equal(digest(f).length, 2);
+  });
+
+  it("never lets an unfinished or failed send hide the next failure", async () => {
+    const { state } = fixture();
+    const now = Date.now();
+    assert.equal(await state.claimCheckFailure("k", "a", now), true);
+    assert.equal(await state.claimCheckFailure("k", "b", now + 1000), false, "another run is sending it");
+    assert.equal(await state.claimCheckFailure("k", "a", now + 1000), true, "the same run may try again");
+    assert.equal(await state.claimCheckFailure("k", "b", now + 125_000), true, "a sender that died lets go after two minutes");
+    await state.finishCheckFailure("k", "a", true, now + 126_000);
+    await state.finishCheckFailure("k", "b", false, now + 126_000);
+    assert.equal(await state.claimCheckFailure("k", "c", now + 127_000), true, "a failed send lets go at once");
+    await state.clearCheckFailure("k");
+    await state.finishCheckFailure("k", "c", true, now + 128_000);
+    assert.equal(await state.claimCheckFailure("k", "d", now + 129_000), true, "a pass during the send is remembered");
+  });
+
+  it("keeps no wording from a check's name in what it stores", async () => {
+    const f = fixture();
+    for (let i = 0; i < 2; i++) await checkRun(f, DETAILS, "main");
+    assert.equal([...f.storage.keys()].filter((k) => /^check-failing:[0-9a-f]{64}$/.test(k)).length, 1);
+    assert.doesNotMatch(f.everything() + JSON.stringify([...f.storage]), LEAK);
+  });
+
+  it("tells apart two checks whose long names differ only at the end", async () => {
+    const f = fixture();
+    for (const end of ["one", "two", "one"]) await checkRun(f, `${"made-up matrix job ".repeat(8)}${end}`, "main");
+    assert.equal(f.sent.length, 2);
+  });
+
+  it("knows a default branch that isn't called main", async () => {
+    const f = fixture();
+    const post = (conclusion: string) => f.post("github", { ...run("Windows estate checks", { id: 500 + ++n, head_branch: "review-base", conclusion }), repository: { id: 7, full_name: REPO, default_branch: "review-base" } },
+      { "x-github-event": "workflow_run", "x-github-delivery": `00000000-0000-4000-8000-${String(n).padStart(12, "0")}` });
+    for (const c of ["failure", "failure", "success", "failure"]) await post(c);
+    assert.equal(f.sent.length, 2);
+    assert.equal(digest(f).length, 1);
+  });
+
+  it("lists an ordinary failure on a working branch, and sends one about safety, security, backups or a release", async () => {
+    const f = fixture();
+    await workflow(f, "Windows checks", { head_branch: "made-up-branch" });
+    await checkRun(f, "windows-latest", "made-up-branch");
+    assert.equal(f.sent.length, 0);
+    assert.deepEqual(digest(f), Array(2).fill(`GitHub check failed on a working branch in ${REPO}`));
+    for (const name of ["Secret scan", "Security review", "Guard checks", "Nightly backup", "Deploy", "Emergency stop checks", "E_stop checks", "Safety checks", "PHI_filter checks"]) await workflow(f, name, { head_branch: "made-up-branch" });
+    await checkRun(f, "GitGuardian Security Checks", "made-up-branch");
+    await workflow(f, "Windows checks", { head_branch: "" });
+    assert.equal(f.sent.length, 11, "an unknown branch is sent too");
+  });
+
+  it("sends a critical failure every time, and sends when the record or the list can't be used", async () => {
+    const critical = fixture({ AI: { async run() { return { response: '{"urgency":"critical","summary":"made-up triage"}' }; } } });
+    for (let i = 0; i < 2; i++) await workflow(critical, "CI");
+    await workflow(critical, "CI", { head_branch: "made-up-branch" });
+    assert.equal(critical.sent.length, 3);
+    const broken = fixture();
+    (broken.state as any).claimCheckFailure = async () => { throw new Error("made up failure"); };
+    for (let i = 0; i < 2; i++) await workflow(broken, "CI");
+    assert.equal(broken.sent.length, 2);
+    const noList = fixture({ OPS_DB: undefined });
+    for (let i = 0; i < 2; i++) await workflow(noList, "CI");
+    assert.equal(noList.sent.length, 2);
   });
 });

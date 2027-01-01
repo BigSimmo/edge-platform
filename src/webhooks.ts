@@ -1,5 +1,5 @@
 import { SECURITY_OPEN, buildGithubAlertEvents } from "./alertEvents";
-import type { Env, IntakeMessage, WebhookEventRecord } from "./types";
+import type { CheckSendRule, Env, IntakeMessage, WebhookEventRecord } from "./types";
 import {
   PayloadTooLargeError,
   jsonResponse,
@@ -12,8 +12,9 @@ import {
   verifyHmacSha256,
 } from "./security";
 import { getHubState } from "./state";
-import { notifyGithubWorkflow, sendTelegramAlert } from "./monitor";
+import { dispatchCheckFailure, notifyGithubWorkflow, sendTelegramAlert } from "./monitor";
 import { applyPriorityFloor, classifyWebhookAlertCategory, dispatchTelegramAlert } from "./alertBudget";
+import { hasProtectedWording } from "./alertSettings";
 import { logWebhookAudit } from "./opsDb";
 import { raiseToFloor, summarizeNonClinicalTriage, urgencyByWords } from "./triage";
 import { handleBotCallbackQuery, handleBotMessage } from "./botCommands";
@@ -397,6 +398,29 @@ async function resolveCloudflareWebhookSecret(env: Env): Promise<string> {
   return (env.EDGE_WEBHOOK_SECRET || "").trim();
 }
 
+/** Besides the wording his own alert settings protect, these can sit inside a longer word. */
+const PROTECTED_CHECK = /secret|security|safety|leak|credential|guard|codeql|backup|restore|patient|phi|stop|deploy|release/i;
+
+/** One finished check in a signed delivery: a stable name for it when it ran on the default branch, and whether it passed. */
+async function finishedCheck(request: Request, body: Record<string, unknown>): Promise<{ onDefault: boolean; key: string | null; passed: boolean } | null> {
+  const event = (request.headers.get("x-github-event") || "").trim().toLowerCase();
+  if (event !== "workflow_run" && event !== "check_run" && event !== "check_suite") return null;
+  const nested = asRecord(body[event]);
+  const suite = event === "check_run" ? asRecord(nested?.check_suite) : nested;
+  const repo = asRecord(body.repository);
+  const branch = asString(suite?.head_branch).toLowerCase();
+  const main = asString(repo?.default_branch).toLowerCase();
+  if (!branch || !main) return null;
+  const onDefault = branch === main || branch === "main" || branch === "master";
+  // GitHub's own numbers, so a renamed check or a shared name can't be taken for another.
+  const id = event === "workflow_run" ? nested?.workflow_id : asRecord(nested?.app)?.id;
+  const known = onDefault && Number.isSafeInteger(repo?.id) && Number.isSafeInteger(id);
+  const name = event === "check_run" ? `:${asString(nested?.name)}` : "";
+  // Hashed, because the branch and the check's name are anyone's wording and the key is stored.
+  const key = known ? await sha256Hex(`${repo?.id}:${event}:${id}:${branch}${name}`) : null;
+  return { onDefault, key, passed: asString(nested?.conclusion).toLowerCase() === "success" };
+}
+
 /** Cloudflare's own fields (data.tunnel_id, data.new_status), never its wording. Null for anything else, which stays instant. */
 function tunnelNotice(alertType: string, data: unknown): { id: string; status: "healthy" | "degraded" | "down" } | null {
   const d = asRecord(data);
@@ -608,6 +632,7 @@ export async function handleWebhook(request: Request, env: Env, source: string):
 
   const state = getHubState(env);
   let movedAnAlert = false;
+  const check: CheckSendRule = {};
 
   // Structured alert event from the HMAC-verified delivery (JOSA-653): failures AND recoveries, with stable
   // repo/workflow/branch or alert-number keys. Built from validated fields only; never from free text.
@@ -626,6 +651,17 @@ export async function handleWebhook(request: Request, env: Env, source: string):
         return jsonResponse({ ok: false, accepted: classified.accepted, queued: false, eventId, reason: "alert_event_unrecorded" }, 503);
       }
     }
+  }
+
+  const finished = typedSource === "github" && !dryRun ? await finishedCheck(request, body) : null;
+  if (finished?.key) {
+    if (finished.passed) await state.clearCheckFailure(finished.key).catch(() => {});
+    else check.githubWorkflowAlertKey = finished.key;
+  } else if (finished && !finished.onDefault) {
+    // Ordinary only when its wording names nothing about safety, security, backups or a release.
+    const text = `${classified.title} ${classified.summary}`;
+    check.githubWorkflowAlertRoutine = !PROTECTED_CHECK.test(text) && !hasProtectedWording(text) &&
+      ["unknown", "routine_notice"].includes(classifyWebhookAlertCategory("github", classified.eventType, text));
   }
 
   if (deliveryEventId && classified.accepted && !dryRun && typeof state.hasWebhookEvent === "function") {
@@ -716,17 +752,21 @@ export async function handleWebhook(request: Request, env: Env, source: string):
     const item: IntakeMessage = { ...base, body: enrichedBody, priority };
     const notify = priority === "high" || priority === "critical";
     const alertText = `[${base.source.toUpperCase()}] ${base.title}\n${assessment?.summary || base.body}`;
-    return { item, notify, alertText };
+    // A critical notice always goes straight out.
+    return { item, notify, alertText, check: {
+      githubWorkflowAlertKey: priority === "critical" ? undefined : check.githubWorkflowAlertKey,
+      githubWorkflowAlertRoutine: priority === "critical" ? undefined : check.githubWorkflowAlertRoutine,
+    } };
   }
 
-  const { item, notify, alertText } = buildDispatch(triage, initialItem);
+  const { item, notify, alertText, check: sendRule } = buildDispatch(triage, initialItem);
   if (githubId) {
     let admission: { duplicate: boolean; message: IntakeMessage | null };
     let ownsQueueAttempt = false;
     let auditSummary = safeSummary;
     try {
       admission = await state.admitGithubWorkflow(webhookRecord, {
-        ...item, githubWorkflowCompletion: true, githubWorkflowAlert: notify ? alertText : undefined,
+        ...item, githubWorkflowCompletion: true, githubWorkflowAlert: notify ? alertText : undefined, ...sendRule,
       });
       const claim = await state.claimGithubWorkflowEffect(eventId, "queue");
       if (claim.token) {
@@ -741,7 +781,7 @@ export async function handleWebhook(request: Request, env: Env, source: string):
             const plan = buildDispatch(triage, original);
             const message: IntakeMessage = {
               ...plan.item, githubWorkflowCompletion: true,
-              githubWorkflowAlert: plan.notify ? plan.alertText : undefined,
+              githubWorkflowAlert: plan.notify ? plan.alertText : undefined, ...plan.check,
             };
             if (!await state.saveGithubWorkflowPlan(eventId, claim.token, message)) {
               throw new Error("Queue planning claim expired");
@@ -767,7 +807,7 @@ export async function handleWebhook(request: Request, env: Env, source: string):
     let alert: string;
     try {
       if (admission.message?.githubWorkflowAlert) {
-        alert = await notifyGithubWorkflow(env, eventId, admission.message.githubWorkflowAlert);
+        alert = await notifyGithubWorkflow(env, eventId, admission.message.githubWorkflowAlert, admission.message);
       } else {
         // The queue now owns the retained message. A duplicate without its body only reads the effect.
         alert = (await state.getGithubWorkflowEffect(eventId, "telegram")) ?? "uncertain";
@@ -798,11 +838,11 @@ export async function handleWebhook(request: Request, env: Env, source: string):
       classifyWebhookAlertCategory(typedSource, classified.eventType, `${classified.title} ${classified.summary}`),
       item.priority === "critical" ? null : "high",
     );
-    await sendTelegramAlert(env, alertText, {
+    await dispatchCheckFailure(env, alertText, sendRule, () => sendTelegramAlert(env, alertText, {
       category: webhookCategory,
       digestText: `${typedSource} notice: ${safeEventType.slice(0, 60)}`,
       retryRefused: true,
-    });
+    }));
   }
 
   return jsonResponse({ ok: true, accepted: true, queued: true, eventId, triage }, 202);

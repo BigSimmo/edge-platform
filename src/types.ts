@@ -37,8 +37,15 @@ export interface BrowserRunBinding {
   fetch?(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
 }
 
+/** How a failed-check notice is sent. Empty means straight away. */
+export type CheckSendRule = { githubWorkflowAlertKey?: string; githubWorkflowAlertRoutine?: boolean };
+
 export interface IntakeMessage {
   githubWorkflowAlert?: string;
+  /** Names one check on a main branch. While it keeps failing, Josh is told once and repeats go in the morning list. */
+  githubWorkflowAlertKey?: string;
+  /** An ordinary check failed on a working branch: its author sees it there, so it goes in the morning list. */
+  githubWorkflowAlertRoutine?: boolean;
   githubWorkflowCompletion?: boolean;
   id: string;
   source: string;
@@ -291,6 +298,9 @@ export interface EdgeHubStateRpc {
   takeTelegramRetries(): Promise<{ texts: string[]; dropped: number }>;
   tunnelOutage(id: string, nowMs?: number): Promise<"down" | "degraded" | null>;
   noteTunnelOutage(id: string, status: "down" | "degraded" | null, nowMs?: number): Promise<void>;
+  claimCheckFailure(sourceKey: string, sender: string, nowMs?: number): Promise<boolean>;
+  finishCheckFailure(sourceKey: string, sender: string, told: boolean, nowMs?: number): Promise<void>;
+  clearCheckFailure(sourceKey: string): Promise<void>;
   alertEventCounts(): Promise<{ pending: number; unmatched: number; legacyUnreconciled: number }>;
   earliestPendingAlertEvent(sourceKey: string): Promise<(import("./alertEvents").AlertEventInput & { seq: number; attempts: number; createdAt: string }) | null>;
   listPendingSourceHeads(limit?: number, excludeSources?: string[], healthOnly?: boolean): Promise<Array<import("./alertEvents").AlertEventInput & { seq: number; attempts: number }>>;

@@ -1,5 +1,5 @@
 import { OPENCLAW_GOOD_NOTE, OPENCLAW_LAST_GOOD_KEY } from "./checkinMemory";
-import type { Env, InboxItem, PcMailCommand, ProbeResult, ProbeStatus, ProbeTarget, RealActionCheck } from "./types";
+import type { CheckSendRule, Env, InboxItem, PcMailCommand, ProbeResult, ProbeStatus, ProbeTarget, RealActionCheck } from "./types";
 import { matchesClinicalPolicy, redactSecrets, resolveSecret, validatePcMailCommand } from "./security";
 import { getHubState } from "./state";
 import { ensureOpsSchema, logMonitorHistory } from "./opsDb";
@@ -618,14 +618,44 @@ export async function sendTelegramAlert(
   return res.sent || res.heldBySettings === true; // held by Josh's settings counts as handled, so callers don't retry
 }
 
-export async function notifyGithubWorkflow(env: Env, id: string, alertText: string): Promise<string> {
+/**
+ * Sends a failed-check notice straight away, or puts it in the morning list when it is a repeat of a main-branch failure
+ * he has been told about, or an ordinary failure on a working branch. If that can't be looked up, it is sent.
+ */
+export async function dispatchCheckFailure(
+  env: Env, text: string, check: CheckSendRule, send: () => Promise<boolean>, sender: string = crypto.randomUUID(),
+): Promise<boolean> {
+  const state = getHubState(env);
+  const key = check.githubWorkflowAlertKey;
+  const repeat = key ? !(await state.claimCheckFailure(key, sender).catch(() => true)) : false;
+  if (repeat || check.githubWorkflowAlertRoutine) {
+    const repo = / on (\S+)$/.exec(text.split("\n")[0])?.[1] ?? "GitHub";
+    const digestText = repeat ? `GitHub check still failing in ${repo}` : `GitHub check failed on a working branch in ${repo}`;
+    const res = await dispatchTelegramAlert(env, text, { category: "routine_notice", digestText });
+    if (res.sent || res.queued || res.heldBySettings) return true;
+  }
+  let sent = false;
+  try {
+    sent = await send();
+  } finally {
+    if (key) await state.finishCheckFailure(key, sender, sent).catch(() => {});
+  }
+  return sent;
+}
+
+export async function notifyGithubWorkflow(
+  env: Env, id: string, alertText: string, check: CheckSendRule = {},
+): Promise<string> {
   const state = getHubState(env);
   const { token, status } = await state.claimGithubWorkflowEffect(id, "telegram");
   if (!token) return status;
-  const receipt = await sendTelegramMessage(env, alertText);
-  const outcome = receipt.ok && Number.isSafeInteger(receipt.messageId) ? "sent" : "uncertain";
-  // Only a plain refusal: after a lost answer the message may have arrived.
-  if (receipt.error?.startsWith("Telegram HTTP")) await queueTelegramRetry(env, alertText);
+  const handled = await dispatchCheckFailure(env, alertText, check, async () => {
+    const receipt = await sendTelegramMessage(env, alertText);
+    // Only a plain refusal: after a lost answer the message may have arrived.
+    if (receipt.error?.startsWith("Telegram HTTP")) await queueTelegramRetry(env, alertText);
+    return receipt.ok && Number.isSafeInteger(receipt.messageId);
+  }, id);
+  const outcome = handled ? "sent" : "uncertain";
   await state.finishGithubWorkflowEffect(id, "telegram", token, outcome);
   return outcome;
 }

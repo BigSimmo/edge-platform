@@ -1274,7 +1274,7 @@ export default {
             const item = await state.enqueueItem(msg.body);
             if (msg.body.githubWorkflowCompletion) await state.confirmGithubWorkflowQueued(item.id);
             if (msg.body.githubWorkflowCompletion && msg.body.githubWorkflowAlert) {
-              await notifyGithubWorkflow(env, item.id, msg.body.githubWorkflowAlert);
+              await notifyGithubWorkflow(env, item.id, msg.body.githubWorkflowAlert, msg.body);
             }
             msg.ack();
           } else {
@@ -1299,7 +1299,7 @@ export default {
           }
         }
         if (msg.body.githubWorkflowCompletion && msg.body.githubWorkflowAlert) {
-          await notifyGithubWorkflow(env, item.id, msg.body.githubWorkflowAlert);
+          await notifyGithubWorkflow(env, item.id, msg.body.githubWorkflowAlert, msg.body);
         }
         msg.ack();
       } catch (err) {
