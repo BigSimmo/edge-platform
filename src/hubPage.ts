@@ -618,21 +618,52 @@ const workMailLines=w=>{
 };
 // Reuse each summary's controls so heartbeat redraws keep pending reads and display lines.
 const personalControls=new Map();
+// The last good work headings stay in this page's memory only (never stored), for at most a day from their read.
+const WORK_KEEP_MS=86400000;
+const keepWorkMail=(kept,w,now)=>{
+  if(w?.state==='off')return null;
+  const live=kept&&now-Date.parse(kept.read_at)<WORK_KEEP_MS?kept:null;
+  if(w?.state!=='ok'||!(now-Date.parse(w.read_at)<WORK_KEEP_MS)||!Array.isArray(w.flagged)||!Array.isArray(w.unread))return live;
+  if(!w.partial)return w;
+  // An incomplete read never replaces a complete one, nor empties a list that had headings.
+  if(!w.flagged.length&&!w.unread.length)return live;
+  return !live||(live.partial&&['flagged','unread'].every(k=>w[k].length||!live[k].length))?w:live;
+};
+const keptWorkLines=(kept,w)=>{
+  if(!kept||kept===w)return workMailLines(w);
+  const why=w?.state==='ok'?'Latest check was incomplete':personalMissing(w?.state);
+  return [why+' · showing headings as of '+personalStamp(kept.read_at),...workMailLines(kept).slice(1)];
+};
 const makePersonalControls=id=>{
   const status=h('div',{c:'sm',role:'status','aria-live':'polite',t:'Private summary · select Refresh to check.'});
   const workStatus=id==='mail'?h('div',{c:'sm',role:'status','aria-live':'polite',t:'Select Refresh above to check work mail.'}):null;
   const button=h('button',{type:'button',c:'alt',t:'Refresh'});
+  let kept=null,expiry;
+  const showWork=w=>{
+    if(!workStatus)return;
+    kept=keepWorkMail(kept,w,Date.now());
+    clearTimeout(expiry);
+    workStatus.replaceChildren(...keptWorkLines(kept,w).map(t=>h('p',{t})));
+    if(kept)expiry=setTimeout(()=>{
+      if(kept!==w)return showWork(w);
+      kept=null;
+      workStatus.replaceChildren(h('p',{t:'Headings expired · select Refresh above.'}));
+    },Date.parse(kept.read_at)+WORK_KEEP_MS-Date.now());
+  };
   button.addEventListener('click',async()=>{
     button.disabled=true;
     status.textContent='Checking…';
-    if(workStatus)workStatus.textContent='Checking…';
+    if(workStatus&&!kept)workStatus.textContent='Checking…';
     try{
       const data=await getJ('/hub-api/'+({cal:'my-week?days=7',todoist:'todos',mail:'mail'})[id],16000);
       status.replaceChildren(...personalLines(id,data).map(t=>h('p',{t})));
-      if(workStatus)workStatus.replaceChildren(...workMailLines(data?.work).map(t=>h('p',{t})));
-    }catch{
+      if(data?.stopped)kept=null;
+      showWork(data?.work);
+    }catch(e){
       status.textContent='Unavailable · check your Hub sign-in or open the source app.';
-      if(workStatus)workStatus.textContent='Unavailable';
+      // The Hub itself refused (signed out, or stopped): show no work headings. Only a slow or lost connection keeps them.
+      if(/^HTTP /.test(e?.message||''))kept=null;
+      showWork({state:'unavailable'});
     }finally{button.disabled=false}
   });
   return {button,status,workStatus};

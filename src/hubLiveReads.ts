@@ -678,7 +678,7 @@ function workMail(data: Record<string, unknown>, readAt: string): { view: WorkMa
 async function mail(env: Env, now: () => number, limitMs: number, storeLimitMs: number) {
   const none = (state: "off" | "unavailable") => ({ state, read_at: null, accounts: eachAccount(state), flagged: [], unread: [], waiting: [], drafts: [], work: emptyWorkMail(state) });
   if (await readStore(env, MAIL_SWITCH_KEY, storeLimitMs) !== "on") return none("off");
-  if (await isStopped(env, storeLimitMs)) return none("unavailable");
+  if (await isStopped(env, storeLimitMs)) return { ...none("unavailable"), stopped: true };   // the page clears kept headings
   try {
     const data = await askGateway(env, limitMs, (gateway) => gateway.mail());
     const readAt = new Date(now()).toISOString();

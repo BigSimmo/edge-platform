@@ -551,7 +551,7 @@ describe("hub live reads: emergency stop and a slow store", () => {
     assert.equal((await read(slow.env, LIBRARY_COUNTS_PATH)).body.state, "unavailable");
     for (const e of [env, slow.env]) {
       const tasksRead = (await read(e, TODOS_PATH)).body, mailRead = (await read(e, MAIL_PATH)).body;
-      assert.deepEqual([tasksRead.state, tasksRead.done, mailRead.state, mailRead.accounts.personal.state], ["unavailable", null, "unavailable", "unavailable"]);
+      assert.deepEqual([tasksRead.state, tasksRead.done, mailRead.state, mailRead.accounts.personal.state, mailRead.stopped], ["unavailable", null, "unavailable", "unavailable", true]);
     }
     assert.deepEqual([calls.length, asked.length, store.puts.length, slow.store.puts.length], [0, 0, 0, 0]);
   });
