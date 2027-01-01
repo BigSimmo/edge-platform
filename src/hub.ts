@@ -76,6 +76,7 @@ import { readSwitchboardWatch } from "./switchboardMonitor";
 import { parseMetrics, storeMetrics, validateMetrics, type PcMetrics } from "./pcMetrics";
 import { isRulesFingerprint, listRulesFingerprints, readCanaryReceipt, RULES_SOURCE_ID, storeRulesFingerprint, validateRulesFingerprint } from "./rulesCheckin";
 import { outsideWatchState } from "./outsideWatch";
+import { MINOR_ALERTS_ID } from "./alertSettings";
 
 export { RULES_SOURCE_ID } from "./rulesCheckin";
 
@@ -263,8 +264,8 @@ export function observeCheckin(row: CheckinRow, nowMs: number): CheckinView {
 export async function listCheckins(env: Env, nowMs = Date.now(), { includeRetiredProof = false } = {}): Promise<CheckinView[] | null> {
   const db = await checkinDb(env);
   if (!db) return null;
-  const res = await db.prepare("SELECT * FROM agent_checkins WHERE instr(agent, '/') = 0 AND (? OR status <> 'retired') ORDER BY agent LIMIT ?")
-    .bind(Number(includeRetiredProof), CHECKIN_MAX_AGENTS).all<StoredCheckin>();
+  const res = await db.prepare("SELECT * FROM agent_checkins WHERE instr(agent, '/') = 0 AND agent <> ? AND (? OR status <> 'retired') ORDER BY agent LIMIT ?")
+    .bind(MINOR_ALERTS_ID, Number(includeRetiredProof), CHECKIN_MAX_AGENTS).all<StoredCheckin>();
   return (res.results || []).map(({ status, ...row }) => status === "retired"
     // Let the incident cycle close the synthetic incident through its normal recovery path.
     ? { ...row, status: "ok", observed: "ok", age_min: null, heartbeat_expires_at: null, metrics: null }
