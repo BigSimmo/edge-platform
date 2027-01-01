@@ -116,4 +116,12 @@ describe("the lighter filter hides labelled numbers and leaves doses alone", () 
       }
     });
   }
+  const grouped = (seed: number, mark: string, ...sizes: number[]) => sizes.map((n, i) => digits(n, seed + i)).join(mark);
+  for (const number of [grouped(1, " ", 2, 5), grouped(1, "-", 3, 3), grouped(1, "-", 3, 3, 3), grouped(1, " ", 3, 3, 3)]) {
+    it(`a number in groups of ${number.split(/[ -]/).map((x) => x.length).join("+")} goes, the dose after it stays`, () => {
+      for (const after of [number.length > 8 ? "; 400 mg lithium" : " 400 mg amisulpride nocte", ", 10 mg olanzapine", ", 1 200 000 international units benzathine benzylpenicillin IM"]) {
+        assert.equal(redactSecrets(`MRN ${number}${after}`), `MRN [patient number hidden]${after}`);
+      }
+    });
+  }
 });
