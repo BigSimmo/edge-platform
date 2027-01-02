@@ -21,10 +21,10 @@ describe("status reply", () => {
   it("says all is well in one line, with the Perth time", () => {
     const t = card();
     assert.match(t, /^🟢 Everything is working\nAs of 11:05 pm, Fri 1 Jan\n\nGlobal ESTOP: CLEAR\n/);
-    assert.match(t, /Your PC: on\nPC commands: allowed\nHermes on your PC: ready, last active 10:35 pm\nHermes Cloud: ready/);
+    assert.match(t, /Your PC: on\nUse your PC from your phone: https:\/\/desktop\.joshsimpson\.me \(your PC must be on\)\nPC commands: allowed\nHermes on your PC: ready, last active 10:35 pm\nHermes Cloud: ready/);
     assert.match(t, /Switchboard: running\nPaperclip backup: 11:04 pm/);
     assert.match(t, /✅ 2 of 2 services answering: Paperclip and mail/);
-    assert.doesNotMatch(t, /queue|HTTP/i);
+    assert.doesNotMatch(t, /queue|\bHTTP\b/i);
   });
   it("never shows a retired check as down", () => {
     const t = card({ monitors: [mon("paperclip-hub"), mon("clinical-rag-search", { last_ok: 0, last_checked_at: ago(1500) }), mon("crosswalk-relay")] });

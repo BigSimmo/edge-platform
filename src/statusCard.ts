@@ -118,6 +118,7 @@ export function renderStatusCard(s: StatusCardInput): string {
 
   lines.push("");
   if (h && !h.pcOff) lines.push(h.pcOn ? "Your PC: on" : "Your PC: can't tell if it's on");
+  lines.push("Use your PC from your phone: https://desktop.joshsimpson.me (your PC must be on)");
   if (!s.pcCommands.unreadable) lines.push(`PC commands: ${s.pcCommands.allowed ? "allowed" : "paused"}`);
   for (const key of ["hermes-local", "hermes-cloud"]) {
     const a = h?.agents.items.find((x) => x.name === key);
