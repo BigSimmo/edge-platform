@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
-import { verify } from "../src/approvals.ts";
+import { handleApprovals, verify } from "../src/approvals.ts";
+import type { Env as HubEnv } from "../src/types.ts";
 import { affirmative, checkTelegramEvent, Declined, explicitTargetConflict, isPlainApproval, norm, ownerOnly, parseAsk, recordTtlMs, withdraws, withoutCourtesy } from "../src/notaryRules.ts";
 import worker, { notarise, type NotaryEnv } from "../src/notaryWorker.ts";
 
@@ -1013,3 +1014,32 @@ it("signs an everyday yes with his exact words, condition included", async (t) =
     assert.deepEqual(n.records().map((r) => [r.words, r.risk]), [["yes merge it when green", "low"]]);
   } finally { n.restore(); }
 });
+
+// A refusal an agent filed points at the approval, so the database won't delete that row. Taking the yes back must still count.
+for (const how of ["reply", "edit", "stop"]) {
+  it(`he can take back a yes by ${how} after an agent refused it`, async (t) => {
+    t.mock.method(Date, "now", () => T0 + 10_000);
+    const n = setup();
+    try {
+      const hub = { ...n.env, APPROVAL_PUBLIC_KEYS: JSON.stringify({ "notary-test": rawPublic }),
+        HUB_STATE: { idFromName: () => ({}), get: () => ({ recordAlertEvent: async () => ({}) }) } } as unknown as HubEnv;
+      const ask = await n.ask(ASK);
+      const yes = n.update("yes", n.replyTo(ask));
+      await n.call("getUpdates", { ok: true, result: [yes] });
+      const [record] = n.records();
+      const base = "https://hub.example/api/approvals";
+      const send = (path: string, body?: unknown, id?: string) => handleApprovals(
+        new Request(base + path, body ? { method: "POST", body: JSON.stringify(body) } : {}), hub, new URL(base + path), id);
+      const lookup = "?" + new URLSearchParams({ target: record.scope.targets[0], step: record.scope.steps[0] });
+      const found = async () => (await (await send(lookup)).json() as { records: unknown[] }).records.length;
+      assert.equal(await found(), 1);
+      assert.equal((await send(`/${record.id}/refusal`, { agent: "codex", reason: "scope-mismatch" }, record.id)).status, 200);
+      if (how === "reply") await n.owner("no wait", n.replyTo(ask));
+      else if (how === "edit") await n.ownerEdits(yes, "no");
+      else await n.owner("no wait");
+      assert.equal(await found(), 0);
+      assert.equal((await send("", record)).status, 403);
+      assert.ok(n.events().includes(`revoked-by-${how}`));
+    } finally { n.restore(); }
+  });
+}

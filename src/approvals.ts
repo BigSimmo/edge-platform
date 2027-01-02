@@ -230,10 +230,12 @@ async function submit(db: D1Database, env: Env, request: Request, keys: Record<s
   const record = canonicalJson(body);
   const result = await db.prepare(`
     INSERT INTO approvals (id, expires_at_us, record_json)
-    SELECT ?, ?, ? WHERE ? > ? ON CONFLICT(id) DO NOTHING
-  `).bind(id, expires, record, expires, Date.now() * 1000).run();
+    SELECT ?, ?, ? WHERE ? > ? AND NOT EXISTS (SELECT 1 FROM notary_withdrawn WHERE rec_id = ?) ON CONFLICT(id) DO NOTHING
+  `).bind(id, expires, record, expires, Date.now() * 1000, id).run();
   if (result.meta.changes) return jsonResponse({ ok: true, id }, 201);
-  const existing = await db.prepare("SELECT record_json FROM approvals WHERE id = ?").bind(id).first<string>("record_json");
+  // A withdrawn approval keeps its valid signature, so posting it again must not bring it back.
+  const existing = await db.prepare(`SELECT record_json FROM approvals WHERE id = ?
+    AND NOT EXISTS (SELECT 1 FROM notary_withdrawn WHERE rec_id = approvals.id)`).bind(id).first<string>("record_json");
   if (!existing) return jsonResponse({ error: "approval_refused" }, 403);
   return existing === record ? jsonResponse({ ok: true, id }) : jsonResponse({ error: "approval_id_conflict" }, 409);
 }
@@ -246,6 +248,7 @@ async function lookup(db: D1Database, url: URL, keys: Record<string, unknown>): 
     SELECT record_json FROM approvals
     WHERE expires_at_us > ?
       AND NOT EXISTS (SELECT 1 FROM approval_claims WHERE approval_id = approvals.id)
+      AND NOT EXISTS (SELECT 1 FROM notary_withdrawn WHERE rec_id = approvals.id)
       AND EXISTS (SELECT 1 FROM json_each(record_json, '$.scope.targets') WHERE value = ?)
       AND EXISTS (SELECT 1 FROM json_each(record_json, '$.scope.steps') WHERE value = ?)
     ORDER BY expires_at_us, id

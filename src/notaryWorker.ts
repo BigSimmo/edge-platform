@@ -413,12 +413,17 @@ export function recordIdFor(botId: string, chatId: string, messageId: number): P
 async function revoke(db: D1Database, botId: string, recId: string, code: string, nowMs: number): Promise<void> {
   // Mark the ask revoked in the same batch, so a duplicate in-flight copy of the yes can never store it again.
   // The tombstone also covers an answer that has not made a record yet.
-  const [, , gone] = await db.batch([
+  // The row goes afterwards, on its own: a refusal an agent filed points at it, so the database won't delete it, and that
+  // must not undo the withdrawal. A row left behind is never offered or claimed, and is purged with its refusals.
+  await db.batch([
     db.prepare("INSERT OR IGNORE INTO notary_withdrawn (bot_id, rec_id, at_ms) VALUES (?, ?, ?)").bind(botId, recId, nowMs),
     db.prepare("UPDATE notary_asks SET status = 'revoked' WHERE bot_id = ? AND record_id = ?").bind(botId, recId),
-    db.prepare("DELETE FROM approvals WHERE id = ?").bind(recId),
-  ]) as { meta?: { changes?: number } }[];
-  if (gone?.meta?.changes) await logEvent(db, botId, code, nowMs);
+  ]);
+  let withdrew = true;
+  try {
+    withdrew = Boolean((await db.prepare("DELETE FROM approvals WHERE id = ?").bind(recId).run()).meta?.changes);
+  } catch { /* still there, and withdrawn */ }
+  if (withdrew) await logEvent(db, botId, code, nowMs);
 }
 
 // A stop typed without Reply withdraws every approval he gave before it, for as long as that approval lasts (up to 24 hours).

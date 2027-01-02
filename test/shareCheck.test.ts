@@ -162,6 +162,47 @@ describe("shared PDF and Word files (item 35)", () => {
     for (const [bytes, name, type] of texts) assert.equal(await check(bytes, name, type), null, name);
   });
 
+  it("refuses a picture or document written out inside a text file, but allows small icons and fonts", async () => {
+    const check = (text: string, name: string, encoding: BufferEncoding = "utf8") => sharedDocumentWarning(none, new Uint8Array(Buffer.from(text, encoding)), name, "");
+    const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
+    const lines = (text: string, gap = "\r\n") => text.match(/.{1,76}/g)!.join(gap);
+    const sheet = b64(docx({ "xl/sharedStrings.xml": `<t>${PATIENT}</t>` }));
+    const photo = (size: number) => b64(new Uint8Array(Array.from({ length: size }, (_, i) => (i * i * 31 + i * 7) % 256)));
+    const refused: [string, string][] = [
+      [`<a href="data:application/vnd.ms-excel;base64,${sheet}">Table</a>`, "sheet.html"],
+      [`<script>const file = "${sheet}";</script>`, "script.html"],
+      [`<img src="data:image/png;base64,${photo(9000)}">`, "photo.html"],
+      [`<style>p{background:url(data:image/jpeg;base64,${photo(9000)})}</style>`, "style.html"],
+      [`{"image": "${lines(photo(9000), "\\n")}"}`, "photo.json"],
+      [`Subject: Agenda\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n\r\n${lines(sheet)}`, "mail.eml"],
+      [`![photo](data:image/png;base64,${photo(9000)})`, "photo.md"],
+      [JSON.stringify({ image: photo(60_000) }).replaceAll("/", "\\/"), "php.json"],
+      [JSON.stringify({ image: photo(60_000) }).replaceAll("+", "\\u002B"), "dotnet.json"],
+      [`<input value="${photo(60_000).replaceAll("+", "&#x2B;").replaceAll("/", "&#47;")}">`, "aspnet.html"],
+      [JSON.stringify({ data: Buffer.from(photo(60_000), "base64").toString("base64url") }), "gmail.json"],
+      [`photo: |\n${" ".repeat(12)}${lines(photo(60_000), "\n" + " ".repeat(12))}`, "photo.yaml"],
+      [`<image>${lines(photo(60_000), "&#13;\n")}</image>`, "java.xml"], [lines(photo(60_000), "\n> "), "quoted.md"],
+      [`const photo = "${lines(photo(60_000), '" +\n    "')}";`, "photo.js"],
+      [JSON.stringify({ raw: `Subject: Agenda\r\nContent-Transfer-Encoding: base64\r\n\r\n${lines(sheet)}` }), "mail.json"],
+      [`<img src="data:image/png;base64,${photo(4400)}">`.repeat(10), "ten.html"],
+      ["{\\rtf1\\ansi Pat\\b0 ient: Jane Citizen, UMRN A123\\b0 4567}", "note.rtf"],
+    ];
+    for (const [text, name] of refused) {
+      assert.equal(await check(text, name), SHARE_WARNING_PICTURES, name);
+      assert.equal(await check("\ufeff" + text, name, "utf16le"), SHARE_WARNING_PICTURES, name + " in UTF-16");
+    }
+    const allowed: [string, string][] = [
+      [`<img src="data:image/png;base64,${photo(3000)}"><p>Agenda</p>`, "icon.html"],
+      [`<style>@font-face{src:url(data:font/woff2;base64,${photo(40_000)})}</style><p>Agenda</p>`, "font.html"],
+      [`<svg viewBox="0 0 9 9"><path d="${"M1 2L3 4".repeat(3000)}"/></svg>`, "chart.html"],
+      ["1234 5678 9012 3456\n".repeat(3000), "numbers.txt"], [`${"-".repeat(80)}\nAgenda\n`.repeat(500), "rules.txt"],
+      [`${"a1b2c3d4".repeat(8)}  file.txt\n`.repeat(2000), "checksums.txt"], [String.raw`const re = /^data:image\/\w+;base64,/; const pdf = "data:application/pdf;base64,";`, "plot.html"],
+      ["Mail may say Content-Transfer-Encoding: base64 in a header.\nContent-Transfer-Encoding: base64\nThat is all.", "help.md"],
+      [`${"a1b2c3d4".repeat(8)}\n`.repeat(2000), "hashes.txt"],
+    ];
+    for (const [text, name] of allowed) assert.equal(await check(text, name), null, name);
+  });
+
   it("makes no link, and stores nothing, for a file it can't read, but still shares ordinary text", async () => {
     const db = new DatabaseSync(":memory:");
     const stmt = (sql: string, args: any[] = []) => ({

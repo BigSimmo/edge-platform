@@ -238,6 +238,48 @@ function utf16Like(bytes: Uint8Array, nulSide: 0 | 1): boolean {
   return nuls > bytes.length / 8;
 }
 
+/** Pictures and documents can be written out as letters (base64) inside a text file. Small icons fit under the limits. */
+const MAX_ENCODED = 8_000;
+const MAX_ENCODED_PICTURES = 24_000; // all the small ones in a file together
+const ENCODED_RUN_RE = /[A-Za-z0-9+/_-]{60,}/g;
+/** What mail, scripts, JSON and indented files put between two lines of one encoded file. */
+const SAME_RUN_RE = /^(?:[\s"'`,+=\\]|\\[rnt])*$/;
+const MAX_GAP = 200;
+const FONT_RE = /data:(?:font\/|application\/(?:x-)?font|application\/vnd\.ms-fontobject)[^,"'()\s]{0,80},[A-Za-z0-9+/=]+/gi;
+const PICTURE_RE = /data:image\/[^,"'()\s]{0,80};base64,([A-Za-z0-9+/_-]+)/gi;
+/** Real encoded content must follow, because chart libraries and guides only mention these words. */
+const ENCODED_DOCUMENT_RE = /data:(?!image\/)[^,"'()\s]{0,120};base64,[A-Za-z0-9+/_-]{40}/i;
+const ENCODED_MAIL_RE = /(?:^|\\n)content-transfer-encoding:[ \t]*(?:base64|x-uuencode)[^]{0,500}?[A-Za-z0-9+/]{20}/im;
+/** How a zip or Office file, a PDF, an old Office file and a gzip begin in base64, perhaps after a written-out \\n. */
+const ENCODED_START_RE = /^n?(?:UEsDB|JVBERi0|0M8R4KGx|H4sI)/;
+/** Rich text: formatting codes can split a word or a number, and pictures sit inside as hex. */
+const RICH_TEXT_RE = /^\s*\{\\rtf/;
+
+/** True when a text file carries another file that nobody here opens. */
+export function holdsEncodedFile(bytes: Uint8Array): boolean {
+  const encoding = utf16Like(bytes, 1) ? "utf-16le" : utf16Like(bytes, 0) ? "utf-16be" : "utf-8";
+  const text = new TextDecoder(encoding).decode(bytes)
+    // JSON, web pages and addresses write + and / in other ways, which would break one run into many.
+    .replace(/\\\/|\\u002f|&#47;|&#x2f;|%2f/gi, "/").replace(/\\u002b|&#43;|&#x2b;|%2b/gi, "+")
+    .replace(FONT_RE, " ");
+  if (RICH_TEXT_RE.test(text) || ENCODED_DOCUMENT_RE.test(text) || ENCODED_MAIL_RE.test(text)) return true;
+  let pictures = 0;
+  for (const m of text.matchAll(PICTURE_RE)) pictures += m[1].length;
+  if (pictures > MAX_ENCODED_PICTURES) return true;
+  let length = 0;
+  let end = -1;
+  for (const { 0: run, index } of text.matchAll(ENCODED_RUN_RE)) {
+    if (ENCODED_START_RE.test(run)) return true;
+    // Dashed lines, file paths and checksums aren't files.
+    if (!/[0-9]/.test(run) || !/[A-Za-z]/.test(run) || /^[0-9a-f]{60,128}$/i.test(run)) continue;
+    const joined = end >= 0 && (index - end <= 8 || index - end <= MAX_GAP && SAME_RUN_RE.test(text.slice(end, index)));
+    length = joined ? length + run.length : run.length;
+    if (length > MAX_ENCODED) return true;
+    end = index + run.length;
+  }
+  return false;
+}
+
 /** The reason to refuse a share link, or null. Never throws. */
 export async function sharedDocumentWarning(
   env: Env, bytes: Uint8Array, filename: string, contentType: string, timeoutMs = READ_TIMEOUT_MS,
@@ -246,7 +288,10 @@ export async function sharedDocumentWarning(
   try {
     const kind = documentKind(bytes, filename, contentType);
     // Excel, PowerPoint, pictures, zips and anything else nobody reads here are refused; shares.ts checks plain text itself.
-    if (!kind) return isPlainText(bytes) ? null : SHARE_WARNING_UNREAD;
+    if (!kind) {
+      if (!isPlainText(bytes)) return SHARE_WARNING_UNREAD;
+      return holdsEncodedFile(bytes) ? SHARE_WARNING_PICTURES : null;
+    }
     if (kind === "doc") return SHARE_WARNING_UNREAD;
     const { text, complete, pictures } = await Promise.race([
       kind === "pdf" ? readPdf(env, bytes) : readWord(bytes),
