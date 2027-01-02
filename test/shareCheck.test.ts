@@ -134,9 +134,55 @@ describe("shared PDF and Word files (item 35)", () => {
     assert.equal(await word({ "word/document.xml": para("Agenda"), ...overEntryLimit }, 0), SHARE_WARNING_UNREAD, "2001 entries rejected");
   });
 
-  it("leaves other files alone", async () => {
-    assert.equal(await sharedDocumentWarning(none, new Uint8Array([1, 2, 3]), "a.zip", "application/zip"), null);
-    assert.equal(await sharedDocumentWarning(none, new TextEncoder().encode("hello"), "a.txt", "text/plain"), null);
+  it("refuses every kind it can't read, whatever the name says, and still passes ordinary text", async () => {
+    const enc = (s: string) => new TextEncoder().encode(s);
+    const check = (bytes: Uint8Array, name: string, type = "") => sharedDocumentWarning(none, bytes, name, type);
+    const xlsx = docx({ "[Content_Types].xml": "<Types/>", "xl/sharedStrings.xml": `<t>${PATIENT}</t>` });
+    const pptx = docx({ "[Content_Types].xml": "<Types/>", "ppt/slides/slide1.xml": `<a:t>${PATIENT}</a:t>` });
+    const noise = Array.from({ length: 400 }, (_, i) => (i * 73 + 41) % 256);
+    const jpg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, ...noise]);
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13, ...noise]);
+    const bmp = (fill: number) => new Uint8Array([0x42, 0x4d, 0x36, 3, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, ...Array(600).fill(fill)]);
+    const files: [Uint8Array, string, string][] = [
+      [xlsx, "a.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"], [pptx, "a.pptx", ""],
+      [jpg, "a.jpg", "image/jpeg"], [png, "a.png", "image/png"], [bmp(255), "white.bmp", "image/bmp"], [bmp(0), "black.bmp", ""],
+      [docx({ "notes.txt": PATIENT }), "a.zip", "application/zip"], [new Uint8Array([1, 2, 3]), "a.zip", "application/zip"],
+      [xlsx, "a.txt", "text/plain"], [jpg, "a.csv", "text/csv"], [png, "a.html", "text/html"],
+      [new Uint8Array([...enc("An ordinary note.\n".repeat(200)), ...docx({ "xl/sharedStrings.xml": PATIENT })]), "note.txt", "text/plain"],
+    ];
+    for (const [bytes, name, type] of files) assert.equal(await check(bytes, name, type), SHARE_WARNING_UNREAD, name);
+
+    const utf16 = new Uint8Array(Buffer.from("Meeting agenda", "utf16le"));
+    const texts: [Uint8Array, string, string][] = [
+      [enc("hello"), "a.txt", "text/plain"], [enc("a,b\r\n1,2\r\n"), "a.csv", ""], [enc("# Caf\u00e9 \u2014 \u4f60\u597d \ud83d\ude00"), "a.md", ""],
+      [enc("<p>Agenda</p>"), "a.html", "text/html"], [enc("KEY=1"), ".env", "application/octet-stream"], [utf16, "a.txt", ""],
+      [new Uint8Array([0xff, 0xfe, ...utf16]), "a.txt", ""], [new Uint8Array([0x43, 0x61, 0x66, 0xe9, 0x20, 0x93, 0x78, 0x94]), "old.txt", ""],
+      [enc("\u001b[32mok\u001b[0m\n"), "run.log", ""],
+    ];
+    for (const [bytes, name, type] of texts) assert.equal(await check(bytes, name, type), null, name);
+  });
+
+  it("makes no link, and stores nothing, for a file it can't read, but still shares ordinary text", async () => {
+    const db = new DatabaseSync(":memory:");
+    const stmt = (sql: string, args: any[] = []) => ({
+      bind: (...next: any[]) => stmt(sql, next),
+      run: async () => { db.prepare(sql).run(...args); return { success: true }; },
+      first: async () => db.prepare(sql).get(...args) ?? null,
+      all: async () => ({ results: db.prepare(sql).all(...args) }),
+    });
+    const stored: string[] = [];
+    const env = {
+      BACKUPS_R2: { put: async (key: string) => { stored.push(key); } },
+      OPS_DB: { prepare: (sql: string) => stmt(sql), batch: async (list: any[]) => Promise.all(list.map((s) => s.run())), exec: async (sql: string) => db.exec(sql) },
+    } as unknown as Env;
+    const xlsx = Buffer.from(docx({ "xl/sharedStrings.xml": PATIENT })).toString("base64");
+    for (const filename of ["a.xlsx", "a.txt"]) {
+      await assert.rejects(() => createShareLink(env, { filename, content_base64: xlsx }), (e: unknown) => e instanceof ShareBlockedError && e.message === SHARE_WARNING_UNREAD, filename);
+    }
+    assert.equal(stored.length, 0);
+    assert.equal((await createShareLink(env, { filename: "a.txt", content: "Agenda for Monday" })).ok, true);
+    await assert.rejects(() => createShareLink(env, { filename: "b.txt", content: PATIENT }), /privacy policy/);
+    assert.equal(stored.length, 1);
   });
 
   it("fails closed with 422 before writing to R2 or D1 when patient details are found", async () => {
