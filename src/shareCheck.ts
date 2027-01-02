@@ -219,6 +219,25 @@ export const textHoldsSecret = (text: string): boolean => {
 const mayHoldSecret = (text: string) =>
   textHoldsSecret(text) || textHoldsSecret(text.replace(/[*_#|`\\>]+/g, " ").replace(/[ \t]+/g, " "));
 
+/** Control characters that real text never holds and that pictures, zips and Office files always do. */
+const NOT_TEXT_RE = /[\x00-\x08\x0e-\x1a\x1c-\x1f\x7f-\x9f\ufffd]/;
+
+/** True only when every byte reads as text. Told by the bytes: the name and stated type prove nothing. */
+export function isPlainText(bytes: Uint8Array): boolean {
+  const reads = (encoding: string) => {
+    try { return !NOT_TEXT_RE.test(new TextDecoder(encoding, { fatal: true, ignoreBOM: true }).decode(bytes)); } catch { return false; }
+  };
+  return reads("utf-8") || reads("windows-1252") || reads("utf-16le") && utf16Like(bytes, 1) || reads("utf-16be") && utf16Like(bytes, 0);
+}
+
+/** UTF-16 says so at the start, or has a NUL in about every second byte. Without this, other bytes can pass as Chinese. */
+function utf16Like(bytes: Uint8Array, nulSide: 0 | 1): boolean {
+  if (nulSide ? bytes[0] === 0xff && bytes[1] === 0xfe : bytes[0] === 0xfe && bytes[1] === 0xff) return true;
+  let nuls = 0;
+  for (let i = nulSide; i < bytes.length; i += 2) if (bytes[i] === 0) nuls++;
+  return nuls > bytes.length / 8;
+}
+
 /** The reason to refuse a share link, or null. Never throws. */
 export async function sharedDocumentWarning(
   env: Env, bytes: Uint8Array, filename: string, contentType: string, timeoutMs = READ_TIMEOUT_MS,
@@ -226,7 +245,8 @@ export async function sharedDocumentWarning(
   let timer: number | null = null;
   try {
     const kind = documentKind(bytes, filename, contentType);
-    if (!kind) return null;
+    // Excel, PowerPoint, pictures, zips and anything else nobody reads here are refused; shares.ts checks plain text itself.
+    if (!kind) return isPlainText(bytes) ? null : SHARE_WARNING_UNREAD;
     if (kind === "doc") return SHARE_WARNING_UNREAD;
     const { text, complete, pictures } = await Promise.race([
       kind === "pdf" ? readPdf(env, bytes) : readWord(bytes),

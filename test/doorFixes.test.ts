@@ -212,7 +212,7 @@ describe("shared files (A1-SEC-03)", () => {
     ]) await assert.rejects(() => createShareLink(env, input), /clinical privacy policy/, input.filename);
   });
 
-  it("refuses unreadable PDF and Word fixtures but permits ordinary text and unrelated binaries", async () => {
+  it("refuses files it can't read, pictures and spreadsheets included, but permits ordinary text", async () => {
     const { env, r2 } = setup();
     const nul = String.fromCharCode(0);
     for (const input of [
@@ -223,10 +223,13 @@ describe("shared files (A1-SEC-03)", () => {
     ]) await assert.rejects(() => createShareLink(env, input), (e: Error) => (e instanceof ShareBlockedError || PATIENT_REFUSAL.test(e.message)) && !e.message.includes(KEY), input.filename);
     assert.equal(r2.objects.size, 0);
     for (const input of [
-      { filename: "plan.md", content: "The risk-assessment-framework-2026 page: ask for a password reset. See https://example.test/a?key=summary" },
       { filename: "sheet.xlsx", content_base64: b64(`PK\x03\x04${nul}clean-binary-data`), content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
       { filename: "photo.png", content_base64: b64(Buffer.from(`\x89PNG${nul}clean-pixel-data`, "latin1")), content_type: "image/png" },
       { filename: "photo.jpg", content_base64: b64(Uint8Array.from({ length: 4096 }, (_, i) => (i * 167 + (i >> 3) * 59 + 255) % 256)), content_type: "image/jpeg" },
+    ]) await assert.rejects(() => createShareLink(env, input), (e: Error) => e instanceof ShareBlockedError, input.filename);
+    assert.equal(r2.objects.size, 0);
+    for (const input of [
+      { filename: "plan.md", content: "The risk-assessment-framework-2026 page: ask for a password reset. See https://example.test/a?key=summary" },
       { filename: "caf\u00e9.txt", content_base64: b64(Buffer.from("\u201cCaf\u00e9\u201d opens at nine", "utf16le")) },
     ]) assert.equal((await createShareLink(env, input)).ok, true, input.filename);
   });
