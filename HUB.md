@@ -64,7 +64,8 @@ The existing authenticated summary supplies `tiles.rules.families` (source paths
 ## Deploy (live change: backup, undo, verify)
 1. Note the current version: `npx wrangler deployments list --name josh-edge-hub` (undo = `npx wrangler rollback <that version id>`).
 2. The hub has its OWN owner-only Access application for `hub.joshsimpson.me` (josh's email only, no service-token policy; PWA manifest/icons bypass). Its AUD tag goes in `HUB_ACCESS_AUD`. Never add the hub hostname to the edge Access app (that app allows service tokens). Create/check it BEFORE deploy so the hostname is never open.
-3. `npm run deploy` from the merged `phaseA-estop`.
+3. Don't release from `phaseA-estop`: what is live is newer, so `npm run deploy` is switched off. Start from the live code in the private `system-ledger` repository (`live-code/README.md`), put only your change on top, then run `live-code/release_check.py` there on the finished build. Release only if it says OK.
+   - Keep the live settings. If `PATIENT_FILTER` is set on the live hub or `josh-telegram-bots`, the new version must carry it, and the bots must keep their `HUB_STOPS` link to the emergency stop.
 4. Verify: `curl -sI https://hub.joshsimpson.me/` redirects to Access sign-in; `curl -s https://hub.joshsimpson.me/mcp` is 404/Access; one test check-in via bearer shows on the page.
 
 ## Hub v3 (JOSA-942): Rules check, Docs, extras
