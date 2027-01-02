@@ -72,6 +72,9 @@ CREATE TABLE IF NOT EXISTS approval_claims (
   expires_at_us INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS notary_withdrawn (bot_id TEXT NOT NULL, rec_id TEXT NOT NULL, at_ms INTEGER NOT NULL,
+  PRIMARY KEY (bot_id, rec_id));
+
 CREATE TABLE IF NOT EXISTS approval_refusals (
   approval_id TEXT NOT NULL REFERENCES approvals (id),
   agent TEXT NOT NULL,

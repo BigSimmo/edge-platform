@@ -123,8 +123,7 @@ it("binds a single claim to a live Telegram decision across competing recipients
   assert.equal((await send(path, body, true, crypto.randomUUID())).status, 403);
   assert.equal((await request(path, { ...body, target: "other" })).status, 403);
   assert.equal((await request(path, body)).status, 503); // no notary schema
-  db.exec(`CREATE TABLE notary_asks(record_id TEXT, status TEXT, target TEXT, step TEXT);
-    CREATE TABLE notary_withdrawn(rec_id TEXT);`);
+  db.exec(`CREATE TABLE notary_asks(record_id TEXT, status TEXT, target TEXT, step TEXT);`);
   assert.equal((await request(path, body)).status, 409);
   db.prepare("INSERT INTO notary_asks VALUES (?, 'used', ?, ?)").run(body.id, target, step);
   for (const change of [{ step: "other" }, { sig: "other" }, { id: "other" }]) {
@@ -134,9 +133,19 @@ it("binds a single claim to a live Telegram decision across competing recipients
   env.APPROVAL_PUBLIC_KEYS = "{}";
   assert.equal((await request(path, body)).status, 409);
   env.APPROVAL_PUBLIC_KEYS = trusted;
-  db.prepare("INSERT INTO notary_withdrawn VALUES (?)").run(body.id);
+  db.prepare("INSERT INTO notary_withdrawn VALUES ('bot', ?, 0)").run(body.id);
   assert.equal((await request(path, body)).status, 409);
+  const lookupPath = route + "?target=fixture-service&step=check";
+  // Withdrawn: hidden even if the row is still there, and posting the signed record again doesn't bring it back.
+  assert.deepEqual(await (await request(lookupPath)).json(), { records: [] });
+  assert.equal((await request(route, record)).status, 403);
+  db.prepare("DELETE FROM approvals WHERE id = ?").run(body.id);
+  assert.equal((await request(route, record)).status, 403);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM approvals").get()?.n, 0);
+  assert.deepEqual(await (await request(lookupPath)).json(), { records: [] });
   db.exec("DELETE FROM notary_withdrawn");
+  assert.equal((await request(route, record)).status, 201);
+  assert.deepEqual(await (await request(lookupPath)).json(), { records: [record] });
   // Simulate D1 receiving a queued statement after the deadline while
   // the Worker's request clock is still inside the validity interval.
   let databaseNow = Date.parse(record.expires_at) / 1000;

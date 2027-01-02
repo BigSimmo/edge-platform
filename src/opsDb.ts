@@ -20,6 +20,9 @@ export const PUBLIC_WATCHER_SEEDS: ReadonlyArray<{ id: string; name: string; url
 ];
 
 const SCHEMA_STATEMENTS = [
+  // The same table as notaryWorker.ts makes, so a Hub database without the notary can still be asked what was withdrawn.
+  `CREATE TABLE IF NOT EXISTS notary_withdrawn (bot_id TEXT NOT NULL, rec_id TEXT NOT NULL, at_ms INTEGER NOT NULL,
+    PRIMARY KEY (bot_id, rec_id))`,
   `CREATE TABLE IF NOT EXISTS admin_audit (
     ts TEXT NOT NULL,
     host TEXT NOT NULL,
