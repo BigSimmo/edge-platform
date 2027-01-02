@@ -4,6 +4,29 @@
 // Not used for: public shared links, the clinical library's holds, email masking.
 import { findCoreSpans } from './light-finder.mjs';
 
+// The off switch (Josh, 2 Jan 2027, 3:28 pm Perth: "can be switched off anywhere I want"). Off means patient and Medicare
+// numbers pass in full; passwords and keys stay hidden. Two things are both needed: the caller says mayBeOff (Supermemory
+// and Colab never do), and this machine's switch file, read live, has "light_filter": false. Anything else means on.
+const runtime = globalThis.process;
+const fs = runtime?.getBuiltinModule?.('node:fs');
+let readAt = -Infinity;
+let fileOff = false;
+function offInFile() {
+  const now = Date.now();
+  if (now >= readAt && now - readAt < 2000) return fileOff;
+  readAt = now;
+  fileOff = false;
+  const env = runtime?.env ?? {};
+  const own = String(env.JOSH_FILTER_SWITCHES_PATH ?? '').trim();
+  for (const file of own ? [own] : ['/etc/paperclip/filter-switches.json', '/opt/data/filter-switches.json', `${env.USERPROFILE || env.HOME}/.config/josh-filters/switches.json`]) {
+    try { fileOff = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')).light_filter === false; break; } catch (e) { if (e?.code !== 'ENOENT') break; }
+  }
+  return fileOff;
+}
+let switchedOff = offInFile;
+/** A program with no files of its own gives its own test: useSwitch(() => env.PATIENT_FILTER === 'off'). */
+export function useSwitch(isOff) { switchedOff = () => { try { return isOff() === true; } catch { return false; } }; }
+
 export const NUMBER_HIDDEN = '[patient number hidden]';
 export const MEDICARE_HIDDEN = '[Medicare number hidden]';
 export const SECRET_HIDDEN = '[password hidden]';
@@ -269,7 +292,7 @@ function plainSpans(original) {
 }
 
 /** Where the three kinds sit in one piece of text: [start, end, kind], in order, never overlapping. */
-export function lightSpans(text, extraSecrets = null) {
+export function lightSpans(text, extraSecrets = null, secretsOnly = false) {
   if (!WORTH_RE.test(text)) return [];
   const core = findCoreSpans(text);
   const mine = plainSpans(text).filter(([s, e, kind]) => kind !== 'secret' || !STATE_WORD_RE.test(text.slice(s, e))).map(([s, e, kind]) => [s, e, kind === 'shaped' ? 'secret' : kind]);
@@ -288,7 +311,7 @@ export function lightSpans(text, extraSecrets = null) {
   const key = text.lastIndexOf('-----BEGIN ');
   if (key >= 0 && /^-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----/.test(text.slice(key, key + 80)) && !text.includes('-----END ', key)) all.push([key, text.length, 'secret']);
   const own = [...text.matchAll(OWN_MASK_RE)].map((m) => [m.index, m.index + m[0].length]);
-  const kept = all.filter(([s, e]) => e > s && !own.some(([a, b]) => s < b && a < e)).sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const kept = all.filter(([s, e, kind]) => e > s && !(secretsOnly && kind !== 'secret') && !own.some(([a, b]) => s < b && a < e)).sort((a, b) => a[0] - b[0] || b[1] - a[1]);
   const out = [];
   for (const sp of kept) {
     const last = out[out.length - 1];
@@ -318,13 +341,17 @@ function keyKind(key) {
  * Returns the same value with the three kinds hidden. `hits` lists where: { kind, path, kept }. It never refuses.
  * options.extraSecrets(text): more secret spans a caller wants hidden.
  * options.keep(path, kind, text): true leaves that field as it is and marks the hit `kept` (settings that hiding would break).
+ * options.mayBeOff: true in a place Josh can switch off. Left out, the filter is always on there.
  * options.openJson: false reads JSON held as text as plain text, so that only the hidden characters change.
  */
-export function lightFilter(value, { extraSecrets = null, keep = null, openJson = true } = {}) {
+export function lightFilter(value, { extraSecrets = null, keep = null, openJson = true, mayBeOff = false } = {}) {
   const hits = [];
   const seen = new Map();
   // Notes each hit; returns the ones to hide.
+  const off = mayBeOff && switchedOff();
+  const spansOf = (s) => lightSpans(s, extraSecrets, off);
   const note = (spans, path, s = '') => spans.filter(([from, to, kind]) => {
+    if (off && kind !== 'secret') return false;
     const kept = Boolean(keep?.(path, kind, s.slice(from, to)));
     hits.push({ kind, path: [...path], kept });
     return !kept;
@@ -345,10 +372,10 @@ export function lightFilter(value, { extraSecrets = null, keep = null, openJson 
     }
     const kind = keyKind(key);
     if (kind && (ID_VALUE_RE.test(s) || (kind === 'medicare' && MEDICARE_FIELD_RE.test(s)))) return hide(s, [[0, s.length, kind]], path);
-    const spans = lightSpans(s, extraSecrets);
+    const spans = spansOf(s);
     if (spans.length) return hide(s, spans, path);
     // A password held under its own name ({ "password": "..." }) has no label inside the text itself.
-    if (SECRET_KEY_HINT_RE.test(key) && !PAGE_TOKEN_RE.test(key) && s.length < 4096 && lightSpans(`${key}=${JSON.stringify(s)}`, extraSecrets).some((sp) => sp[2] === 'secret' && sp[1] > key.length + 1)) {
+    if (SECRET_KEY_HINT_RE.test(key) && !PAGE_TOKEN_RE.test(key) && s.length < 4096 && spansOf(`${key}=${JSON.stringify(s)}`).some((sp) => sp[2] === 'secret' && sp[1] > key.length + 1)) {
       return hide(s, [[0, s.length, 'secret']], path);
     }
     return s;
@@ -367,7 +394,7 @@ export function lightFilter(value, { extraSecrets = null, keep = null, openJson 
     if (shapedSecret(before, s)) return [[0, s.length, 'secret']];
     if (UUID_RE.test(s)) return null;
     const lead = `${before.replace(/[\s:=#.*_"'-]+$/, '')}: `;
-    const spans = lightSpans(lead + s, extraSecrets).filter((sp) => sp[1] > lead.length);
+    const spans = spansOf(lead + s).filter((sp) => sp[1] > lead.length);
     return spans.length ? spans.map(([a, b, kind]) => [Math.max(0, a - lead.length), b - lead.length, kind]) : null;
   };
   // One number split over two neighbours (["UMRN A12", "34567"]): both halves go.
@@ -376,8 +403,8 @@ export function lightFilter(value, { extraSecrets = null, keep = null, openJson 
     if (typeof a !== 'string' || a.length > 200 || !/(?:[A-Za-z]|\d[ -]?)\d$/.test(a) || !s || !/^\d[\d -]{0,11}$/.test(s)) return null;
     for (const gap of ['', ' ']) {
       const at = a.length;
-      const sp = lightSpans(a + gap + s, extraSecrets).find(([from, to, kind]) => kind !== 'secret' && from < at && to > at + gap.length);
-      if (sp && !lightSpans(a, extraSecrets).length) return [[sp[0], at, sp[2]], [0, Math.min(s.length, sp[1] - at - gap.length), sp[2]]];
+      const sp = spansOf(a + gap + s).find(([from, to, kind]) => kind !== 'secret' && from < at && to > at + gap.length);
+      if (sp && !spansOf(a).length) return [[sp[0], at, sp[2]], [0, Math.min(s.length, sp[1] - at - gap.length), sp[2]]];
     }
     return null;
   };
@@ -408,7 +435,7 @@ export function lightFilter(value, { extraSecrets = null, keep = null, openJson 
         next = spans ? hide(asText(item), spans, here) : walk(item, here, list || (keyKind(key) && VALUE_KEY_RE.test(k)) ? key : k, depth + 1);
       }
       if (list) { out.push(next); return; }
-      const shown = k.length > 7 ? lightSpans(k, extraSecrets) : [];
+      const shown = k.length > 7 ? spansOf(k) : [];
       const name = shown.length ? hide(k, shown, path) : k;
       if (name === '__proto__') Object.defineProperty(out, name, { value: next, enumerable: true, configurable: true, writable: true });
       else out[name] = next;

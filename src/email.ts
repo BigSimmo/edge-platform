@@ -1,6 +1,6 @@
 import type { EmailEventRow, EmailIngestInput, EmailIngestResult, Env, IntakeMessage } from "./types";
 import { matchesClinicalPolicy, noticeBlocked, redactSecrets } from "./security";
-import { NUMBER_HIDDEN, lightCheck, lightText } from "./vendor/light/light-filter.mjs";
+import { NUMBER_HIDDEN, lightCheck, lightText } from "./vendor/light/cloud-entry.mjs";
 import { getHubState } from "./state";
 import { sendTelegramAlert } from "./monitor";
 import { applyPriorityFloor, classifyWebhookAlertCategory } from "./alertBudget";

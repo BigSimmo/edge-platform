@@ -7,7 +7,7 @@
  */
 import type { Env } from "./types";
 import { checkCorePatientData, strictStoreSendPatientData } from "./security";
-import { lightCheck } from "./vendor/light/light-filter.mjs";
+import { lightCheckAlways } from "./vendor/light/cloud-entry.mjs";
 
 export const SHARE_WARNING_FOUND =
   "This file may contain patient details, so no link was made. Check the file, take them out, then share it again.";
@@ -204,9 +204,9 @@ const plainReadings = (text: string) => {
   return [text, unmarked(text), bare, unmarked(bare), bare.replace(/[*_`~\\]+/g, ""), unmarked(opened)];
 };
 
-/** Public share links keep the strict check and still refuse (Josh, 1 Jan 2027). */
+/** Public share links keep the strict check and still refuse (Josh, 1 Jan 2027), whatever the off switch says. */
 export const mayHoldPatientDetails = (text: string): boolean =>
-  plainReadings(text).some((t) => strictStoreSendPatientData(t).blocked || NAME_THEN_DOB_RE.test(t) || lightCheck(t).blocked);
+  plainReadings(text).some((t) => strictStoreSendPatientData(t).blocked || NAME_THEN_DOB_RE.test(t) || lightCheckAlways(t).blocked);
 
 export const textHoldsSecret = (text: string): boolean => {
   try {

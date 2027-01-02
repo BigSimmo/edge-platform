@@ -16,7 +16,7 @@
 import type { Env, GatewayReads } from "./types";
 import { LIBRARY_TIMEOUT_MS, isAllowedPublicRagChunk, readLibraryHides, searchLibrary, showLibraryChunks } from "./libraryHides";
 import { checkStoreSendPatientData, matchesClinicalPolicy, onlyOwnNumbers, redactSecrets as redactGatewaySecrets, resolveSecret } from "./security";
-import { lightCheck } from "./vendor/light/light-filter.mjs";
+import { lightCheck } from "./vendor/light/cloud-entry.mjs";
 import { readStopGate } from "./estop";
 import { fetchTarget, resolveAccessAndBridgeAuth } from "./monitor";
 import { PAPERCLIP_CACHE_MAX_AGE_MS, readPaperclipIssueCache, searchCachedIssues } from "./paperclipIssueCache";

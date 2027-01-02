@@ -4,6 +4,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { env as workerEnv } from "cloudflare:workers";
+import "../src/index.ts"; // joins the off switch to the program's settings
+import { mayHoldPatientDetails } from "../src/shareCheck.ts";
 import { redactSecrets, strictObjectStoreSendPatientData, strictStoreSendPatientData } from "../src/security.ts";
 
 const digits = (n: number, seed = 4) => Array.from({ length: n }, (_, i) => (seed + i * 3) % 10).join("");
@@ -134,5 +137,31 @@ describe("the lighter filter hides labelled numbers and leaves doses alone", () 
       assert.equal(redactSecrets(`Password: ${value}`), "Password: [password hidden]");
       assert.equal(redactSecrets(`Password\t${value}`), "Password\t[password hidden]");
     }
+  });
+});
+
+describe("the patient filter's off switch", () => {
+  const settings = workerEnv as { PATIENT_FILTER?: string };
+  const number = ["UMRN", `A${digits(7)}`].join(" ");
+  const password = ["password:", ["Zebra", "Quartz", "8841"].join("-")].join(" ");
+  const withSwitch = (value: string | undefined, run: () => void) => {
+    if (value !== undefined) settings.PATIENT_FILTER = value;
+    try { run(); } finally { delete settings.PATIENT_FILTER; }
+  };
+  it("stays on unless the setting is exactly off", () => {
+    for (const value of [undefined, "on", "OFF", "false", ""]) withSwitch(value, () => assert.equal(redactSecrets(number), "UMRN [patient number hidden]", String(value)));
+  });
+  it("off lets a patient number through and still hides a password", () => {
+    withSwitch("off", () => {
+      assert.equal(redactSecrets(number), number);
+      assert.ok(!redactSecrets(password).includes("Quartz"));
+    });
+    assert.equal(redactSecrets(number), "UMRN [patient number hidden]");
+  });
+  it("public share links are checked the same either way", () => {
+    for (const value of [undefined, "off"]) withSwitch(value, () => {
+      assert.equal(mayHoldPatientDetails(`${number} for review`), true, String(value));
+      assert.equal(mayHoldPatientDetails("Team lunch on Friday"), false, String(value));
+    });
   });
 });

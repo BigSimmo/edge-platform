@@ -4,7 +4,7 @@ import {
   CORE_REASONS,
   type PatientFilterPolicySpec,
 } from "./vendor/patient-filter.mjs";
-import { lightText } from "./vendor/light/light-filter.mjs";
+import { lightText } from "./vendor/light/cloud-entry.mjs";
 import type {
   Env,
   JobPayload,

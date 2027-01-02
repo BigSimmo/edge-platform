@@ -7,7 +7,7 @@
 import { verifyOwnerHubAuth } from "./dashboard";
 import { LEDGER_FETCH_TIMEOUT_MS, guardText, readLedgerToken } from "./hubLedger";
 import { jsonResponse } from "./security";
-import { lightFilter } from "./vendor/light/light-filter.mjs";
+import { lightFilter } from "./vendor/light/cloud-entry.mjs";
 import type { Env } from "./types";
 
 export const HUB_MAP_PATH = "/hub-api/system-map";

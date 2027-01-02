@@ -90,6 +90,11 @@ import { handleTextKey, incidentsResponse } from "./textKey";
 import { checkEstopHttpGate, checkEstopReminderAndExpiry, readAgentStops, readStopGate, setGlobalEstop } from "./estop";
 import { reportRunToOutsideWatch } from "./outsideWatch";
 import { resendRefusedAlerts } from "./telegramRetry";
+import { useSwitch } from "./vendor/light/cloud-entry.mjs";
+import { env as workerEnv } from "cloudflare:workers";
+
+// Josh's off switch for the patient filter (2 Jan 2027). Only the exact text "off" counts; missing or anything else means on.
+useSwitch(() => (workerEnv as { PATIENT_FILTER?: string }).PATIENT_FILTER === "off");
 
 export { EdgeHubState, EdgeJobWorkflow };
 

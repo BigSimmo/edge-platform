@@ -20,7 +20,7 @@ import {
   type SearchAuditLine,
 } from "../src/searchEverywhere.ts";
 import { checkObjectStoreSendPatientData } from "../src/security.ts";
-import { lightFilter } from "../src/vendor/light/light-filter.mjs";
+import { lightFilter } from "../src/vendor/light/cloud-entry.mjs";
 import type { ClientProfileId, Env } from "../src/types.ts";
 
 function createMemoryKV() {

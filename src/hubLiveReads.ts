@@ -16,7 +16,7 @@ import { perthDay } from "./hubDaily";
 import { LIBRARY_STATE_PATH, libraryState } from "./hubLibraryState";
 import { parseActionBody, readCappedText, resolveAccessAndBridgeAuth } from "./monitor";
 import { WA_HEALTH_MAILBOX_RE, decodedSearchForms, isRecord, redactSearchSecrets } from "./searchEverywhere";
-import { NUMBER_HIDDEN, lightCheck } from "./vendor/light/light-filter.mjs";
+import { NUMBER_HIDDEN, lightCheck } from "./vendor/light/cloud-entry.mjs";
 import { assertSafePublicUrl, checkStoreSendPatientData, jsonResponse } from "./security";
 import type { Env } from "./types";
 

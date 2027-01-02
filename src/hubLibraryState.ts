@@ -1,5 +1,5 @@
 import { libraryIsCorrected } from "./libraryHides";
-import { lightFilter } from "./vendor/light/light-filter.mjs";
+import { lightFilter } from "./vendor/light/cloud-entry.mjs";
 import type { Env } from "./types";
 
 /**
