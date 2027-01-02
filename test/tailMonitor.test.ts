@@ -55,6 +55,63 @@ test("a program stuck in a loop makes one task, even with different errors", asy
   assert.equal(r.tasks.length, 2, "another program is still heard");
 });
 
+const error = (message: string) => ({ exceptions: [{ name: "Error", message }] });
+
+test("a second, different error gets its own quiet task, and repeats of either add nothing", async () => {
+  const r = rig(), script = name();
+  for (const m of ["database is locked 12", "cannot read mail", "database is locked 99", "cannot read mail"]) await r.tail(script, error(m));
+  assert.equal(r.tasks.length, 2);
+  assert.notEqual(r.tasks[0].id, r.tasks[1].id, "the hub drops an id it already has");
+  assert.equal(r.telegram.length, 0);
+  assert.ok(!/locked|mail/.test(JSON.stringify(r.tasks)));
+});
+
+test("a loop whose words keep changing stops at three tasks in six hours", async () => {
+  const r = rig(), script = name();
+  for (const w of ["red", "blue", "green", "pink", "grey", "gold"]) await r.tail(script, error(w));
+  assert.equal(r.tasks.length, 3);
+});
+
+test("the limit of three still holds when the record can't be rewritten, one by one or all at once", async () => {
+  for (const together of [false, true]) {
+    const r = rig(), script = name();
+    const put = r.env.THROTTLE_KV.put.bind(r.env.THROTTLE_KV);
+    let wrote = false;
+    r.env.THROTTLE_KV.put = (async (k: string, ...rest: [never, never]) => {
+      if (k.endsWith(":faults") && wrote) throw new Error("429");
+      if (k.endsWith(":faults")) wrote = true;
+      return put(k, ...rest);
+    }) as never;
+    await r.tail(script, error("red"));
+    const more = ["blue", "green", "pink", "grey", "gold"];
+    if (together) await Promise.all(more.map((w) => r.tail(script, error(w))));
+    else for (const w of more) await r.tail(script, error(w));
+    assert.equal(r.tasks.length, 3);
+  }
+});
+
+test("another copy of this Worker knows which errors were passed on", async (t) => {
+  onlyStopPage(t);
+  const r = rig(), script = name();
+  await r.tail(script, error("red"));
+  await r.tail(script, error("blue"));
+  const fresh = (await import(`../recovered-workers/josh-tail-monitor/src-from-sourcemap/src/index.ts?copy=3`)).default as typeof worker;
+  let work: Promise<unknown> = Promise.resolve();
+  await fresh.tail(["red", "blue"].map((m) => ({ scriptName: script, outcome: "exception", event: null, ...error(m) })) as never, r.env, { waitUntil: (p: Promise<unknown>) => { work = p; } } as never);
+  await work;
+  assert.equal(r.tasks.length, 2);
+});
+
+test("a second error never messages Josh, even while the queue or the stop is in the way", async () => {
+  const script = name();
+  for (const r of [rig({ queue: "none" }), rig({ queue: "fails" }), rig({ stop: "down" })]) {
+    const s = `${script}-${++made}`;
+    await r.tail(s, error("red"));
+    await r.tail(s, error("blue"));
+    assert.deepEqual([r.tasks.length, r.telegram.length], [0, 1]);
+  }
+});
+
 test("Josh hears in plain English when the queue is missing or refuses", async () => {
   for (const queue of ["none", "fails"] as const) {
     const r = rig({ queue });
@@ -112,7 +169,7 @@ test("a second copy of this Worker keeps to the first one's six hours", async (t
   const fresh = (await import(`../recovered-workers/josh-tail-monitor/src-from-sourcemap/src/index.ts?copy=2`)).default as typeof worker;
   const viaCopy = async () => {
     let work: Promise<unknown> = Promise.resolve();
-    await fresh.tail([{ scriptName: script, outcome: "exception", exceptions: [], event: null }] as never, r.env, { waitUntil: (p: Promise<unknown>) => { work = p; } } as never);
+    await fresh.tail([{ scriptName: script, outcome: "exception", exceptions: [{ name: "Error", message: PRIVATE }], event: null }] as never, r.env, { waitUntil: (p: Promise<unknown>) => { work = p; } } as never);
     await work;
   };
   try {

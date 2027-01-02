@@ -275,6 +275,76 @@ async function shouldAlert(
   return true;
 }
 
+/** A program stuck in a loop must not fill the task list: after its first error, at most this many different ones a window. */
+const MAX_OTHER_FAULTS = 2;
+
+/** This copy's own list, because KV refuses quick repeat writes and a lost one must not lift the limit. */
+const localFaults = new Map<string, { until: number; faults: Set<string> }>();
+
+function ownFaults(key: string, until: number): Set<string> {
+  let own = localFaults.get(key);
+  if (!own || own.until <= Date.now()) {
+    own = { until, faults: new Set() };
+    localFaults.set(key, own);
+  }
+  return own.faults;
+}
+
+/** The same fault keeps its name when only a number, an id or a link in its message changes. */
+async function faultName(failure: DetectedFailure): Promise<string> {
+  const words = failure.summary.toLowerCase().replace(/https?:\/\/\S+/g, "").split(/[^a-z0-9_-]+/).filter((w) => w && !/\d/.test(w));
+  return (await throttleKey(`${failure.scriptName}|${failure.kind}|${words.join(" ")}`)).slice(-32);
+}
+
+/** Different faults already passed on for this program in the current window, or null if there is no record. */
+async function knownFaults(env: Env, key: string): Promise<string[] | null> {
+  const list: unknown = JSON.parse((await env.THROTTLE_KV.get(`${key}:faults`)) || "null");
+  return Array.isArray(list) ? list.filter((x): x is string => typeof x === "string") : null;
+}
+
+/**
+ * A second, different error in a program already reported gets its own quiet task for the agents. It never messages
+ * Josh, and if it can't be queued the next one tries again: the first report already tells agents to look for more.
+ */
+async function reportOtherFault(env: Env, failure: DetectedFailure, windowSeconds: number): Promise<boolean> {
+  if (!env.INTAKE_QUEUE || TASK_ROUTE.includes(failure.scriptName)) return false;
+  const key = await throttleKey(failure.scriptName);
+  const now = Date.now();
+  const until = localThrottleUntil.get(key) || now + windowSeconds * 1000;
+  const fault = await faultName(failure);
+  const seen = `${key}:${fault}`, full = `${key}:full`;
+  if (now < (localThrottleUntil.get(seen) || 0) || now < (localThrottleUntil.get(full) || 0)) return false;
+  localThrottleUntil.set(seen, until); // reserved before waiting, as in shouldAlert
+  const own = ownFaults(key, until);
+  try {
+    const saved = await knownFaults(env, key);
+    const known = [...new Set([...(saved ?? []), ...own])];
+    if (!known.length) {
+      // Without a record this may well be the error already passed on, so note it and stay quiet.
+      own.add(fault);
+      await rememberFaults(env, key, [fault], (until - now) / 1000);
+      return false;
+    }
+    if (known.includes(fault)) return false;
+    if (known.length > MAX_OTHER_FAULTS) {
+      localThrottleUntil.set(full, until);
+      return false;
+    }
+    own.add(fault); // counted before waiting, so errors arriving together can't pass the limit
+    if (!(await agentsCanBeTold(env))) throw new Error("not now");
+    await env.INTAKE_QUEUE.send(agentTask(failure, fault, now, windowSeconds));
+    await rememberFaults(env, key, [...new Set([...known, ...own])], (until - now) / 1000);
+    return true;
+  } catch {
+    own.delete(fault);
+    localThrottleUntil.delete(seen);
+    return false;
+  }
+}
+
+const rememberFaults = (env: Env, key: string, faults: string[], seconds: number): Promise<void> =>
+  env.THROTTLE_KV.put(`${key}:faults`, JSON.stringify(faults), { expirationTtl: Math.max(60, Math.ceil(seconds)) }).catch(() => {});
+
 async function resolveTelegramToken(env: Env): Promise<string> {
   if (env.TELEGRAM_BOT_TOKEN_STORE) {
     try {
@@ -344,7 +414,12 @@ async function report(env: Env, failure: DetectedFailure, windowSeconds: number)
   const key = await throttleKey(failure.scriptName);
   // Recorded only once someone has been told. KV refuses two writes to a key within a second, so a record made first
   // could not be taken back.
-  const remember = () => env.THROTTLE_KV.put(key, String(Date.now()), { expirationTtl: Math.max(60, windowSeconds) }).catch(() => {});
+  const remember = async () => {
+    await env.THROTTLE_KV.put(key, String(Date.now()), { expirationTtl: Math.max(60, windowSeconds) }).catch(() => {});
+    const fault = await faultName(failure);
+    ownFaults(key, Date.now() + windowSeconds * 1000).add(fault);
+    await rememberFaults(env, key, [fault], windowSeconds);
+  };
   if (env.INTAKE_QUEUE && !TASK_ROUTE.includes(failure.scriptName) && (await agentsCanBeTold(env))) {
     try {
       await env.INTAKE_QUEUE.send(agentTask(failure, key, Date.now(), windowSeconds));
@@ -452,7 +527,8 @@ export default {
       const windowSeconds = getWindowSeconds(env);
       const shouldSend = await shouldAlert(env, failure, windowSeconds);
       if (!shouldSend) {
-        return jsonReply({ ok: true, alerted: false, throttled: true, script: failure.scriptName }, 200);
+        const alerted = await reportOtherFault(env, failure, windowSeconds);
+        return jsonReply({ ok: true, alerted, throttled: !alerted, script: failure.scriptName }, 200);
       }
 
       const sent = await report(env, failure, windowSeconds);
@@ -474,7 +550,10 @@ export default {
         const failure = classifyTraceItem(item);
         if (!failure) continue;
         const shouldSend = await shouldAlert(env, failure, windowSeconds);
-        if (!shouldSend) continue;
+        if (!shouldSend) {
+          await reportOtherFault(env, failure, windowSeconds);
+          continue;
+        }
         await report(env, failure, windowSeconds);
       }
     };
