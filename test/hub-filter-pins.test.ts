@@ -124,4 +124,15 @@ describe("the lighter filter hides labelled numbers and leaves doses alone", () 
       }
     });
   }
+  it("a nine-digit number goes whole when a three-digit tablet dose follows it", () => {
+    for (const after of [" 400 mg amisulpride nocte", ", 10 mg olanzapine"]) {
+      assert.equal(redactSecrets(`MRN ${grouped(1, " ", 3, 3, 3)}${after}`), `MRN [patient number hidden]${after}`);
+    }
+  });
+  it("a made-up password shaped like a date or an amount goes, in a line and in a table", () => {
+    for (const value of ["12-01-2020", "1200000mg"]) {
+      assert.equal(redactSecrets(`Password: ${value}`), "Password: [password hidden]");
+      assert.equal(redactSecrets(`Password\t${value}`), "Password\t[password hidden]");
+    }
+  });
 });

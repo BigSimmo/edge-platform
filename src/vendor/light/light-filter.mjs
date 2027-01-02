@@ -34,7 +34,11 @@ const ROUND_AHEAD_RE = new RegExp(String.raw`^(?:\d{1,3}(?:[ ]{1,3}\d{3})?[ ]{1,
 const NEXT_DOSE_RE = new RegExp(String.raw`^(?:\d{3,}000|\d{3}00)(?!\d)(?:${JOIN}${AMT}|[ ]{0,3}[,;][ ]{0,3}${BIG})+${GAP}${ANY_UNIT}`, 'i');
 // A dose, a range or a list of doses: "75 micrograms/h", "50, 100, 150 mg".
 const FIGURES_RE = new RegExp(String.raw`^${AMT}(?:(?:${JOIN}|[ ]{0,3}[,;][ ]{0,3}(?:(?:and|or|then)[ ]{1,3})?)${AMT})*[ ]{0,3}[-(]?${ANY_UNIT}`, 'i');
-const NUMBER = String.raw`(?!\d{4}-\d\d-\d\d(?!\d))(?!0\d{3}[ -]\d{3}[ -]\d{3}(?!\d))(?!0\d[ -]\d{4}[ -]\d{4}(?!\d))(?:[A-Za-z][ -]?\d(?:[ -]?\d){6}|\d{5,10}|\d{2,4}[ -]\d{2,4}[ -]\d{2,4}(?!(?:[ ,]\d{3})*(?:\.\d+)?(?:[ ]?(?:-|to)[ ]?\d[\d.]*)?[ -]?${UNIT})(?!\.\d|[ ]?\/[ ]?\d)|\d{3,4}[ -]\d{3,4}(?!(?:\.\d+)?[ -]?${UNIT}))(?![A-Za-z0-9]|-[0-9A-Fa-f]{4}-)`;
+// "MRN 738 334 505 100 mg": nobody is given 505,100 mg, so the nine digits are the number and the dose is 100 mg. Never for
+// units or micrograms, where such an amount is real.
+const SMALL_UNIT = String.raw`(?:mg|milligrams?|grams?|g|mls?|mmol|tabs?|tablets?|caps?|capsules?|puffs?|drops?|sprays?|patch(?:es)?|wafers?|lozenges?|sachets?)(?![A-Za-z]|[ ]?\/)`;
+const NINE = String.raw`\d{3}[ ]\d{3}[ ]\d{3}(?=[ ]{1,3}[1-9]\d\d[ ]?${SMALL_UNIT})`;
+const NUMBER = String.raw`(?!\d{4}-\d\d-\d\d(?!\d))(?!0\d{3}[ -]\d{3}[ -]\d{3}(?!\d))(?!0\d[ -]\d{4}[ -]\d{4}(?!\d))(?:[A-Za-z][ -]?\d(?:[ -]?\d){6}|\d{5,10}|${NINE}|\d{2,4}[ -]\d{2,4}[ -]\d{2,4}(?!(?:[ ,]\d{3})*(?:\.\d+)?(?:[ ]?(?:-|to)[ ]?\d[\d.]*)?[ -]?${UNIT})(?!\.\d|[ ]?\/[ ]?\d)|\d{3,4}[ -]\d{3,4}(?!(?:\.\d+)?[ -]?${UNIT}))(?![A-Za-z0-9]|-[0-9A-Fa-f]{4}-)`;
 // The amount and unit of a dose, tested where a number starts. One-letter units count only after a short number, so
 // "MRN 1234567 L knee" stays hidden while "25000 U heparin" stays readable.
 const AMOUNT = String.raw`(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?`;
@@ -48,7 +52,23 @@ const DATE_RE = /^(?:0?[1-9]|[12]\d|3[01])[ -](?:0?[1-9]|1[0-2])[ -](?:(?:19|20)
 const isDose = (text, at) => { const t = text.slice(at, at + 80); return DOSE_AT_RE.test(t.slice(0, 60)) || ROUND_AHEAD_RE.test(t) || DATE_RE.test(t); };
 // "MRN 738 334 50, 100, 150 mg": the third group is the first dose, so the number ends before it.
 const TWO_GROUPS_RE = /^(\d{2,4}[ -]\d{2,4})[ ]+(?=\d{2,4}$)/;
+// Nine digits in threes before a dose. The last three belong to the number when they can't be part of the dose: they start
+// with 0, the dose is up to 12 tablets or puffs, or it is less than a thirtieth of them ("MRN 738 334 500, 10 mg"). Otherwise the
+// dose is kept whole ("MRN 738 334 500, 150 mg" may be six digits and then two doses).
+const NINE_RE = /^\d{3}[ -]\d{3}[ ]+(\d{3})$/;
+const COUNTED = String.raw`(?:tabs?|tablets?|caps?|capsules?|puffs?|drops?|sprays?|patch(?:es)?|wafers?|lozenges?|sachets?)(?![A-Za-z])`;
+const NEXT_RE = new RegExp(String.raw`^[ ]{0,3}(?:,(?!\d{3}(?!\d))|;)[ ]{0,3}(?!0\d)(${AMT})[ ]{0,3}[-(]?(?:(${COUNTED})|${ANY_UNIT})`, 'i');
+const SMALL_NEXT_RE = new RegExp(String.raw`^[ ]{1,3}[1-9]\d\d[ ]?${SMALL_UNIT}`, 'i');
+function isNine(number, rest) {
+  const m = NINE_RE.exec(number);
+  if (!m) return false;
+  if (m[1][0] === '0' || SMALL_NEXT_RE.test(rest)) return true;
+  const n = NEXT_RE.exec(rest);
+  const next = n ? Number(n[1].replace(/[ ,]/g, '')) : 0;
+  return Boolean(n) && ((Boolean(n[2]) && next <= 12) || Number(m[1]) > 30 * next);
+}
 function numberEnd(number, ahead) {
+  if (isNine(number, ahead.slice(number.length))) return number.length;
   const m = TWO_GROUPS_RE.exec(number);
   return m && m[1].length > 6 && !(/[^05]$/.test(number) && /^\d{3,4}[ ]{0,3}(?:[,;&]|-[ ]|and\b|or\b|then\b)/i.test(ahead.slice(m[0].length))) && FIGURES_RE.test(ahead.slice(m[0].length)) ? m[1].length : number.length;
 }
@@ -67,12 +87,30 @@ const CLIENT_ONLY_RE = /(?<![A-Za-z0-9])(?:patients?|pts?)(?![A-Za-z0-9])[^\n]{0
 // Column headings and side-by-side cells in tables, and what counts as their value.
 const SECRET_LABEL = String.raw`(?:password|passcode|passphrase|passwd|pwd|pin|secret|api[ _-]?key|secret[ _-]?key|access[ _-]?token|auth[ _-]?token|private[ _-]?key)`;
 const COLUMNS = [
-  ['number', new RegExp(String.raw`^\W*${LABEL}s?\W*$|^\W*UR\W*$`, 'i'), new RegExp(String.raw`(?<![A-Za-z0-9])[A-Za-z]?\d{5,10}(?![A-Za-z0-9]|-[0-9A-Fa-f]{4}-)|(?<=^[^A-Za-z0-9]*)${SPLITS}(?=\W*$)`, 'g')],
+  ['number', new RegExp(String.raw`^\W*${LABEL}s?\W*$|^\W*UR\W*$`, 'i'), new RegExp(String.raw`(?<![A-Za-z0-9])[A-Za-z]?\d{5,10}(?![A-Za-z0-9]|-[0-9A-Fa-f]{4}-)|(?<=^[^A-Za-z0-9]*)(?:${SPLITS}|\d{3}[ -]\d{3}[ -]\d{3})(?=\W*$)`, 'g')],
   ['medicare', /^\W*medicare(?:[ ]+(?:card|no|num|number))*\W*$/i, /(?<!\d)[2-6]\d{3}[ .-]?\d{5}[ .-]?\d(?:[/-]?\d(?![\d.,]*\d|[ ]?[/-][ ]?\d|(?:[ ]\d{3})*[ -]?(?:mg|mcg|ug|microg(?:rams?)?|micrograms?|milligrams?|grams?|g|kg|ml|l|mmol|iu|u|units?|tabs?|tablets?|caps?|capsules?|puffs?|drops?|sprays?|patch(?:es)?|amps?|ampoules?|wafers?|vials?|lozenges?|sachets?|suppositor(?:y|ies)|pills?|doses?|times|x|hourly|hours?|hrs?|h|days?|daily|weeks?|weekly|months?|mane|nocte|bd|tds|qid|od|prn|%)(?![A-Za-z])))?(?!\d)/gi],
   ['secret', new RegExp(String.raw`^\W*${SECRET_LABEL}s?\W*$`, 'i'), /(?<!\S)(?=\S{0,200}\d)(?!\[)\S{4,200}(?!\S)/g],
 ];
 // "API key: 9f8a7b6c", "Password: hunter2": a labelled value with a digit in it.
 const SECRET_LINE_RE = new RegExp(String.raw`(?<![A-Za-z0-9])${SECRET_LABEL}(?:(?:[ ]+is)?[ ]*[:=]|[ ]+(?:for|to|of)[ ]+[^\n\d:=]{1,40}?[ ]is(?=[ ]+(?!\d+-?[A-Za-z]+\b)))[ ]*["']?((?=[^\s"']{0,200}\d)(?!https?:|op:|\$|%|\[|<|\{)[^\s"',;|]{6,200})`, 'gid');
+// A password shaped like an amount ("Password: 12.50", "Password: $1,250.50") or a date. An amount needs at least four
+// characters and must end the line or phrase, so "Password: 1000 mg paracetamol" and "password is 100% safe" stay.
+const PASSWORD_LABEL = String.raw`(?:password|passcode|passphrase|passwd|pwd)`;
+const PRICE = String.raw`(?=\S{4})[$\u20ac\u00a3]?\d[\d,]*(?:\.\d+)*(?:${ANY_UNIT}|${UNIT})?(?![A-Za-z0-9]|[.,-][A-Za-z0-9])`;
+const IS = String.raw`(?:(?:[ ]+is)?[ ]*[:=][ ]*|[ ]+is[ ]+)["']?`;
+const AMOUNT_LINE_RE = new RegExp(String.raw`(?<![A-Za-z0-9])${PASSWORD_LABEL}${IS}(${PRICE})(?=["']?[ \t]*(?:$|[\n.,;:!?()\[\]{}|]))`, 'gid');
+const SHAPED_DATE = String.raw`(?:\d{4}[-/.]\d\d?[-/.]\d\d?|\d\d?[-/.]\d\d?[-/.](?:\d{4}|\d\d))`;
+const DATE_LINE_RE = new RegExp(String.raw`(?<![A-Za-z0-9])(?!pin\b)${SECRET_LABEL}${IS}(${SHAPED_DATE})(?![A-Za-z0-9]|[-/.]\d)`, 'gid');
+// A field that holds a password or key, by the end of its name ("client_secret", "dbPassword"), and the shapes that are
+// otherwise let through: a date, an amount (passwords only) or a plain computer ID.
+const SECRET_FIELD_RE = new RegExp(String.raw`(?:^|[^A-Za-z0-9])(?!pin$)${SECRET_LABEL}$`, 'i');
+const PASSWORD_FIELD_RE = new RegExp(String.raw`(?:^|[^A-Za-z0-9])${PASSWORD_LABEL}$`, 'i');
+const SHAPED_DATE_RE = new RegExp(`^${SHAPED_DATE}$`);
+const PRICE_ONLY_RE = new RegExp(`^${PRICE}$`, 'i');
+// What the "state" words below let through: a date or a number with a point.
+const POINT_RE = /^\d+(?:\.\d+)+$/;
+const fieldName = (key) => String(key).slice(-200).replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[\s:=#.*_"'-]+$/, '');
+const shapedSecret = (key, s) => { const k = fieldName(key); return (SECRET_FIELD_RE.test(k) && (UUID_RE.test(s) || SHAPED_DATE_RE.test(s))) || (PASSWORD_FIELD_RE.test(k) && PRICE_ONLY_RE.test(s)); };
 
 const KEY_NUMBER_RE = /^(?:patient|client|pt|hospital)?[ _-]?(?:u?mrn|urn)s?(?:[ _-]?(?:no|num|number|id|value)s?)?$|^(?:hospital|medical[ _-]?record|patient|pt)[ _-]?(?:no|num|number|id)s?$/i;
 const KEY_MEDICARE_RE = /^medicare(?:[ _-]?(?:no|num|number|card|card[ _-]?number))?$/i;
@@ -135,33 +173,52 @@ function plainView(text) {
 // Tables: a column under a label, or a label with its value in the next cell. Bars, tabs and commas all count.
 const MEDICARE_VALUE_RE = /(?<!\d)[2-6]\d{3}[ .-]?\d{5}[ .-]?\d(?:[/-]?\d(?![\d.,]*\d|[ ]?[/-][ ]?\d|(?:[ ]\d{3})*[ -]?(?:mg|mcg|ug|microg(?:rams?)?|micrograms?|milligrams?|grams?|g|kg|ml|l|mmol|iu|u|units?|tabs?|tablets?|caps?|capsules?|puffs?|drops?|sprays?|patch(?:es)?|amps?|ampoules?|wafers?|vials?|lozenges?|sachets?|suppositor(?:y|ies)|pills?|doses?|times|x|hourly|hours?|hrs?|h|days?|daily|weeks?|weekly|months?|mane|nocte|bd|tds|qid|od|prn|%)(?![A-Za-z])))?(?!\d)/i;
 const MEDICARE_RE = /\bmedicare\b[^\n]{0,60}?(?<!\d)([2-6]\d{3}[ .-]?\d{5}[ .-]?\d(?:[/-]?\d(?![\d.,]*\d|[ ]?[/-][ ]?\d|(?:[ ]\d{3})*[ -]?(?:mg|mcg|ug|microg(?:rams?)?|micrograms?|milligrams?|grams?|g|kg|ml|l|mmol|iu|u|units?|tabs?|tablets?|caps?|capsules?|puffs?|drops?|sprays?|patch(?:es)?|amps?|ampoules?|wafers?|vials?|lozenges?|sachets?|suppositor(?:y|ies)|pills?|doses?|times|x|hourly|hours?|hrs?|h|days?|daily|weeks?|weekly|months?|mane|nocte|bd|tds|qid|od|prn|%)(?![A-Za-z])))?)(?!\d)/gid;
+// A heading that says the column holds something other than the password itself.
+const OTHER_COLUMN_RE = /\b(?:dates?|due|expir(?:y|es|ed|ation)|renew(?:al|ed|s)?|changed|updated|created|when|until|valid|deadline|next|status|amount|cost|price|dose)\b/i;
+// A year-first date, a number with a point or a dose in a table, which stay unless the cell is clearly the password: the whole cell, in
+// a column or beside a label of the right kind. With commas, which ordinary sentences have too, doses and results always stay and a
+// date's row must have as many cells as its heading row. Returns 'shaped' (hide), 'no' (leave) or false (not one of these).
+function shapedCell(mark, cells, i, m, name, beside, head, line) {
+  const cell = cells[i][0];
+  const date = SHAPED_DATE_RE.test(m[0]);
+  const dose = isDose(cell, m.index);
+  if (!dose && !POINT_RE.test(m[0]) && !/^\d{4}-\d\d-\d\d$/.test(m[0])) return false;
+  if (cell.trim() !== m[0] || !(date ? SECRET_FIELD_RE : PASSWORD_FIELD_RE).test(fieldName(name))) return 'no';
+  if (beside && OTHER_COLUMN_RE.test(head[i]?.[0] ?? '')) return 'no';
+  if (mark === ',' && (!date || beside || cells.length !== head.length || /:/.test(line) || head.some(([c]) => c.includes(':')))) return 'no';
+  return 'shaped';
+}
 function tableSpans(text) {
   const spans = [];
   for (const mark of ['|', '\t', ',']) {
     if (!text.includes(mark)) continue;
     let columns = null;
+    let head = null;
     let at = 0;
     for (const line of text.split('\n')) {
       const start = at;
       at += line.length + 1;
-      if (!line.includes(mark) || line.length > 20_000) { columns = null; continue; }
+      if (!line.includes(mark) || line.length > 20_000) { columns = null; head = null; continue; }
       const cells = [];
       let pos = 0;
       for (const cell of line.split(mark)) { cells.push([cell, pos]); pos += cell.length + 1; }
-      const take = (i, kind, value) => {
+      head ??= cells;
+      const take = (i, kind, value, name, beside = false) => {
         if (!cells[i]) return;
         for (const m of cells[i][0].matchAll(value)) {
-          if (kind !== 'medicare' && isDose(cells[i][0], m.index)) continue;
-          spans.push([start + cells[i][1] + m.index, start + cells[i][1] + m.index + m[0].length, kind]);
+          if (kind === 'number' && isDose(cells[i][0], m.index)) continue;
+          const shaped = kind === 'secret' && shapedCell(mark, cells, i, m, name, beside, head, line);
+          if (shaped === 'no') continue;
+          spans.push([start + cells[i][1] + m.index, start + cells[i][1] + m.index + m[0].length, shaped || kind]);
         }
       };
       const labelled = [];
       cells.forEach(([cell], i) => {
         if (cell.length > 40) return;
-        for (const [kind, label, value] of COLUMNS) if (label.test(cell)) labelled.push([i, kind, value]);
+        for (const [kind, label, value] of COLUMNS) if (label.test(cell)) labelled.push([i, kind, value, cell]);
       });
-      if (columns) for (const [i, kind, value] of columns) take(i, kind, value);
-      for (const [i, kind, value] of labelled) take(i + 1, kind, value);
+      if (columns) for (const [i, kind, value, name] of columns) take(i, kind, value, name);
+      for (const [i, kind, value, name] of labelled) take(i + 1, kind, value, name, true);
       columns ??= labelled.length ? labelled : null;
     }
   }
@@ -198,6 +255,9 @@ function plainSpans(original) {
   for (const m of text.matchAll(SPLIT_LABELLED_RE)) { found.push([...m.indices[1], 'number']); if (!/^\W*(?:and|or)?\W*0/i.test(text.slice(m.indices[1][1], m.indices[1][1] + 12))) more(m.indices[1][1]); }
   for (const re of [GLUED_RE, LABEL_AFTER_RE]) for (const m of text.matchAll(re)) found.push([...m.indices[1], 'number']);
   for (const m of text.matchAll(SECRET_LINE_RE)) found.push([...m.indices[1], 'secret']);
+  for (const m of text.matchAll(DATE_LINE_RE)) found.push([...m.indices[1], 'shaped']);
+  // "Password: 1000, 2000 mg": the start of a dose list isn't the password.
+  for (const m of text.matchAll(AMOUNT_LINE_RE)) if (/[A-Za-z%\u00b5\u03bc]/.test(m[1]) || !FIGURES_RE.test(text.slice(m.indices[1][0], m.indices[1][0] + 80))) found.push([...m.indices[1], 'shaped']);
   for (const m of text.matchAll(CODE_RE)) {
     const before = text.slice(Math.max(0, m.index - 90), m.index);
     if (COMMIT_WORD_RE.test(before)) continue;
@@ -212,7 +272,7 @@ function plainSpans(original) {
 export function lightSpans(text, extraSecrets = null) {
   if (!WORTH_RE.test(text)) return [];
   const core = findCoreSpans(text);
-  const mine = plainSpans(text);
+  const mine = plainSpans(text).filter(([s, e, kind]) => kind !== 'secret' || !STATE_WORD_RE.test(text.slice(s, e))).map(([s, e, kind]) => [s, e, kind === 'shaped' ? 'secret' : kind]);
   // The shared finder can take the first digit of a dose that follows a Medicare number, so its hits are cut to the number.
   for (const [s, e] of core.medicare_number ?? []) {
     if (mine.some(([a, b, kind]) => kind === 'medicare' && a < e && s < b)) continue;
@@ -222,7 +282,7 @@ export function lightSpans(text, extraSecrets = null) {
   const all = [
     ...(core.secret ?? []).map((sp) => [...valueOnly(text, sp), 'secret']).filter(([s, e]) => !STATE_WORD_RE.test(text.slice(s, e))),
     ...(extraSecrets ? extraSecrets(text) : []).map((sp) => [...valueOnly(text, sp), 'secret']),
-    ...mine.filter(([s, e, kind]) => kind !== 'secret' || !STATE_WORD_RE.test(text.slice(s, e))),
+    ...mine,
   ];
   // A private key whose end is missing: everything from its first line on.
   const key = text.lastIndexOf('-----BEGIN ');
@@ -271,7 +331,9 @@ export function lightFilter(value, { extraSecrets = null, keep = null, openJson 
   });
   const hide = (s, spans, path) => { const go = note(spans, path, s); return go.length ? cut(s, go) : s; };
   const text = (s, path, key) => {
-    if (!s || UUID_RE.test(s)) return s;
+    if (!s) return s;
+    if (shapedSecret(key, s)) return hide(s, [[0, s.length, 'secret']], path);
+    if (UUID_RE.test(s)) return s;
     // JSON held as text is opened, so that hiding a number can't break it.
     if (openJson && /^\s*[{[]/.test(s) && s.length < 2_000_000 && WORTH_RE.test(s)) {
       const count = hits.length;
@@ -293,7 +355,7 @@ export function lightFilter(value, { extraSecrets = null, keep = null, openJson 
   };
   const asText = (v) => (typeof v === 'string' ? v : (typeof v === 'number' && Number.isInteger(v)) || typeof v === 'bigint' ? String(v) : null);
   const leaf = (v, path, key) => {
-    const s = asText(v);
+    const s = asText(v) ?? (typeof v === 'number' && PASSWORD_FIELD_RE.test(fieldName(key)) ? String(v) : null);
     if (s === null) return v;
     const next = text(s, path, key);
     return next === s ? v : next;
@@ -301,7 +363,9 @@ export function lightFilter(value, { extraSecrets = null, keep = null, openJson 
   // A label in one place and its number in the next ({ label: "UMRN", value: "B1234567" }, ["Password", "..."]).
   const pair = (before, now) => {
     const s = asText(now);
-    if (typeof before !== 'string' || before.length > 60 || !s || s.length > 200 || UUID_RE.test(s) || !END_LABEL_RE.test(before)) return null;
+    if (typeof before !== 'string' || before.length > 60 || !s || s.length > 200 || !END_LABEL_RE.test(before)) return null;
+    if (shapedSecret(before, s)) return [[0, s.length, 'secret']];
+    if (UUID_RE.test(s)) return null;
     const lead = `${before.replace(/[\s:=#.*_"'-]+$/, '')}: `;
     const spans = lightSpans(lead + s, extraSecrets).filter((sp) => sp[1] > lead.length);
     return spans.length ? spans.map(([a, b, kind]) => [Math.max(0, a - lead.length), b - lead.length, kind]) : null;
