@@ -402,7 +402,7 @@ async function resolveCloudflareWebhookSecret(env: Env): Promise<string> {
 const PROTECTED_CHECK = /secret|security|safety|leak|credential|guard|codeql|backup|restore|patient|phi|stop|deploy|release/i;
 
 /** One finished check in a signed delivery: a stable name for it when it ran on the default branch, and whether it passed. */
-async function finishedCheck(request: Request, body: Record<string, unknown>): Promise<{ onDefault: boolean; key: string | null; passed: boolean } | null> {
+async function finishedCheck(request: Request, body: Record<string, unknown>): Promise<{ onDefault: boolean; key: string | null; passed: boolean; run: string | null; event: string } | null> {
   const event = (request.headers.get("x-github-event") || "").trim().toLowerCase();
   if (event !== "workflow_run" && event !== "check_run" && event !== "check_suite") return null;
   const nested = asRecord(body[event]);
@@ -418,7 +418,10 @@ async function finishedCheck(request: Request, body: Record<string, unknown>): P
   const name = event === "check_run" ? `:${asString(nested?.name)}` : "";
   // Hashed, because the branch and the check's name are anyone's wording and the key is stored.
   const key = known ? await sha256Hex(`${repo?.id}:${event}:${id}:${branch}${name}`) : null;
-  return { onDefault, key, passed: asString(nested?.conclusion).toLowerCase() === "success" };
+  // The suite number is the one thing a workflow and its jobs share.
+  const suiteId = event === "workflow_run" ? nested?.check_suite_id : suite?.id;
+  const run = known && Number.isSafeInteger(suiteId) ? `${repo?.id}:${suiteId}` : null;
+  return { onDefault, key, passed: asString(nested?.conclusion).toLowerCase() === "success", run, event };
 }
 
 /** Cloudflare's own fields (data.tunnel_id, data.new_status), never its wording. Null for anything else, which stays instant. */
@@ -655,8 +658,10 @@ export async function handleWebhook(request: Request, env: Env, source: string):
 
   const finished = typedSource === "github" && !dryRun ? await finishedCheck(request, body) : null;
   if (finished?.key) {
-    if (finished.passed) await state.clearCheckFailure(finished.key).catch(() => {});
-    else check.githubWorkflowAlertKey = finished.key;
+    const wording = `${classified.title} ${classified.summary}`;
+    const pair = finished.run ? { run: finished.run, event: finished.event, guarded: PROTECTED_CHECK.test(wording) || hasProtectedWording(wording) } : undefined;
+    if (finished.passed) await state.clearCheckFailure(finished.key, pair).catch(() => {});
+    else Object.assign(check, { githubWorkflowAlertKey: finished.key, githubWorkflowAlertPair: pair });
   } else if (finished && !finished.onDefault) {
     // Ordinary only when its wording names nothing about safety, security, backups or a release.
     const text = `${classified.title} ${classified.summary}`;
@@ -756,6 +761,7 @@ export async function handleWebhook(request: Request, env: Env, source: string):
     return { item, notify, alertText, check: {
       githubWorkflowAlertKey: priority === "critical" ? undefined : check.githubWorkflowAlertKey,
       githubWorkflowAlertRoutine: priority === "critical" ? undefined : check.githubWorkflowAlertRoutine,
+      githubWorkflowAlertPair: priority === "critical" ? undefined : check.githubWorkflowAlertPair,
     } };
   }
 

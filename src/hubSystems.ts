@@ -17,7 +17,7 @@ import type { Env } from "./types";
 export const HUB_SYSTEMS_PATH = "/hub-api/systems";
 const MAX_OPEN = 60;
 /** The headings on the page, in this order. */
-const CATEGORIES = ["Clinical and law", "Work", "Email", "To-dos and reminders", "Other"];
+const CATEGORIES = ["Clinical and law", "Work", "Email", "To-dos and reminders", "AI system and agents", "Other"];
 type State = "on" | "off";
 const isState = (v: unknown): v is State => v === "on" || v === "off";
 

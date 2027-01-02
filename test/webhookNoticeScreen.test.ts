@@ -100,15 +100,18 @@ function fixture(overrides: Record<string, unknown> = {}) {
     },
   } as unknown as DurableObjectState, env);
 
+  let inFlight = 0;
+  let real = { fetch: globalThis.fetch, log: console.log };
   async function post(source: string, body: unknown, headers: Record<string, string> = {}) {
     const payload = JSON.stringify(body);
-    const originalFetch = globalThis.fetch;
-    const originalLog = console.log;
-    globalThis.fetch = async (_url, init) => {
-      sent.push(String(JSON.parse(String(init?.body || "{}")).text));
-      return Response.json({ ok: true, result: { message_id: 1 } });
-    };
-    console.log = (...args: unknown[]) => { logs.push(args.join(" ")); };
+    if (!inFlight++) { // notices can overlap, so the stand-ins stay until the last one finishes
+      real = { fetch: globalThis.fetch, log: console.log };
+      globalThis.fetch = async (_url, init) => {
+        sent.push(String(JSON.parse(String(init?.body || "{}")).text));
+        return Response.json({ ok: true, result: { message_id: 1 } });
+      };
+      console.log = (...args: unknown[]) => { logs.push(args.join(" ")); };
+    }
     try {
       const response = await handleWebhook(new Request(`https://edge.example/webhooks/${source}`, {
         method: "POST",
@@ -121,8 +124,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
       }), env, source);
       return { status: response.status, json: (await response.json()) as any };
     } finally {
-      globalThis.fetch = originalFetch;
-      console.log = originalLog;
+      if (!--inFlight) { globalThis.fetch = real.fetch; console.log = real.log; }
     }
   }
   const everything = (json?: unknown) => JSON.stringify({ hub: dump(hubDb), ops: dump(opsDb), kv: [...kv], queued, sent, prompts, logs, json });
@@ -491,6 +493,81 @@ describe("repeated GitHub check failures", () => {
     await state.clearCheckFailure("k");
     await state.finishCheckFailure("k", "c", true, now + 128_000);
     assert.equal(await state.claimCheckFailure("k", "d", now + 129_000), true, "a pass during the send is remembered");
+  });
+
+  describe("one failure that GitHub reports as a workflow and as the job inside it", () => {
+    const job = (f: ReturnType<typeof fixture>, name: string, suite: number | undefined, conclusion = "failure") =>
+      f.post("github", { action: "completed", repository: { id: 7, full_name: REPO, default_branch: "main" },
+        check_run: { id: ++n, name, status: "completed", conclusion, app: { id: 9 }, check_suite: { id: suite, head_branch: "main" } } },
+      { "x-github-event": "check_run", "x-github-delivery": `00000000-0000-4000-8000-${String(n).padStart(12, "0")}` });
+    const twice = `GitHub reported the same failure twice in ${REPO}`, again = `GitHub check still failing in ${REPO}`;
+
+    it("sends the first at once, whichever it is, and lists the other", async () => {
+      for (const order of ["job first", "workflow first", "together"]) {
+        const f = fixture();
+        const both = [() => job(f, "build", 50), () => workflow(f, "CI", { check_suite_id: 50 })];
+        if (order === "workflow first") both.reverse();
+        if (order === "together") await Promise.all(both.map((go) => go())); else for (const go of both) await go();
+        assert.equal(f.sent.length, 1, order);
+        assert.deepEqual(digest(f), [twice], order);
+        await job(f, "build", 51); await workflow(f, "CI", { check_suite_id: 51 });
+        assert.equal(f.sent.length, 1, `${order}: the next run is a repeat of both`);
+        assert.deepEqual(digest(f), [twice, again, again]);
+      }
+    });
+
+    it("still sends another job's failure, another run's new failure, and both when GitHub's number is missing", async () => {
+      const f = fixture();
+      await job(f, "build", 50); await job(f, "lint", 50); await workflow(f, "CI", { check_suite_id: 50 });
+      assert.equal(f.sent.length, 2);
+      await workflow(f, "Nightly", { workflow_id: 6, check_suite_id: 51 });
+      assert.equal(f.sent.length, 3);
+      await job(f, "docs", undefined); await workflow(f, "Docs", { workflow_id: 8 });
+      assert.equal(f.sent.length, 5);
+    });
+
+    it("lets a workflow notice stand for one job only, so a different job is still sent", async () => {
+      for (const together of [false, true]) {
+        const f = fixture();
+        const steps = [() => workflow(f, "CI", { check_suite_id: 50 }), () => job(f, "build", 50), () => job(f, "lint", 50)];
+        if (together) await Promise.all(steps.map((go) => go())); else for (const go of steps) await go();
+        assert.equal(f.sent.length, 2);
+        assert.deepEqual(digest(f), [twice]);
+      }
+      const f = fixture();
+      await workflow(f, "CI", { check_suite_id: 50 }); await job(f, "build", 50);
+      await job(f, "build", 50, "success"); await job(f, "build", 50);
+      assert.equal(f.sent.length, 2, "a job that passed and failed again is news");
+    });
+
+    it("sends a job that names safety or security after an ordinary workflow notice", async () => {
+      const f = fixture();
+      await workflow(f, "CI", { check_suite_id: 50 }); await job(f, "secret scan", 50);
+      assert.equal(f.sent.length, 2);
+      const g = fixture();
+      await workflow(g, "Secret scan", { check_suite_id: 50 }); await job(g, "secret scan", 50);
+      assert.equal(g.sent.length, 1);
+    });
+
+    it("sends again after the run is tried again and passes, and after a send that failed", async () => {
+      const f = fixture();
+      const fail = async () => { await job(f, "build", 50); await workflow(f, "CI", { check_suite_id: 50 }); };
+      await fail();
+      await job(f, "build", 50, "success"); await workflow(f, "CI", { check_suite_id: 50, conclusion: "success" });
+      await fail();
+      assert.equal(f.sent.length, 2);
+      const { state } = fixture(), now = Date.now(), pair = (event: string) => ({ run: "7:1", event, guarded: false });
+      assert.equal(await state.claimCheckFailure("job", "a", now, pair("check_run")), true);
+      assert.equal(await state.claimCheckFailure("flow", "b", now + 1, pair("workflow_run")), "same");
+      await state.finishCheckFailure("job", "a", false, now + 2);
+      assert.equal(await state.claimCheckFailure("flow", "c", now + 3, pair("workflow_run")), true);
+    });
+
+    it("keeps a short list of numbers only", async () => {
+      const f = fixture();
+      for (let i = 0; i < 205; i++) await f.state.claimCheckFailure(`k${i}`, `s${i}`, Date.now(), { run: `7:${i}`, event: "check_run", guarded: false });
+      assert.equal((f.storage.get("check-failure-sends") as unknown[]).length, 200);
+    });
   });
 
   it("keeps no wording from a check's name in what it stores", async () => {
