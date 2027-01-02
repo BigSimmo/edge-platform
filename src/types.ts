@@ -302,6 +302,10 @@ export interface EdgeHubStateRpc {
   takeTelegramRetries(): Promise<{ texts: string[]; dropped: number }>;
   tunnelOutage(id: string, nowMs?: number): Promise<"down" | "degraded" | null>;
   noteTunnelOutage(id: string, status: "down" | "degraded" | null, nowMs?: number): Promise<void>;
+  holdTunnelNotice(id: string, status: "down" | "degraded", text: string, nowMs?: number): Promise<void>;
+  dropTunnelNotice(id: string): Promise<string | null>;
+  takeDueTunnelNotices(nowMs?: number): Promise<Array<{ id: string; status: "down" | "degraded"; text: string }>>;
+  finishTunnelNotice(id: string, status: "down" | "degraded", nowMs?: number): Promise<void>;
   claimCheckFailure(sourceKey: string, sender: string, nowMs?: number, pair?: CheckPair): Promise<boolean | "same">;
   finishCheckFailure(sourceKey: string, sender: string, told: boolean, nowMs?: number): Promise<void>;
   clearCheckFailure(sourceKey: string, pair?: CheckPair): Promise<void>;
