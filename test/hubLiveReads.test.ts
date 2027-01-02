@@ -756,14 +756,15 @@ describe("hub live reads: mail", () => {
   });
   it("hides patient numbers, held rows and secrets", async () => {
     gate.mail = () => mailbox({
-      flagged: [message({ subject: "Jane Citizen UMRN A1234567" }), message({ who: "Jane Citizen", subject: "UMRN A1234567" }), message({ subject: "Private", who: "", held: true })],
+      flagged: [message({ subject: "Jane Citizen UMRN A1234567" }), message({ who: "Jane Citizen", subject: "UMRN A1234567" }), message({ subject: "Words to hide", who: "Name to hide", held: true })],
       drafts: [message({ subject: "key " + fakeToken, who: null })],
     });
     const { body, text } = await read(setup().env, MAIL_PATH);
-    assert.deepEqual(body.flagged.map((m: any) => [m.who, m.subject]), [["Library Desk", "Jane Citizen UMRN [patient number hidden]"], ["Jane Citizen", "UMRN [patient number hidden]"]]);
+    assert.deepEqual(body.flagged.map((m: any) => [m.who, m.subject]), [["Library Desk", "Jane Citizen UMRN [patient number hidden]"], ["Jane Citizen", "UMRN [patient number hidden]"], ["", "Private email"]]);
     assert.equal(body.withheld, 1);
+    assert.equal("partial" in body.accounts.personal, false);
     assert.equal(body.drafts.length, 1);
-    assert.doesNotMatch(text, /A1234567|ghp_0123/);
+    assert.doesNotMatch(text, /A1234567|ghp_0123|to hide/);
   });
   it("is off unless the switch says exactly on", async () => {
     for (const v of ["", "off", "On"]) assert.deepEqual((await read(setup({ ...SWITCHES, [MAIL_SWITCH_KEY]: v }).env, MAIL_PATH)).body, blankMail("off"));

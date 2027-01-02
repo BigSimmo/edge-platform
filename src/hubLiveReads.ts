@@ -630,7 +630,7 @@ export function mailLists(data: Record<string, unknown>) {
       used.set(name, n + 1);
       try {
         const found = mailRow(raw, name);
-        if (found.held) { withheld++; accounts[name].partial = true; continue; }
+        if (found.held) withheld++; // kept: mailRow has already replaced its words with "Private email"
         lists[list].push(found.row);
       } catch {
         accounts[name].partial = true;
