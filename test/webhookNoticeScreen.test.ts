@@ -7,6 +7,7 @@ import { buildGithubAlertEvent } from "../src/alertEvents.ts";
 import { changeFromGithubEvent } from "../src/hubChanges.ts";
 import { DEPLOY_TARGETS } from "../src/hubDeployGap.ts";
 import { EdgeHubState } from "../src/state.ts";
+import { sendDueTunnelNotices, TUNNEL_HOLD_MS } from "../src/tunnelHold.ts";
 import type { Env } from "../src/types.ts";
 import { noticeBlocked } from "../src/security.ts";
 import { handleWebhook, screenWebhookNotice } from "../src/webhooks.ts";
@@ -64,6 +65,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
   const prompts: string[] = [];
   const logs: string[] = [];
   const storage = new Map<string, unknown>();
+  const timer: { at: number | null } = { at: null };
   let turn: Promise<unknown> = Promise.resolve();
   let state!: EdgeHubState;
   const env = {
@@ -81,6 +83,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
       get: async (key: string) => storage.get(key),
       put: async (key: string, value: unknown) => void storage.set(key, value),
       delete: async (key: string) => storage.delete(key),
+      setAlarm: async (at: number) => void (timer.at = at),
       transaction(work: (txn: unknown) => Promise<unknown>) { // one at a time, as the real store does
         const done = turn.then(() => work(this));
         turn = done.catch(() => {});
@@ -128,7 +131,7 @@ function fixture(overrides: Record<string, unknown> = {}) {
     }
   }
   const everything = (json?: unknown) => JSON.stringify({ hub: dump(hubDb), ops: dump(opsDb), kv: [...kv], queued, sent, prompts, logs, json });
-  return { env, state, hubDb, opsDb, queued, sent, prompts, logs, post, everything, storage };
+  return { env, state, hubDb, opsDb, queued, sent, prompts, logs, post, everything, storage, timer };
 }
 
 const pr = (title: string, extra: Record<string, unknown> = {}) => ({
@@ -394,29 +397,107 @@ describe("Cloudflare notices that need nothing", () => {
   const tunnel = (f: ReturnType<typeof fixture>, new_status: string, tunnel_id: string = ID) =>
     f.post("cloudflare", { name: "Tunnel health", text: `Made-up tunnel is now ${new_status}`, alert_type: "tunnel_health_event", data: { tunnel_id, tunnel_name: "made-up", new_status } });
 
-  it("announces each tunnel outage once and puts repeats and recoveries in the digest", async () => {
+  const D = "TUNNEL_STATUS_TYPE_DOWN", G = "TUNNEL_STATUS_TYPE_DEGRADED", OK = "TUNNEL_STATUS_TYPE_HEALTHY";
+  /** What the timer does `ms` from now, with Telegram answering `ok`. */
+  async function later(f: ReturnType<typeof fixture>, ms: number, ok = true) {
+    const real = globalThis.fetch;
+    globalThis.fetch = async (_url, init) => {
+      if (ok) f.sent.push(String(JSON.parse(String(init?.body || "{}")).text));
+      return Response.json({ ok, result: { message_id: 1 } }, { status: ok ? 200 : 500 });
+    };
+    try { await sendDueTunnelNotices(f.env, f.state, Date.now() + ms); } finally { globalThis.fetch = real; }
+    return f.sent.length;
+  }
+
+  it("waits two minutes, then announces each tunnel outage once; repeats and recoveries go in the digest", async () => {
     const f = fixture();
-    const D = "TUNNEL_STATUS_TYPE_DOWN", G = "TUNNEL_STATUS_TYPE_DEGRADED", OK = "TUNNEL_STATUS_TYPE_HEALTHY";
-    const sentAfter = async (...args: [string, string?]) => { await tunnel(f, ...args); return f.sent.length; };
-    assert.equal(await sentAfter(G), 1);
-    assert.equal(await sentAfter(G), 1);
-    assert.equal(await sentAfter(D), 2, "getting worse is news");
-    assert.equal(await sentAfter(D), 2);
-    assert.equal(await sentAfter(G), 2);
-    assert.equal(await sentAfter(D, ID.replace("1", "9")), 3, "another tunnel is its own outage");
-    assert.equal(await sentAfter(OK), 3);
-    assert.equal(await sentAfter(D), 4, "a new outage after a recovery");
+    const step = async (...args: [string, string?]) => { await tunnel(f, ...args); return later(f, TUNNEL_HOLD_MS + 50); };
+    assert.equal((await tunnel(f, G)).json.waiting, true);
+    assert.ok(Math.abs(f.timer.at! - Date.now() - 120_000) < 2_000, "the timer is set for two minutes");
+    assert.equal(await later(f, 110_000), 0, "not before");
+    assert.equal(await later(f, TUNNEL_HOLD_MS + 50), 1);
+    assert.equal(await step(G), 1);
+    assert.equal(await step(D), 2, "getting worse is news");
+    assert.equal(await step(D), 2);
+    assert.equal(await step(G), 2);
+    assert.equal(await step(D, ID.replace("1", "9")), 3, "another tunnel is its own outage");
+    assert.equal(await step(OK), 3);
+    assert.equal(await step(D), 4, "a new outage after a recovery");
     assert.equal(digest(f).length, 4);
     assert.equal(await f.state.tunnelOutage(ID, Date.now() + 7 * 3_600_000), null, "a missed recovery can't hide an outage for long");
   });
 
-  it("stays instant when the notice can't be read for certain, or the record can't be", async () => {
+  it("keeps a brief drop out of Telegram but in the daily list, and repeats never restart the wait", async () => {
+    const f = fixture();
+    await tunnel(f, D);
+    await tunnel(f, OK);
+    assert.equal(await later(f, 600_000), 0);
+    assert.equal(digest(f).length, 2, "the drop and the recovery");
+    await tunnel(f, G);
+    const first = f.timer.at;
+    await tunnel(f, D);
+    assert.equal(f.timer.at, first);
+    assert.equal(await later(f, TUNNEL_HOLD_MS + 50), 1);
+    assert.match(f.sent[0], /DOWN/, "with the newest state");
+  });
+
+  it("tries again a minute later when Telegram refuses, and two runs at once send it once", async () => {
+    const f = fixture();
+    await tunnel(f, D);
+    assert.equal(await later(f, TUNNEL_HOLD_MS + 50, false), 0);
+    assert.equal(await later(f, TUNNEL_HOLD_MS + 30_000), 0);
+    const due = Date.now() + TUNNEL_HOLD_MS + 61_000;
+    assert.deepEqual([(await f.state.takeDueTunnelNotices(due)).length, (await f.state.takeDueTunnelNotices(due)).length], [1, 0]);
+    assert.equal(await later(f, TUNNEL_HOLD_MS + 125_000), 1);
+    assert.equal(await later(f, 3_600_000), 1);
+  });
+
+  it("lists a worse state that went back to the one he knows about", async () => {
+    const f = fixture();
+    await tunnel(f, G);
+    assert.equal(await later(f, TUNNEL_HOLD_MS + 50), 1);
+    await tunnel(f, D);
+    await tunnel(f, G);
+    assert.equal(await later(f, 600_000), 1);
+    assert.equal(digest(f).length, 2);
+    await tunnel(f, D);
+    assert.equal(await later(f, TUNNEL_HOLD_MS + 50), 2, "a later drop is still told");
+  });
+
+  it("still tells him about a new drop that began while the last one was being sent", async () => {
+    const f = fixture();
+    await tunnel(f, D);
+    const [old] = await f.state.takeDueTunnelNotices(Date.now() + TUNNEL_HOLD_MS + 50);
+    await tunnel(f, OK);
+    await tunnel(f, D);
+    await f.state.finishTunnelNotice(old.id, old.status, old.token);
+    assert.equal(await later(f, TUNNEL_HOLD_MS + 50), 1);
+  });
+
+  it("holds nothing but Cloudflare's tunnel notices", async () => {
+    const f = fixture();
+    for (const [name, text, type] of [
+      ["Emergency stop", "Emergency stop is on", "made_up_type"], ["Backup failed", "Last night's backup failed", "made_up_type"],
+      ["Disk full", "Made-up disk is full", "made_up_type"], ["Server down", "Made-up server is down", "health_check_status_notification"],
+    ]) await f.post("cloudflare", { name, text, alert_type: type, data: { tunnel_id: ID, new_status: D } });
+    assert.equal(f.sent.length, 4);
+    assert.equal(f.timer.at, null);
+  });
+
+  it("sends at once when the wait can't be set", async () => {
+    const f = fixture();
+    (f.state as any).ctx.storage.setAlarm = async () => { throw new Error("made up failure"); };
+    await tunnel(f, D);
+    assert.equal(f.sent.length, 1);
+  });
+
+  it("stays instant when the notice can't be read for certain", async () => {
     const f = fixture();
     for (const [status, id] of [["TUNNEL_STATUS_TYPE_HEALTHY", "made-up"], ["TUNNEL_STATUS_TYPE_INACTIVE", ID], ["", ID], ["TUNNEL_STATUS_TYPE_DOWN", ""]]) await tunnel(f, status, id);
     assert.equal(f.sent.length, 4);
     (f.state as any).tunnelOutage = async () => { throw new Error("made up failure"); };
-    for (let i = 0; i < 2; i++) await tunnel(f, "TUNNEL_STATUS_TYPE_DOWN");
-    assert.equal(f.sent.length, 6);
+    await tunnel(f, D);
+    assert.equal(await later(f, TUNNEL_HOLD_MS + 50), 5, "still told when the record of earlier outages can't be read");
   });
 });
 

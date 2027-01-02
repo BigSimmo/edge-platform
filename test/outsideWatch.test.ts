@@ -203,6 +203,7 @@ describe("outside watch ping (Healthchecks.io)", () => {
               return { row: { target: res.target }, transition: "none" };
             },
             getMonitorSnapshot: async () => [],
+            takeDueTunnelNotices: async () => [],
             drainHealthOnlyGithubInbox: async () => 0,
             drainExpiredInboxItems: async () => ({ checked: 0, drained: 0, protected: 0, dryRun: false, cutoffIso: "" }),
             listItems: async () => [],

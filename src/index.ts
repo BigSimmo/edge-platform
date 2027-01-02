@@ -90,6 +90,7 @@ import { handleTextKey, incidentsResponse } from "./textKey";
 import { checkEstopHttpGate, checkEstopReminderAndExpiry, readAgentStops, readStopGate, setGlobalEstop } from "./estop";
 import { reportRunToOutsideWatch } from "./outsideWatch";
 import { resendRefusedAlerts } from "./telegramRetry";
+import { sendDueTunnelNotices } from "./tunnelHold";
 import { useSwitch } from "./vendor/light/cloud-entry.mjs";
 import { env as workerEnv } from "cloudflare:workers";
 
@@ -1170,6 +1171,8 @@ export default {
           failNow = true;
           failedJobs.push("telegram-retry");
         }),
+        // The state object's own timer sends these on time. This catches any it missed.
+        sendDueTunnelNotices(env, getHubState(env)).catch(() => { failedJobs.push("tunnel-hold"); }),
         hubV3Cycle(env, {
           hourly: new Date(controller.scheduledTime).getUTCMinutes() < 5,
           onHourlyFailure: () => { failNow = true; },
