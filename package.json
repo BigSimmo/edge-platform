@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "cf dev",
     "build": "tsc --noEmit && cf build",
-    "deploy": "cf deploy",
+    "deploy": "echo 'BLOCKED: live is newer than this repository. Start from the live code and follow live-code/README.md in the private system-ledger repository.' && exit 1",
     "typecheck": "tsc --noEmit && tsc --noEmit -p telegram-bots && tsc --noEmit -p paperclip-hub",
     "test": "node --import ./test/mock-cf-workers.mjs --test test/*.test.ts telegram-bots/test/*.test.ts paperclip-hub/test/*.test.ts scripts/guard-review/*.test.mjs"
   },

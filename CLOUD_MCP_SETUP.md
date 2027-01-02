@@ -67,11 +67,7 @@ A missing or unknown header still authenticates with the bearer token and silent
 
 Secret bindings (`EDGE_CLIENT_TOKENS`, `HUB_CHECKIN_KEYS`, `HUB_ASK_KEYS`, `HUB_VOICE_KEYS`, `HUB_TEXT_KEYS`, `HUB_RECEIPT_KEYS`, `HUB_READ_KEYS`, `APPROVAL_PUBLIC_KEYS`, `APPROVAL_CLAIM_KEYS`) are declared in `cloudflare.config.ts` as value-free `bindings.secret()` references so deploys never silently detach live secrets.
 
-`PAPERCLIP_RUNTIME_PULSE` is declared via `bindings.text(pulseMode)` and defaults to `"off"` so a deploy from a shell without the variable fails safe. To enable the private R2 Paperclip runtime pulse in `collectHealth` (requires `ALERTS_TO_PAPERCLIP="health-only"` and `PAPERCLIP_BACKUPS_R2` containing `health/paperclip-runtime-v1`), deploy with:
-
-```bash
-PAPERCLIP_RUNTIME_PULSE=enabled npm run deploy
-```
+`PAPERCLIP_RUNTIME_PULSE` is declared via `bindings.text(pulseMode)` and defaults to `"off"` so a deploy from a shell without the variable fails safe. To enable the private R2 Paperclip runtime pulse in `collectHealth` (requires `ALERTS_TO_PAPERCLIP="health-only"` and `PAPERCLIP_BACKUPS_R2` containing `health/paperclip-runtime-v1`), set `PAPERCLIP_RUNTIME_PULSE=enabled` in the environment for the release. Follow the release steps in `HUB.md` ("Deploy"): `npm run deploy` is switched off, because what is live is newer than this repository.
 
 Note: keep `BASE_READ_TOOLS` / `READ_TOKEN_TOOLS` aligned when reviewing tool exposure; `edge_monitor_check` is part of `BASE_READ_TOOLS` and refreshes stored monitor rows with `flushInboxIfHealthy: false, notifyOnTransition: false`.
 
