@@ -541,16 +541,22 @@ export async function handleCloudflareWebhook(request: Request, env: Env): Promi
   // two minutes first (tunnelHold.ts), so a brief drop only reaches the digest. If the wait can't be set, it goes at once.
   const tunnel = cfCategory === "outage" ? tunnelNotice(alertType, body.data) : null;
   let newOutage = false;
+  const digestHeldNotice = async (id: string) => {
+    const brief = await state.dropTunnelNotice(id).catch(() => null);
+    if (brief) await dispatchTelegramAlert(env, brief, { category: "routine_notice", digestText: brief });
+  };
   if (tunnel?.status === "healthy") {
     await state.noteTunnelOutage(tunnel.id, null).catch(() => {});
-    const brief = await state.dropTunnelNotice(tunnel.id).catch(() => null);
-    if (brief) await dispatchTelegramAlert(env, brief, { category: "routine_notice", digestText: brief });
+    await digestHeldNotice(tunnel.id);
     cfCategory = "routine_notice";
   } else if (tunnel) {
     const told = await state.tunnelOutage(tunnel.id).catch(() => null);
     newOutage = told !== "down" && told !== tunnel.status;
-    if (!newOutage) cfCategory = "routine_notice";
-    else if (await state.holdTunnelNotice(tunnel.id, tunnel.status, safeMsg).then(() => true, () => false)) {
+    if (!newOutage) {
+      // Back to what he already knows about, so a worse state still waiting is over too.
+      await digestHeldNotice(tunnel.id);
+      cfCategory = "routine_notice";
+    } else if (await state.holdTunnelNotice(tunnel.id, tunnel.status, safeMsg).then(() => true, () => false)) {
       await record("alert_waiting", 1);
       return jsonResponse({ ok: true, accepted: true, verification: false, alertSent: false, waiting: true, eventId }, 200);
     }

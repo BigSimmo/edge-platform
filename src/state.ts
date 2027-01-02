@@ -36,7 +36,7 @@ const TELEGRAM_RETRY_MAX = 20;
 const TUNNEL_OUTAGE_MS = 6 * 3_600_000;
 const TUNNELS_HELD = "tunnels-held";
 const TUNNEL_RETRY_MS = 60_000;
-type HeldTunnels = Record<string, { status: "down" | "degraded"; text: string; due: number }>;
+type HeldTunnels = Record<string, { status: "down" | "degraded"; text: string; due: number; token: string }>;
 const CHECK_FAILURE_TOLD_MS = 24 * 3_600_000;
 const CHECK_FAILURE_SENDING_MS = 2 * 60_000;
 /** Recent first notices by GitHub run, so a workflow and the job inside it are told once. One short list, pruned on each write. */
@@ -906,7 +906,7 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
   /** Starts the wait, or keeps the first one running with the newest wording. Throws if it can't, and the caller then sends at once. */
   async holdTunnelNotice(id: string, status: "down" | "degraded", text: string, nowMs = Date.now()): Promise<void> {
     const held = (await this.ctx.storage.get<HeldTunnels>(TUNNELS_HELD)) ?? {};
-    const next = { ...held, [id]: { status, text, due: held[id]?.due ?? nowMs + TUNNEL_HOLD_MS } };
+    const next = { ...held, [id]: { status, text, due: held[id]?.due ?? nowMs + TUNNEL_HOLD_MS, token: held[id]?.token ?? crypto.randomUUID() } };
     // The timer first: a notice must never be kept with nothing set to send it.
     await this.armTunnelTimer(next);
     await this.ctx.storage.put(TUNNELS_HELD, next);
@@ -922,20 +922,20 @@ export class EdgeHubState extends DurableObject<Env> implements EdgeHubStateRpc 
   }
 
   /** Each notice handed over is put back a minute, so the timer and the 5-minute run can't both send it, and a failed send is tried again. */
-  async takeDueTunnelNotices(nowMs = Date.now()): Promise<Array<{ id: string; status: "down" | "degraded"; text: string }>> {
+  async takeDueTunnelNotices(nowMs = Date.now()): Promise<Array<{ id: string; status: "down" | "degraded"; text: string; token: string }>> {
     const held = (await this.ctx.storage.get<HeldTunnels>(TUNNELS_HELD)) ?? {};
     const due = Object.entries(held).filter(([, h]) => h.due <= nowMs);
     if (!Object.keys(held).length) return [];
     for (const [id, h] of due) held[id] = { ...h, due: nowMs + TUNNEL_RETRY_MS };
     await this.armTunnelTimer(held);
     if (due.length) await this.ctx.storage.put(TUNNELS_HELD, held);
-    return due.map(([id, h]) => ({ id, status: h.status, text: h.text }));
+    return due.map(([id, h]) => ({ id, status: h.status, text: h.text, token: h.token }));
   }
 
-  /** Told. If it changed while it was being sent, the newer notice stays and goes out next. */
-  async finishTunnelNotice(id: string, status: "down" | "degraded", nowMs = Date.now()): Promise<void> {
+  /** Told. If it got worse, or ended and a new drop began, while it was being sent, the newer notice stays and goes out next. */
+  async finishTunnelNotice(id: string, status: "down" | "degraded", token: string, nowMs = Date.now()): Promise<void> {
     const held = (await this.ctx.storage.get<HeldTunnels>(TUNNELS_HELD)) ?? {};
-    if (!held[id]) return; // it came back while this was being sent, so that outage is over
+    if (held[id]?.token !== token) return; // it came back while this was being sent, so that outage is over
     await this.noteTunnelOutage(id, status, nowMs);
     if (held[id].status === "down" && status !== "down") return;
     delete held[id];

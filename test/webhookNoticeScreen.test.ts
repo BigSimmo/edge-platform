@@ -452,6 +452,28 @@ describe("Cloudflare notices that need nothing", () => {
     assert.equal(await later(f, 3_600_000), 1);
   });
 
+  it("lists a worse state that went back to the one he knows about", async () => {
+    const f = fixture();
+    await tunnel(f, G);
+    assert.equal(await later(f, TUNNEL_HOLD_MS + 50), 1);
+    await tunnel(f, D);
+    await tunnel(f, G);
+    assert.equal(await later(f, 600_000), 1);
+    assert.equal(digest(f).length, 2);
+    await tunnel(f, D);
+    assert.equal(await later(f, TUNNEL_HOLD_MS + 50), 2, "a later drop is still told");
+  });
+
+  it("still tells him about a new drop that began while the last one was being sent", async () => {
+    const f = fixture();
+    await tunnel(f, D);
+    const [old] = await f.state.takeDueTunnelNotices(Date.now() + TUNNEL_HOLD_MS + 50);
+    await tunnel(f, OK);
+    await tunnel(f, D);
+    await f.state.finishTunnelNotice(old.id, old.status, old.token);
+    assert.equal(await later(f, TUNNEL_HOLD_MS + 50), 1);
+  });
+
   it("holds nothing but Cloudflare's tunnel notices", async () => {
     const f = fixture();
     for (const [name, text, type] of [

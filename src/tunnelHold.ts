@@ -16,7 +16,7 @@ export async function sendDueTunnelNotices(
 ): Promise<void> {
   for (const held of await state.takeDueTunnelNotices(nowMs)) {
     const res = await dispatchTelegramAlert(env, held.text, { category: "outage", nowMs });
-    if (res.sent || res.queued || res.heldBySettings) await state.finishTunnelNotice(held.id, held.status, nowMs);
+    if (res.sent || res.queued || res.heldBySettings) await state.finishTunnelNotice(held.id, held.status, held.token, nowMs);
     else console.error("[tunnel-hold] a dropped-connection notice was not sent, trying again in a minute");
   }
 }
