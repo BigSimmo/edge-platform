@@ -278,6 +278,18 @@ async function shouldAlert(
 /** A program stuck in a loop must not fill the task list: after its first error, at most this many different ones a window. */
 const MAX_OTHER_FAULTS = 2;
 
+/** This copy's own list, because KV refuses quick repeat writes and a lost one must not lift the limit. */
+const localFaults = new Map<string, { until: number; faults: Set<string> }>();
+
+function ownFaults(key: string, until: number): Set<string> {
+  let own = localFaults.get(key);
+  if (!own || own.until <= Date.now()) {
+    own = { until, faults: new Set() };
+    localFaults.set(key, own);
+  }
+  return own.faults;
+}
+
 /** The same fault keeps its name when only a number, an id or a link in its message changes. */
 async function faultName(failure: DetectedFailure): Promise<string> {
   const words = failure.summary.toLowerCase().replace(/https?:\/\/\S+/g, "").split(/[^a-z0-9_-]+/).filter((w) => w && !/\d/.test(w));
@@ -303,10 +315,13 @@ async function reportOtherFault(env: Env, failure: DetectedFailure, windowSecond
   const seen = `${key}:${fault}`, full = `${key}:full`;
   if (now < (localThrottleUntil.get(seen) || 0) || now < (localThrottleUntil.get(full) || 0)) return false;
   localThrottleUntil.set(seen, until); // reserved before waiting, as in shouldAlert
+  const own = ownFaults(key, until);
   try {
-    const known = await knownFaults(env, key);
-    if (!known) {
+    const saved = await knownFaults(env, key);
+    const known = [...new Set([...(saved ?? []), ...own])];
+    if (!known.length) {
       // Without a record this may well be the error already passed on, so note it and stay quiet.
+      own.add(fault);
       await rememberFaults(env, key, [fault], (until - now) / 1000);
       return false;
     }
@@ -315,11 +330,13 @@ async function reportOtherFault(env: Env, failure: DetectedFailure, windowSecond
       localThrottleUntil.set(full, until);
       return false;
     }
+    own.add(fault); // counted before waiting, so errors arriving together can't pass the limit
     if (!(await agentsCanBeTold(env))) throw new Error("not now");
     await env.INTAKE_QUEUE.send(agentTask(failure, fault, now, windowSeconds));
-    await rememberFaults(env, key, [...known, fault], (until - now) / 1000);
+    await rememberFaults(env, key, [...new Set([...known, ...own])], (until - now) / 1000);
     return true;
   } catch {
+    own.delete(fault);
     localThrottleUntil.delete(seen);
     return false;
   }
@@ -399,7 +416,9 @@ async function report(env: Env, failure: DetectedFailure, windowSeconds: number)
   // could not be taken back.
   const remember = async () => {
     await env.THROTTLE_KV.put(key, String(Date.now()), { expirationTtl: Math.max(60, windowSeconds) }).catch(() => {});
-    await rememberFaults(env, key, [await faultName(failure)], windowSeconds);
+    const fault = await faultName(failure);
+    ownFaults(key, Date.now() + windowSeconds * 1000).add(fault);
+    await rememberFaults(env, key, [fault], windowSeconds);
   };
   if (env.INTAKE_QUEUE && !TASK_ROUTE.includes(failure.scriptName) && (await agentsCanBeTold(env))) {
     try {

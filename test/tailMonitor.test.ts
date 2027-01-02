@@ -72,6 +72,24 @@ test("a loop whose words keep changing stops at three tasks in six hours", async
   assert.equal(r.tasks.length, 3);
 });
 
+test("the limit of three still holds when the record can't be rewritten, one by one or all at once", async () => {
+  for (const together of [false, true]) {
+    const r = rig(), script = name();
+    const put = r.env.THROTTLE_KV.put.bind(r.env.THROTTLE_KV);
+    let wrote = false;
+    r.env.THROTTLE_KV.put = (async (k: string, ...rest: [never, never]) => {
+      if (k.endsWith(":faults") && wrote) throw new Error("429");
+      if (k.endsWith(":faults")) wrote = true;
+      return put(k, ...rest);
+    }) as never;
+    await r.tail(script, error("red"));
+    const more = ["blue", "green", "pink", "grey", "gold"];
+    if (together) await Promise.all(more.map((w) => r.tail(script, error(w))));
+    else for (const w of more) await r.tail(script, error(w));
+    assert.equal(r.tasks.length, 3);
+  }
+});
+
 test("another copy of this Worker knows which errors were passed on", async (t) => {
   onlyStopPage(t);
   const r = rig(), script = name();
