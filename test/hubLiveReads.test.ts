@@ -181,9 +181,14 @@ describe("hub live reads: library build", () => {
   it("refuses the whole record when any part is wrong", async () => {
     const bad = ["{", "null", record({ v: 2 }), record({ online: { documents: -1, passages: 1, read_at: at } }), record({ as_at: "2099-01-01T00:00:00Z" }), record({ as_at: "yesterday" }),
       record({ steps: [{ name: "x", state: "finished", detail: "" }] }), record({ waiting: [{ name: "x".repeat(121), detail: "" }] }),
-      record({ lists: { tests: [["too", "short"]] } }), record({ steps: [{ name: "Jane Example UMRN A1234567", state: "now", detail: "" }] }), "x".repeat(70_000)];
+      record({ lists: { tests: [["too", "short"]] } }), "x".repeat(70_000)];
     for (const raw of bad) assert.deepEqual(await state({ [LIBRARY_STATE_KEY]: raw }), { state: "unavailable", signed_off: false }, raw.slice(0, 60));
     assert.deepEqual(await state({}), { state: "unavailable", signed_off: false });
+  });
+  it("shows a record that names a patient number, with the number hidden", async () => {
+    const body = await state({ [LIBRARY_STATE_KEY]: record({ steps: [{ name: "Jane Example UMRN A1234567", state: "now", detail: "" }] }) });
+    assert.deepEqual([body.state, body.steps[0].name], ["ok", "Jane Example UMRN [patient number hidden]"]);
+    assert.ok(!JSON.stringify(body).includes("A1234567"));
   });
   it("answers when the store hangs", async () => {
     const { env } = setup({});
@@ -435,9 +440,9 @@ describe("hub live reads: my week", () => {
     assert.deepEqual(body.sources.stoicable, { state: "sign_in_needed", read_at: null });
     assert.deepEqual(body.sources.examined_learning, { state: "unavailable", read_at: null });
     assert.equal(body.sources.personal.partial, true);
-    assert.deepEqual([body.sources.work.state, body.sources.work.withheld, "partial" in body.sources.work], ["ok", 1, false]);
-    assert.deepEqual(body.events.filter((e: any) => e.source === "work").map((e: any) => [e.calendar, e.title]).sort(), [["Work", "Private event"], ["Work", "Team meeting"]]);
-    assert.doesNotMatch(text, /Must not show|Citizen|A1234567/);
+    assert.deepEqual([body.sources.work.state, body.sources.work.withheld, "partial" in body.sources.work], ["ok", 0, false]);
+    assert.deepEqual(body.events.filter((e: any) => e.source === "work").map((e: any) => [e.calendar, e.title]).sort(), [["Work", "Jane Citizen UMRN [patient number hidden]"], ["Work", "Team meeting"]]);
+    assert.doesNotMatch(text, /Must not show|A1234567/);
   });
   it("says the work calendar is left out by choice, and lets no other calendar say so", async () => {
     gate.calendars = sourced(
@@ -475,7 +480,7 @@ describe("hub live reads: my week", () => {
     assert.equal(body.sources.personal.withheld, 1);
     assert.doesNotMatch(text, /ghp_0123/);
   });
-  it("hides an event that looks like it names a patient, in its title or its place", async () => {
+  it("shows an event that names a patient number, with the number hidden in its title or its place", async () => {
     gate.calendars = calendar(
       event({ id: "p1", subject: "Jane Citizen UMRN A1234567" }),
       event({ id: "p2", subject: "Visit", location: "Jane%20Citizen%20UMRN%20A1234567" }),
@@ -483,11 +488,11 @@ describe("hub live reads: my week", () => {
       event({ id: "ok" }),
     );
     const { body, text } = await read(setup().env, MY_WEEK_PATH);
-    const hidden = personalOf(body).filter((e: any) => e.title === "Private event");
-    assert.equal(hidden.length, 3);
-    assert.ok(hidden.every((e: any) => e.place === null));
-    assert.equal(body.sources.personal.withheld, 3);
-    assert.doesNotMatch(text, /Citizen|A1234567/);
+    assert.equal(personalOf(body).filter((e: any) => e.title === "Private event").length, 0);
+    assert.equal(personalOf(body).length, 4);
+    assert.equal(body.sources.personal.withheld, 0);
+    assert.match(text, /Jane Citizen UMRN \[patient number hidden\]/);
+    assert.doesNotMatch(text, /A1234567/);
   });
   it("drops meeting links, which can carry a password", async () => {
     gate.calendars = calendar(event({ location: "https://meet.example/j/1?pwd=abc", subject: "Call https://meet.example/x?pwd=abc" }));
@@ -618,7 +623,7 @@ describe("hub live reads: tasks", () => {
     assert.deepEqual(body.items.map((t: any) => t.parked), [true, undefined]);
     assert.equal(body.items[0].title, "Private task");
   });
-  it("hides patient-looking, held and secret text", async () => {
+  it("hides patient numbers, held rows and secrets", async () => {
     gate.todos = () => tasks({
       items: [
         task({ id: "1", title: "Call Jane Citizen UMRN A1234567" }), task({ id: "2", project: "Jane%20Citizen%20UMRN%20A1234567" }),
@@ -627,9 +632,10 @@ describe("hub live reads: tasks", () => {
       done: [finished({ title: "Jane Citizen UMRN A1234567" })],
     });
     const { body, text } = await read(setup().env, TODOS_PATH);
-    assert.deepEqual(body.items.slice(0, 3).map((t: any) => [t.title, t.project, t.labels]), Array(3).fill(["Private task", "", []]));
-    assert.deepEqual([body.done[0].title, body.withheld], ["Private task", 4]);
-    assert.doesNotMatch(text, /Citizen|A1234567|ghp_0123|pwd/);
+    assert.equal(body.items[0].title, "Call Jane Citizen UMRN [patient number hidden]");
+    assert.deepEqual([body.items[2].title, body.items[2].project, body.items[2].labels], ["Private task", "", []]);
+    assert.deepEqual([body.done[0].title, body.withheld], ["Jane Citizen UMRN [patient number hidden]", 1]);
+    assert.doesNotMatch(text, /A1234567|ghp_0123|pwd/);
   });
   it("cuts long lists and says so", async () => {
     gate.todos = () => tasks({ items: Array.from({ length: 510 }, () => task()), done: Array.from({ length: 101 }, () => finished()) });
@@ -748,15 +754,16 @@ describe("hub live reads: mail", () => {
     assert.deepEqual(body.flagged.map((m: any) => m.link), [...good, ...bad.map(() => null)]);
     assert.equal("partial" in body.accounts.personal, false);
   });
-  it("hides patient-looking, held and secret text", async () => {
+  it("hides patient numbers, held rows and secrets", async () => {
     gate.mail = () => mailbox({
       flagged: [message({ subject: "Jane Citizen UMRN A1234567" }), message({ who: "Jane Citizen", subject: "UMRN A1234567" }), message({ subject: "Private", who: "", held: true })],
       drafts: [message({ subject: "key " + fakeToken, who: null })],
     });
     const { body, text } = await read(setup().env, MAIL_PATH);
-    assert.deepEqual(body.flagged, []);
-    assert.equal(body.withheld, 3);
-    assert.doesNotMatch(text, /Citizen|A1234567|ghp_0123/);
+    assert.deepEqual(body.flagged.map((m: any) => [m.who, m.subject]), [["Library Desk", "Jane Citizen UMRN [patient number hidden]"], ["Jane Citizen", "UMRN [patient number hidden]"]]);
+    assert.equal(body.withheld, 1);
+    assert.equal(body.drafts.length, 1);
+    assert.doesNotMatch(text, /A1234567|ghp_0123/);
   });
   it("is off unless the switch says exactly on", async () => {
     for (const v of ["", "off", "On"]) assert.deepEqual((await read(setup({ ...SWITCHES, [MAIL_SWITCH_KEY]: v }).env, MAIL_PATH)).body, blankMail("off"));

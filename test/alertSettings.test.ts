@@ -103,7 +103,8 @@ describe("alert settings: what a choice does", () => {
     assert.equal(held[1].text, "RED: Connection down: calendar-mcp.");
     assert.equal(held[0].name, "Something is down");
     assert.match(held[2].text, /mail-mcp/);
-    assert.doesNotMatch(JSON.stringify(held), /abcdefghijkl|Citizen|A1234567/);
+    assert.doesNotMatch(JSON.stringify(held), /abcdefghijkl|A1234567/);
+    assert.match(held[0].text, /\[patient number hidden\]/);
     assert.deepEqual((await listAlertSettings(env, NOON + 31 * DAY))!.held, [], "gone after 30 days");
     assert.deepEqual(sent, []);
     await env.OPS_DB!.prepare("DROP TABLE alert_held").run();

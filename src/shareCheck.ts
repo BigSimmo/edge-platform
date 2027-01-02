@@ -6,7 +6,8 @@
  * tiny pictures drawn inside a PDF page's own code, and comments added to a PDF.
  */
 import type { Env } from "./types";
-import { checkCorePatientData, matchesClinicalPolicy } from "./security";
+import { checkCorePatientData, strictStoreSendPatientData } from "./security";
+import { lightCheckAlways } from "./vendor/light/cloud-entry.mjs";
 
 export const SHARE_WARNING_FOUND =
   "This file may contain patient details, so no link was made. Check the file, take them out, then share it again.";
@@ -192,9 +193,20 @@ async function readPdf(env: Env, bytes: Uint8Array): Promise<ReadText> {
   };
 }
 
-/** Markdown marks ("**UMRN** | A1") can hide a match, so the text is checked with and without them. */
-const mayHoldPatientDetails = (text: string) =>
-  matchesClinicalPolicy(text) || matchesClinicalPolicy(text.replace(/[*_#|`\\>]+/g, " ").replace(/[ \t]+/g, " "));
+const NAME_THEN_DOB_RE = /(?<![A-Za-z])[A-Z][A-Za-z'\u2019-]{1,40},?[ ]{1,4}[A-Z][A-Za-z'\u2019-]{1,40}[\s,;:()|-]{0,8}(?:DOB|D\.O\.B\.?|[Dd]ate [Oo]f [Bb]irth|[Bb]orn(?: on)?)[\s:|()-]{0,8}(?:\d{1,2}[\/. -]\d{1,2}[\/. -]\d{2,4}|\d{4}-\d\d-\d\d|\d{1,2}(?:st|nd|rd|th)? [A-Z][a-z]{2,8} \d{4})/;
+
+/** Bold, code, HTML tags and entities can hide a match, so the text is read with and without them. */
+const plainReadings = (text: string) => {
+  const unmarked = (t: string) => t.replace(/[*_#|`~\\>]+/g, " ").replace(/[ \t]+/g, " ");
+  const bare = text.replace(/<\/?[A-Za-z][^<>\n]{0,300}>/g, " ").replace(/&(?:nbsp|#160|#xa0);/gi, " ").replace(/&(?:colon|#58|#x3a);/gi, ":");
+  // Names or dates can sit inside angle brackets that aren't HTML, or beside ones that are.
+  const opened = text.replace(/<\/?(?:a|b|i|u|p|br|div|span|strong|em|mark|code|pre|t[dhr]|table|li|ul|ol|h[1-6])(?=[\s>\/])[^<>\n]{0,300}>/gi, " ").replace(/</g, " ");
+  return [text, unmarked(text), bare, unmarked(bare), bare.replace(/[*_`~\\]+/g, ""), unmarked(opened)];
+};
+
+/** Public share links keep the strict check and still refuse (Josh, 1 Jan 2027), whatever the off switch says. */
+export const mayHoldPatientDetails = (text: string): boolean =>
+  plainReadings(text).some((t) => strictStoreSendPatientData(t).blocked || NAME_THEN_DOB_RE.test(t) || lightCheckAlways(t).blocked);
 
 export const textHoldsSecret = (text: string): boolean => {
   try {

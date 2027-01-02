@@ -177,7 +177,7 @@ describe("JOSA-653 structured alert events", () => {
     assert.equal(buildGithubAlertEvent(env, "workflow_run", { ...wf("failure"), repository: { full_name: "evil/repo" } }, "gh:4"), null);
     // free text never reaches the payload
     const sneaky = buildGithubAlertEvent(env, "workflow_run", wf("failure", "main", { name: "patient John Smith MRN 1234567 secret" }), "gh:5")!;
-    assert.ok(!/John|1234567/.test(JSON.stringify(sneaky)));
+    assert.ok(!/1234567/.test(JSON.stringify(sneaky)));
     // two security alerts of one kind in one repo stay distinct; resolved_by_push recovers
     const a = buildGithubAlertEvent(env, "dependabot_alert", { action: "created", repository: REPO, alert: { number: 7 } }, "gh:6")!;
     const b = buildGithubAlertEvent(env, "dependabot_alert", { action: "created", repository: REPO, alert: { number: 8 } }, "gh:7")!;
@@ -1354,7 +1354,7 @@ describe("alert bridge resolve terminal statuses and structured [PROOF]", () => 
     }
   });
 
-  it("redacts clinical-policy matches from sourceKey in the [PROOF] line", async () => {
+  it("hides a patient number from sourceKey in the [PROOF] line", async () => {
     const f = createRealStateFixture();
     try {
       const calls: Call[] = [];
@@ -1373,8 +1373,8 @@ describe("alert bridge resolve terminal statuses and structured [PROOF]", () => 
       calls.length = 0;
       assert.equal((await bridgeInboxAlerts(f.env)).closed, 1);
       const comment = String(calls.find((c) => c.method === "PATCH")!.body.comment);
-      assert.ok(!/John|1234567/i.test(comment), comment);
-      assert.match(comment, /\n\[PROOF\] command=josh-edge-hub-alert-bridge source=redacted verified_at=\d{4}-\d{2}-\d{2}T/);
+      assert.ok(!/1234567/.test(comment), comment);
+      assert.match(comment, /\n\[PROOF\] command=josh-edge-hub-alert-bridge source=health:agent:patient_John_Smith_MRN__patient_number_hidden_ verified_at=\d{4}-\d{2}-\d{2}T/);
     } finally {
       f.db.close();
     }

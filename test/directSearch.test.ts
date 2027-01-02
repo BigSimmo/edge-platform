@@ -271,18 +271,24 @@ describe("search_everywhere direct routes: safeguards", () => {
     assert.deepEqual(late.out.results, []);
   });
 
-  it("never sends a query that carries patient details", async () => {
-    const { calls } = await search(makeEnv(), {}, { query: "Jane Citizen UMRN A1234567" });
-    assert.deepEqual(direct(calls), []);
+  it("hides a patient number in a query before any direct route sees it", async () => {
+    const { out, calls } = await search(makeEnv(), {}, { query: "Jane Citizen UMRN A1234567" });
+    assert.ok(direct(calls).length > 0);
+    // The PC is the owner's own machine and gets the query as typed; only the direct routes are checked here.
+    const sent = direct(calls).map((c) => `${decodeURIComponent(c.url.replaceAll("+", " "))} ${String(c.init?.body ?? "")}`).join("\n");
+    assert.doesNotMatch(sent, /A1234567/);
+    assert.match(sent, /\[patient number hidden\]/);
+    assert.doesNotMatch(JSON.stringify(out), /A1234567/);
   });
 
-  it("drops and counts results with patient details on every route", async () => {
+  it("hides patient numbers in results on every route and drops none", async () => {
     const { out } = await search(makeEnv(), {
       files: [file("Jane Citizen UMRN A1234567", ROOT)],
       pages: [page("Jane Citizen UMRN A1234567")],
     });
-    assert.deepEqual(out.results, []);
-    assert.equal(out.dropped.patient, 2);
+    assert.deepEqual(out.results.map((r: { title: string }) => r.title), ["Jane Citizen UMRN [patient number hidden]", "Jane Citizen UMRN [patient number hidden]"]);
+    assert.equal(out.dropped.patient, 0);
+    assert.doesNotMatch(JSON.stringify(out), /A1234567/);
   });
 
   it("Drive keeps to AI-Agent-Storage and drops excluded subfolders", async () => {
@@ -399,14 +405,22 @@ describe("search_everywhere with the PC off: the gateway stands in", () => {
     assert.equal(none.out.sources.calendar_personal.status, "unavailable");
   });
 
-  it("a refusal or a stop at the PC, a patient query and the emergency stop never reach the gateway", async () => {
+  it("a refusal or a stop at the PC and the emergency stop never reach the gateway, and a patient number never does", async () => {
     for (const status of [400, 401, 403, 500, 503]) {
       const { reads, asked } = gateway();
       await search(makeEnv({ DRIVE_SEARCH_SA_KEY: "", GATEWAY_READS: reads }), { pc: () => new Response(null, { status }) }, { query: "lithium", sources: ["mail_personal", "calendar_personal"] });
       assert.deepEqual(asked, [], String(status));
     }
+    const sent: unknown[] = [];
+    const patient = gateway({
+      searchMail: async (args: unknown) => { sent.push(args); return { state: "ok", workMailExcluded: true, partial: false, items: [] }; },
+      calendars: async (args: unknown) => { sent.push(args); return { mainOnly: true, sources: { personal: { state: "ok" } }, events: [] }; },
+      searchDrive: async (args: unknown) => { sent.push(args); return { state: "ok", items: [] }; },
+    });
+    const masked = await search(makeEnv({ DRIVE_SEARCH_SA_KEY: "", GATEWAY_READS: patient.reads }), { pc: off }, { query: "Jane Citizen UMRN A1234567", sources: cloud });
+    assert.ok(sent.length > 0);
+    assert.doesNotMatch(JSON.stringify([sent, masked.out]), /A1234567/);
     const { reads, asked } = gateway();
-    await search(makeEnv({ DRIVE_SEARCH_SA_KEY: "", GATEWAY_READS: reads }), { pc: off }, { query: "Jane Citizen UMRN A1234567", sources: cloud });
     await search(makeEnv({ DRIVE_SEARCH_SA_KEY: "", GATEWAY_READS: reads }), { pc: () => Response.json({ results: [], sources: {}, estop: true }) }, { query: "lithium", sources: ["calendar_personal", "drive"] });
     const env = makeEnv({ DRIVE_SEARCH_SA_KEY: "", GATEWAY_READS: reads });
     await search(env, { pc: async () => { await setGlobalEstop(env, { setBy: "test", source: "cli" }); return off(); } }, { query: "lithium", sources: cloud });

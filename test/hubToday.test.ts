@@ -188,12 +188,16 @@ describe("today: capture", () => {
     assert.deepEqual(sent, [{ text: line.text, plain: true }]);
   });
 
-  it("patient details are refused before anything is stored or sent", async () => {
+  it("a patient number is hidden before anything is stored or sent", async () => {
     const env = makeEnv(), calls = spy(), text = "Patient: Jane Example DOB 01/02/1980 UMRN Z1234567";
-    await assert.rejects(captureLine(env, { id: "line-pt", text, kind: "agent" }), /patient_details/);
-    await assert.rejects(ask(env, { why: text }), /patient_details/);
+    const captured = await captureLine(env, { id: "line-pt", text, kind: "agent" });
+    await ask(env, { why: text, urgent: true });
     const list = await today(env);
-    assert.deepEqual([list.asks.length, list.captures.length, calls.length], [0, 0, 0]);
+    assert.deepEqual([list.asks.length, list.captures.length], [1, 1]);
+    assert.ok(calls.length > 0);
+    const out = JSON.stringify([captured, list, calls]);
+    assert.doesNotMatch(out, /Z1234567/);
+    assert.match(out, /\[patient number hidden\]/);
   });
 
   it("an unclear result is marked for checking, never filed blindly again", async () => {

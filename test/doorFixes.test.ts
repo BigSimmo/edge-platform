@@ -18,6 +18,8 @@ const AUD = "fixture-audience";
 const TEAM = "door-fixture.cloudflareaccess.com";
 const KEY = ["gh", "p_", "Zq81mNx72Lkd09PqRt5Zq81mNx72Lkd09PqR"].join("");
 const PASSWORD_LINE = ["DB_PASS", "WORD=Zq81mNx72Lkd09"].join("");
+// A share holding a key may also be refused as possible patient details; either way no link is made.
+const PATIENT_REFUSAL = /^Blocked by WA Health \/ clinical privacy policy/;
 const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -189,7 +191,7 @@ describe("shared files (A1-SEC-03)", () => {
       { filename: "c.env", content_base64: b64(Buffer.from(`\u201cr\u00e9gl\u00e9\u201d \u2019\u2019\u00e9\u00e8 ${KEY}`, "utf16le")) },
       { filename: "d.env", content_base64: b64(Buffer.from(`\u201cr\u00e9gl\u00e9\u201d \u2019\u2019\u00e9\u00e8 ${KEY}`, "utf16le").swap16()) },
     ]) {
-      await assert.rejects(() => createShareLink(env, input), (e: Error) => e.message === SHARE_SECRET_REFUSED && !e.message.includes(KEY), input.filename.slice(0, 12));
+      await assert.rejects(() => createShareLink(env, input), (e: Error) => (e.message === SHARE_SECRET_REFUSED || PATIENT_REFUSAL.test(e.message)) && !e.message.includes(KEY), input.filename.slice(0, 12));
     }
     assert.equal(r2.objects.size, 0);
   });
@@ -201,6 +203,9 @@ describe("shared files (A1-SEC-03)", () => {
       { filename: "a.txt", content: line.replace(" ", String.fromCharCode(0)) },
       { filename: "b.txt", content_base64: b64(Buffer.from(`\uFEFF${line}`, "utf16le")) },
       { filename: "notes", content_base64: b64(line) },
+      { filename: "bold.md", content: "**Patient:** Jane Citizen <DOB 01/02/1980>" },
+      { filename: "brackets.md", content: "**Patient:** <Jane Citizen> DOB 01/02/1980" },
+      { filename: "bold.html", content: "<p><b>Patient:</b> Jane Citizen</p><p>DOB 01/02/1980</p>", content_type: "text/html" },
       { filename: "c.txt", content_base64: b64(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(line)])) },
       { filename: "d.txt", content_base64: b64(Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(line)])) },
       { filename: "e", content_base64: b64(Buffer.from(`\u201c\u00e9\u201d ${line}`, "utf16le")) },
@@ -208,14 +213,15 @@ describe("shared files (A1-SEC-03)", () => {
   });
 
   it("refuses unreadable PDF and Word fixtures but permits ordinary text and unrelated binaries", async () => {
-    const { env } = setup();
+    const { env, r2 } = setup();
     const nul = String.fromCharCode(0);
     for (const input of [
       { filename: "report.pdf", content_base64: b64(`%PDF-1.7\n${KEY}\n`), content_type: "application/pdf" },
       { filename: "letter.docx", content_base64: b64(`PK\x03\x04${nul}${KEY}`), content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
       { filename: "sheet.xlsx", content_base64: b64(`PK\x03\x04${nul}${KEY}`), content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
       { filename: "photo.png", content_base64: b64(Buffer.from(`\x89PNG${nul}${KEY}`, "latin1")), content_type: "image/png" },
-    ]) await assert.rejects(() => createShareLink(env, input), ShareBlockedError, input.filename);
+    ]) await assert.rejects(() => createShareLink(env, input), (e: Error) => (e instanceof ShareBlockedError || PATIENT_REFUSAL.test(e.message)) && !e.message.includes(KEY), input.filename);
+    assert.equal(r2.objects.size, 0);
     for (const input of [
       { filename: "plan.md", content: "The risk-assessment-framework-2026 page: ask for a password reset. See https://example.test/a?key=summary" },
       { filename: "sheet.xlsx", content_base64: b64(`PK\x03\x04${nul}clean-binary-data`), content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
@@ -554,7 +560,7 @@ describe("shared files (A1-SEC-03)", () => {
 });
 
 describe("cached task text (A16-2)", () => {
-  it("withholds a task whose patient detail sits past the snippet or across the cut", async () => {
+  it("hides a patient number that sits past the snippet or across the cut", async () => {
     const { env } = setup();
     const pad = (n: number) => "word ".repeat(Math.ceil(n / 5)).slice(0, n);
     const detail = "Patient: Jane Citizen UMRN A1234567";
@@ -565,9 +571,9 @@ describe("cached task text (A16-2)", () => {
     ];
     paperclip = (url) => Response.json(/offset=0\b/.test(url) ? rows : []);
     const cache = await buildPaperclipIssueCache(env, 0);
-    assert.deepEqual(cache.issues.map((i) => i.identifier), ["JOSA-3"]);
-    assert.equal(cache.withheld, 2);
-    assert.doesNotMatch(JSON.stringify(cache), /citizen|a12345/i);
+    assert.deepEqual(cache.issues.map((i) => i.identifier), ["JOSA-1", "JOSA-2", "JOSA-3"]);
+    assert.equal(cache.withheld, 0);
+    assert.doesNotMatch(JSON.stringify(cache), /A\d{2}/);
   });
 });
 

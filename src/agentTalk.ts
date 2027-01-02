@@ -87,7 +87,7 @@ export async function readAgentTalk(env: Env): Promise<{
           field(row, "conversationAgentId") || field(row, "conversationUserId") ||
           field(row, "externalConversationState") || field(row, "privacyRootIssueId") || field(row, "privacyParentIssueId") ||
           WITHHELD_CONTENT.test(stripFormatChars(title)) || checkStoreSendPatientData(title).blocked) return [];
-      return [{ id, issue, title }];
+      return [{ id, issue, title: redactSecrets(title) }];
     });
 
     let withheld = 0;

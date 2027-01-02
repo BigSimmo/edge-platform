@@ -235,7 +235,7 @@ describe("Wave 2 L1.8: Per-client tool allow-lists, readonly PC cmd, and Grok-bo
     assert.throws(() => validateReadonlyPcCommand({ cmd: "rm -rf /" }));
     assert.deepEqual(validateReadonlyPcCommand({ cmd: "disk_free" }), { cmd: "disk_free" });
 
-    // When S3 enables ENABLE_READONLY_PC_CMD & ENABLE_GROK_BOX_ROUTE, 20s timeout + PHI filter apply
+    // When S3 enables ENABLE_READONLY_PC_CMD & ENABLE_GROK_BOX_ROUTE, 20s timeout + number hiding apply
     const enabledEnv = createWave2Env({
       ENABLE_READONLY_PC_CMD: "true",
       ENABLE_GROK_BOX_ROUTE: "true",
@@ -255,13 +255,14 @@ describe("Wave 2 L1.8: Per-client tool allow-lists, readonly PC cmd, and Grok-bo
     assert.equal(okRes.timeoutMs, 20_000);
     assert.equal(capturedUrl, "https://grok-route.joshsimpson.me/api/pc-cmd/readonly");
 
-    // PHI output is blocked by store_send filter
+    // A patient number in the output is hidden before it is returned
     const phiRes = await executeReadonlyPcCommand(enabledEnv, "health", {
       route: "primary",
-      fetcher: (async () => Response.json({ note: "Patient: Jane Citizen UMRN A1234567" })) as typeof fetch,
+      fetcher: (async () => Response.json({ ok: true, note: "Patient: Jane Citizen UMRN A1234567" })) as typeof fetch,
     });
-    assert.equal(phiRes.ok, false);
-    assert.equal(phiRes.error, "blocked_patient_store_send_filter");
+    assert.equal(phiRes.ok, true);
+    assert.doesNotMatch(JSON.stringify(phiRes), /A1234567/);
+    assert.match(JSON.stringify(phiRes.output), /Jane Citizen UMRN \[patient number hidden\]/);
 
     // The same made-up details written as JSON escapes are caught after decoding.
     const escaped = `{"ok":true,"note":"\\u0050atient: Jane Citizen \\u0055MRN A1234567"}`;
@@ -269,8 +270,9 @@ describe("Wave 2 L1.8: Per-client tool allow-lists, readonly PC cmd, and Grok-bo
       route: "primary",
       fetcher: (async () => new Response(escaped)) as typeof fetch,
     });
-    assert.equal(escapedRes.ok, false);
-    assert.equal(escapedRes.error, "blocked_patient_store_send_filter");
+    assert.equal(escapedRes.ok, true);
+    assert.doesNotMatch(JSON.stringify(escapedRes), /A1234567/);
+    assert.match(JSON.stringify(escapedRes.output), /\[patient number hidden\]/);
   });
 });
 

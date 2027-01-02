@@ -99,10 +99,12 @@ describe("voice-only key", () => {
     assert.equal((await post(env, "/api/voice-note", VOICE, recording, { "content-type": "audio/m4a" })).body.error, "text_only");
     for (const bad of [{ text: " " }, { text: 7 }, { ...note, ...recording }]) assert.equal((await post(env, "/api/voice-note", VOICE, bad)).status, 400);
     assert.equal((await post(env, "/api/voice-note", VOICE, { text: "a".repeat(3501) })).status, 413);
-    const blocked = await post(env, "/api/voice-note", VOICE, { text: "Patient Jane Citizen UMRN A1234567" });
-    assert.deepEqual([blocked.status, blocked.body.error], [400, "blocked_clinical_policy"]);
+    const hidden = await post(env, "/api/voice-note", VOICE, { text: "Patient Jane Citizen UMRN A1234567" });
+    assert.equal(hidden.status, 202);
+    assert.doesNotMatch(JSON.stringify([hidden.body, rows()]), /A1234567/);
+    assert.match(JSON.stringify(rows()), /\[patient number hidden\]/);
     assert.equal(calls, 0);
-    assert.equal(rows().length, 1);
+    assert.equal(rows().length, 2);
   });
   it("saves a typed note when no AI is connected", async () => {
     assert.equal((await post(setup().env, "/api/voice-note", VOICE, note)).status, 202);

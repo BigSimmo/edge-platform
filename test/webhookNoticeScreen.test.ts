@@ -14,7 +14,10 @@ import { handleWebhook, screenWebhookNotice } from "../src/webhooks.ts";
 const NAME = "Jane Citizen";
 const NUMBER = "Z7654321";
 const DETAILS = `Patient name: ${NAME} UMRN ${NUMBER}`;
-const LEAK = /Citizen|7654321/i;
+// Only the number is hidden now; the name passes. BOTH is for the path that still withholds the whole text.
+const LEAK = /7654321|765 4321/;
+const BOTH = /Citizen|7654321/i;
+const HIDDEN = /\[patient number hidden/;
 const REPO = "BigSimmo/edge-platform";
 
 function sqliteD1(db: DatabaseSync): D1Database {
@@ -158,7 +161,7 @@ describe("incoming notice screening", () => {
     ["cloudflare, split across name and text", "cloudflare", { name: `Patient name: ${NAME}`, text: `UMRN ${NUMBER}`, alert_type: "x" }],
   ];
   for (const [label, source, body, headers] of cases) {
-    it(`keeps details out of every store, queue, prompt, alert, log and reply: ${label}`, async () => {
+    it(`keeps the patient number out of every store, queue, prompt, alert, log and reply: ${label}`, async () => {
       const f = fixture();
       const { status, json } = await f.post(source, body, headers);
       assert.ok(status < 300, `status ${status}`);
@@ -166,22 +169,22 @@ describe("incoming notice screening", () => {
     });
   }
 
-  it("still delivers a withheld alert, with its priority and where to look", async () => {
+  it("delivers an alert that carries a patient number, with the number hidden", async () => {
     const f = fixture();
     const { status, json } = await f.post("generic", { title: "Job failed", message: DETAILS });
     assert.equal(status, 202);
     assert.equal(json.queued, true);
-    assert.equal(f.prompts.length, 0);
+    assert.equal(f.prompts.length, 1);
     assert.equal(f.queued.length, 1);
     assert.equal(f.queued[0].priority, "high");
-    assert.equal(f.queued[0].title, "[generic] notice (details withheld)");
-    assert.match(f.queued[0].body, /Open generic to see this notice/);
+    assert.equal(f.queued[0].title, "[generic] Job failed");
+    assert.match(f.queued[0].body, HIDDEN);
     assert.equal(f.sent.length, 1);
-    assert.match(f.sent[0], /details withheld/);
+    assert.doesNotMatch(f.everything(json), LEAK);
   });
 
-  it("still pages for a withheld outage or emergency stop, without any of its text", async () => {
-    for (const body of [
+  it("still pages for an outage or emergency stop that carries a patient number, with the number hidden", async () => {
+    const bodies = [
       { title: "Paperclip Server is down", message: `Incident ref ${DETAILS}` },
       { title: "ESTOP on", message: DETAILS },
       { title: "Emergency stop pressed", message: DETAILS },
@@ -189,33 +192,42 @@ describe("incoming notice screening", () => {
       { title: "Connection drop", message: `Down since 09:10. ${DETAILS}` },
       ...["estop_engaged", "E STOP pressed", "system_emergency_stop", "API outages", "Site offline", "Host unreachable", "Hub unhealthy", "serviceDown", "APIDown", "DBOutage", "APIUnavailable", "db2Down", "Agents ESTOPped", "API OUTAGEs", "agents_ESTOPped", "API_OUTAGEs", "hubESTOPped", "Healthy host count down to 0", "Backend mark down", "Mail unavailable", "Downtime started"]
         .map((title) => ({ title, message: DETAILS })),
-    ]) {
+    ] as Array<{ title?: string; event?: string; message: string }>;
+    for (const body of bodies) {
       const f = fixture();
       await f.post("generic", body);
-      assert.equal(f.queued[0].priority, "critical", JSON.stringify(body));
+      assert.ok(["high", "critical"].includes(f.queued[0].priority), JSON.stringify(body));
       assert.equal(f.sent.length, 1, JSON.stringify(body));
-      assert.match(f.sent[0], /details withheld[\s\S]*outage, down or emergency stop/);
+      assert.match(f.queued[0].body, HIDDEN);
       assert.doesNotMatch(f.sent[0] + JSON.stringify(f.queued), LEAK);
     }
-    for (const title of ["Weekly summary", "Estoppel notes"]) {
-      const quiet = fixture();
-      await quiet.post("generic", { title, message: DETAILS });
-      assert.equal(quiet.sent.length, 0, title);
+    // The urgent-word rule still guards the one path that withholds text: a filter that fails.
+    const withheld = (title: string, message: string) => screenWebhookNotice("generic",
+      { eventType: "webhook", title: `[generic] ${title}`, summary: message }, () => { throw new Error("broken"); });
+    for (const body of bodies) {
+      const screened = withheld(body.title ?? body.event!, body.message);
+      assert.match(screened.summary, /urgent word[\s\S]*outage, down or emergency stop/, JSON.stringify(body));
+      assert.doesNotMatch(JSON.stringify(screened), BOTH);
     }
+    for (const title of ["Weekly summary", "Estoppel notes"]) assert.doesNotMatch(withheld(title, DETAILS).summary, /urgent word/, title);
   });
 
-  it("keeps GitHub's fixed event names on a withheld notice", async () => {
+  it("keeps GitHub's event name and title on a notice whose workflow name holds a patient number", async () => {
     const f = fixture();
-    assert.equal((await f.post("github", run(DETAILS), { "x-github-event": "workflow_run" })).status, 202);
-    assert.equal(f.queued[0].title, "[github] workflow_run.failure (details withheld)");
+    const { status, json } = await f.post("github", run(DETAILS), { "x-github-event": "workflow_run" });
+    assert.equal(status, 202);
+    assert.equal(f.queued[0].title, `[github] workflow_run.failure on ${REPO}`);
     assert.equal(f.sent.length, 1);
+    assert.doesNotMatch(f.everything(json), LEAK);
+    const withheld = screenWebhookNotice("github", { eventType: "workflow_run.failure", title: DETAILS, summary: DETAILS }, () => { throw new Error("broken"); });
+    assert.equal(withheld.title, "[github] workflow_run.failure (details withheld)");
   });
 
   it("withholds the text when the filter itself fails", () => {
     const screened = screenWebhookNotice("sentry", { eventType: NAME, title: DETAILS, summary: DETAILS }, () => { throw new Error("broken"); });
     assert.equal(screened.withheld, true);
     assert.equal(screened.eventType, "notice");
-    assert.doesNotMatch(JSON.stringify(screened), LEAK);
+    assert.doesNotMatch(JSON.stringify(screened), BOTH);
   });
 
   it("treats text that could not be checked as matching", () => {
@@ -223,7 +235,7 @@ describe("incoming notice screening", () => {
     assert.equal(noticeBlocked("Backup failed"), false);
   });
 
-  it("delivers every withheld notice that has no delivery id", async () => {
+  it("delivers every notice holding a patient number that has no delivery id", async () => {
     const f = fixture();
     const headers = { "sentry-hook-resource": "issue" };
     const issue = (title: string, level: string) => ({ action: "created", data: { issue: { title, level } } });
@@ -237,50 +249,54 @@ describe("incoming notice screening", () => {
     assert.equal(f.sent.length, 2);
   });
 
-  it("withholds details that only come together once the title is cut", async () => {
+  it("keeps the number hidden when the title is cut", async () => {
     const f = fixture();
-    const { json } = await f.post("generic", { title: `Job failed ${NUMBER} ${"x ".repeat(140)}`, message: `Patient name: ${NAME}` });
+    const { json } = await f.post("generic", { title: `Job failed UMRN ${NUMBER} ${"x ".repeat(140)}`, message: `Patient name: ${NAME}` });
     assert.doesNotMatch(f.everything(json), LEAK);
+    assert.match(f.queued[0].title, HIDDEN);
     assert.equal(f.queued.length, 1);
   });
 
-  it("withholds details that only come together once a secret is removed", async () => {
+  it("keeps the number hidden when a secret is removed beside it", async () => {
     const f = fixture();
-    const { json } = await f.post("cloudflare", { name: "Tunnel alert", text: `Patient name: ${NAME} Bearer ${"a1B2".repeat(82)} ${NUMBER}`, alert_type: "x" });
+    const { json } = await f.post("cloudflare", { name: "Tunnel alert", text: `Patient name: ${NAME} Bearer ${"a1B2".repeat(82)} UMRN ${NUMBER}`, alert_type: "x" });
     assert.doesNotMatch(f.everything(json), LEAK);
+    assert.doesNotMatch(f.everything(json), /a1B2a1B2/);
+    assert.match(f.sent[0], HIDDEN);
     assert.equal(f.sent.length, 1);
   });
 
-  it("screens the stored record, which has no title between its event name and summary", async () => {
+  it("hides the number in the stored record, its event name and delivery id", async () => {
     const body = { title: `Job failed ${"plain words ".repeat(24)}`, message: `Patient name: ${NAME}`, level: "error" };
-    for (const [extra, headers] of [[{ event: `job-${NUMBER}` }, {}], [{}, { "x-idempotency-key": `job-${NUMBER}` }]] as const) {
+    for (const [extra, headers] of [[{ event: `UMRN ${NUMBER}` }, {}], [{}, { "x-idempotency-key": `UMRN-${NUMBER}` }]] as const) {
       const f = fixture();
-      await f.post("generic", { ...body, ...extra }, headers as Record<string, string>);
+      const { json } = await f.post("generic", { ...body, ...extra }, headers as Record<string, string>);
       const rows = JSON.stringify([f.hubDb.prepare("SELECT * FROM webhook_events").all(), f.opsDb.prepare("SELECT * FROM webhook_audit").all(), f.queued]);
-      assert.ok(!(/Citizen/.test(rows) && /7654321/.test(rows)), rows);
+      assert.doesNotMatch(rows, LEAK);
+      assert.doesNotMatch(f.everything(json), LEAK);
       assert.equal(f.queued.length, 1);
     }
   });
 
-  it("drops an assessment that repeats a name beside a number in the event name or delivery id", async () => {
-    for (const [extra, headers] of [[{ event: `job-${NUMBER}` }, {}], [{}, { "x-idempotency-key": `job-${NUMBER}` }]] as const) {
-      const f = fixture({ AI: { async run() { return { response: `{"urgency":"high","summary":"Patient name: ${NAME}"}` }; } } });
+  it("hides a patient number an assessment repeats, beside a number in the event name or delivery id", async () => {
+    for (const [extra, headers] of [[{ event: `UMRN ${NUMBER}` }, {}], [{}, { "x-idempotency-key": `UMRN-${NUMBER}` }]] as const) {
+      const f = fixture({ AI: { async run() { return { response: `{"urgency":"high","summary":"Patient name: ${NAME} UMRN ${NUMBER}"}` }; } } });
       const { json } = await f.post("generic", { title: "Job failed", message: `${"plain words ".repeat(40)} Patient name: ${NAME}`, ...extra }, headers as Record<string, string>);
-      assert.equal(json.triage, null);
       assert.equal(f.queued.length, 1);
-      const record = JSON.stringify(f.hubDb.prepare("SELECT * FROM webhook_events").all());
-      assert.ok(!(/Citizen/.test(record) && /7654321/.test(record)), record);
+      assert.match(f.queued[0].body, HIDDEN);
+      assert.doesNotMatch(f.everything(json), LEAK);
     }
   });
 
-  it("drops an assessment that brings distant details together", async () => {
+  it("hides a patient number an assessment brings back", async () => {
     const prompts: string[] = [];
-    const f = fixture({ AI: { async run(_m: string, input: unknown) { prompts.push(JSON.stringify(input)); return { response: `{"urgency":"high","summary":"Record ${NUMBER} failed"}` }; } } });
-    const { json } = await f.post("generic", { title: "Job failed", message: `Patient name: ${NAME} ${"plain words ".repeat(60)} ${NUMBER}` });
+    const f = fixture({ AI: { async run(_m: string, input: unknown) { prompts.push(JSON.stringify(input)); return { response: `{"urgency":"high","summary":"UMRN ${NUMBER} failed"}` }; } } });
+    const { json } = await f.post("generic", { title: "Job failed", message: `Patient name: ${NAME} ${"plain words ".repeat(60)} UMRN ${NUMBER}` });
     assert.equal(prompts.length, 1);
-    assert.equal(json.triage, null);
+    assert.doesNotMatch(prompts[0], LEAK);
     assert.equal(f.queued.length, 1);
-    assert.doesNotMatch(f.sent.join(), /Record/);
+    assert.match(f.queued[0].body, HIDDEN);
+    assert.doesNotMatch(f.everything(json), LEAK);
   });
 
   it("leaves ordinary technical notices unchanged", async () => {
@@ -318,7 +334,7 @@ describe("incoming notice screening", () => {
     assert.equal((await f.post("github", pr(DETAILS), { "x-github-event": "pull_request", "x-github-delivery": uuid })).json.eventId, `wh_github_del_${uuid}`);
   });
 
-  it("screens workflow names with the repository, and gives a failure and its recovery one key", () => {
+  it("hides the number in workflow names, and gives a failure and its recovery one key", () => {
     const env = {} as Env;
     const failed = buildGithubAlertEvent(env, "workflow_run", run(DETAILS), "e1");
     const recovered = buildGithubAlertEvent(env, "workflow_run", run(DETAILS, { conclusion: "success" }), "e2");
@@ -328,13 +344,14 @@ describe("incoming notice screening", () => {
     assert.match(JSON.stringify(buildGithubAlertEvent(env, "workflow_run", run("CI"), "e3")), /CI/);
   });
 
-  it("drops change-feed text that matches together, but keeps main and ordinary rows", () => {
+  it("hides the number in change-feed text, and keeps main and ordinary rows", () => {
     const merged = (title: string, ref: string) => changeFromGithubEvent("pull_request", {
       ...pr(title, { merged: true, number: 3, merged_at: "2026-12-20T00:00:00Z", base: { ref } }), action: "closed",
     });
     const split = merged(`Patient name: ${NAME}`, `umrn-${NUMBER}`);
-    assert.equal(split?.title, "PR #3");
-    assert.equal(split?.ref, "");
+    assert.equal(split?.title, `Patient name: ${NAME}`);
+    assert.match(split?.ref ?? "", /^umrn-/);
+    assert.doesNotMatch(JSON.stringify([split, merged(DETAILS, "release/2")]), LEAK);
     for (const branch of ["main", ...DEPLOY_TARGETS.map((t) => t.branch)]) assert.equal(merged(DETAILS, branch)?.ref, branch);
     assert.equal(merged("Fix login", "release/2")?.title, "Fix login");
     assert.equal(merged("Fix login", "release/2")?.ref, "release/2");

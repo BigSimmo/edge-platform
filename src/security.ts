@@ -4,6 +4,7 @@ import {
   CORE_REASONS,
   type PatientFilterPolicySpec,
 } from "./vendor/patient-filter.mjs";
+import { lightText } from "./vendor/light/cloud-entry.mjs";
 import type {
   Env,
   JobPayload,
@@ -22,12 +23,19 @@ const SENSITIVE_PATTERNS: Array<[RegExp, string]> = [
   [/([?&](?:api_?key|token|secret|password|key)=)[^&\s]+/gi, "$1[REDACTED]"],
 ];
 
-export function redactSecrets(input: string): string {
+/** Keys and tokens only. For comparing a stored value with itself, where hiding more would void a harmless row. */
+export function redactKeyPatterns(input: string): string {
   let out = input || "";
   for (const [pattern, replacement] of SENSITIVE_PATTERNS) {
     out = out.replace(pattern, replacement);
   }
   return out;
+}
+
+/** The lighter patient filter (Josh, 1 Jan 2027): also hides labelled patient numbers, Medicare numbers and passwords. Everything else passes. */
+export function redactSecrets(input: string): string {
+  const out = redactKeyPatterns(input);
+  return typeof out === "string" ? lightText(out) : out;
 }
 
 export function timingSafeEqualStr(a: string, b: string): boolean {
@@ -328,7 +336,7 @@ export interface CorePatientFilterResult {
 
 export interface PatientFilterResult {
   blocked: boolean;
-  tier: "store_send";
+  tier: "store_send" | "light";
   reasons: string[];
   s1aCalibrated: true;
   /** A lone identifier (UMRN, IHI, NDIS, DVA, MHA ID) with no name: noticed, never blocked (30 Dec 2026). */
@@ -796,13 +804,13 @@ function normalizeObfuscatedForScreening(text: string): string {
 }
 
 /**
- * S1a-calibrated store/send patient filter.
+ * S1a-calibrated store/send patient filter. Since 1 Jan 2027 it decides only what may go in a public share link.
  * Routes the core name+identifier check through the vendored canonical ai-rules patient-filter.mjs,
  * keeping every stricter hub egress rule on top (bare labelled UMRNs, glued-UUID UMRNs, Medicare/IHI/NDIS/DVA/MHA,
  * name+DOB, name+clinical detail, lowercase labelled name + UMRN).
  * Zero blanket "WA Health" or "Mental Health Act" content blocks.
  */
-export function checkStoreSendPatientData(text: string): PatientFilterResult {
+export function strictStoreSendPatientData(text: string): PatientFilterResult {
   const input = typeof text === "string" ? text : "";
   if (!input) {
     return { blocked: false, tier: "store_send", reasons: [], s1aCalibrated: true };
@@ -927,9 +935,9 @@ export function checkStoreSendPatientData(text: string): PatientFilterResult {
  * labels (e.g. `{ umrn: "A1234567" }`, `{ content: { umrn: "A1234567" } }`) nor split fields
  * (e.g. `{ patient: { name: "Jane Citizen" }, meta: { dob: "01/02/1980" } }`) can evade rules.
  */
-export function checkObjectStoreSendPatientData(value: unknown): PatientFilterResult {
+export function strictObjectStoreSendPatientData(value: unknown): PatientFilterResult {
   if (typeof value === "string") {
-    return checkStoreSendPatientData(value);
+    return strictStoreSendPatientData(value);
   }
 
   const reasons = new Set<string>();
@@ -957,19 +965,19 @@ export function checkObjectStoreSendPatientData(value: unknown): PatientFilterRe
     for (const part of parts) {
       const seg = chunk ? ` | ${part}` : part;
       if (chunk.length + seg.length > S1A_OBJECT_CHUNK_MAX_CHARS && chunk) {
-        addReasons(checkStoreSendPatientData(chunk));
+        addReasons(strictStoreSendPatientData(chunk));
         const tail = chunk.slice(Math.max(0, chunk.length - S1A_OBJECT_CHUNK_OVERLAP_CHARS));
         chunk = `${tail} | ${part}`;
       } else {
         chunk += seg;
       }
       while (chunk.length > S1A_OBJECT_CHUNK_MAX_CHARS) {
-        addReasons(checkStoreSendPatientData(chunk.slice(0, S1A_OBJECT_CHUNK_MAX_CHARS)));
+        addReasons(strictStoreSendPatientData(chunk.slice(0, S1A_OBJECT_CHUNK_MAX_CHARS)));
         chunk = chunk.slice(S1A_OBJECT_CHUNK_MAX_CHARS - S1A_OBJECT_CHUNK_OVERLAP_CHARS);
       }
     }
     if (chunk) {
-      addReasons(checkStoreSendPatientData(chunk));
+      addReasons(strictStoreSendPatientData(chunk));
     }
   };
 
@@ -997,7 +1005,7 @@ export function checkObjectStoreSendPatientData(value: unknown): PatientFilterRe
       for (let at = 0; at < rest.length; at += PART - OVERLAP) {
         const projected = project(rest.slice(at, at + PART), keyLabel);
         leaves.push(projected);
-        addReasons(checkStoreSendPatientData(projected));
+        addReasons(strictStoreSendPatientData(projected));
         if (at + PART >= rest.length) break;
       }
       return;
@@ -1006,7 +1014,7 @@ export function checkObjectStoreSendPatientData(value: unknown): PatientFilterRe
       if (node.length > 0) {
         const projected = project(node, keyLabel);
         leaves.push(projected);
-        addReasons(checkStoreSendPatientData(projected));
+        addReasons(strictStoreSendPatientData(projected));
       }
       return;
     }
@@ -1021,7 +1029,7 @@ export function checkObjectStoreSendPatientData(value: unknown): PatientFilterRe
           const projected = project(item, keyLabel);
           sibs.push(projected);
           leaves.push(projected);
-          addReasons(checkStoreSendPatientData(projected));
+          addReasons(strictStoreSendPatientData(projected));
         } else {
           walk(item, depth + 1, Array.isArray(item) ? keyLabel : undefined);
         }
@@ -1037,10 +1045,10 @@ export function checkObjectStoreSendPatientData(value: unknown): PatientFilterRe
         const projected = project(v, k);
         siblingStrings.push(projected);
         leaves.push(projected);
-        addReasons(checkStoreSendPatientData(projected));
+        addReasons(strictStoreSendPatientData(projected));
       } else if ((typeof v === "number" || typeof v === "bigint") && MEDICARE_KEY_RE.test(k)) {
         // { medicareNumber: 2123456701 } reads the same as its text form.
-        addReasons(checkStoreSendPatientData(`Medicare: ${v}`));
+        addReasons(strictStoreSendPatientData(`Medicare: ${v}`));
       } else {
         walk(v, depth + 1, Array.isArray(v) ? k : undefined);
       }
@@ -1066,6 +1074,18 @@ export function checkObjectStoreSendPatientData(value: unknown): PatientFilterRe
     reasons: reasonList,
     s1aCalibrated: true,
   };
+}
+
+/**
+ * Everywhere but public share links nothing is refused (Josh, 1 Jan 2027): `redactSecrets` and `lightFilter` hide the three
+ * kinds and the rest goes through. These two keep the shape their callers read.
+ */
+export function checkStoreSendPatientData(_text: string): PatientFilterResult {
+  return { blocked: false, tier: "light", reasons: [], s1aCalibrated: true, notices: [] };
+}
+
+export function checkObjectStoreSendPatientData(_value: unknown): PatientFilterResult {
+  return { blocked: false, tier: "light", reasons: [], s1aCalibrated: true, notices: [] };
 }
 
 export function matchesStrictPhiPolicy(text: string): boolean {

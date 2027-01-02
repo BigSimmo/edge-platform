@@ -58,7 +58,7 @@ it("selects the oldest 20 across all agents and keeps full agent counts", () => 
   assert.deepEqual(result.groups[0].items.map((x) => x.id), Array.from({ length: 20 }, (_, i) => "JOSA-" + (i + 1)));
 });
 
-it("resolves agent names from the roster and keeps eligible withheld items as ID-only rows", async (t) => {
+it("resolves agent names from the roster and keeps items that mention a patient, with the number hidden", async (t) => {
   let rosterReads = 0;
   const blocked = "Fixture for patient John Smith DOB 01/02/1980 MRN 1234567";
   const rows = [
@@ -83,11 +83,17 @@ it("resolves agent names from the roster and keeps eligible withheld items as ID
   }, now);
   assert.equal(rosterReads, 1);
   assert.equal(snapshot.approvals.items[0].agent, "Codex");
-  assert.equal(snapshot.owner_withheld[0].identifier, "JOSA-2");
-  assert.doesNotMatch(JSON.stringify(snapshot), /John Smith|person-id|ag1/);
+  assert.deepEqual([snapshot.withheld, snapshot.owner_withheld, snapshot.open_work_withheld], [0, [], []]);
+  assert.doesNotMatch(JSON.stringify(snapshot), /1234567|person-id|ag1/);
+  assert.match(snapshot.issues[0].title, /John Smith .*MRN \[patient number hidden\]/);
   assert.deepEqual(buildOpenWork(snapshot, now).groups, [
-    { agent: null, count: 2, items: [{ id: "JOSA-1" }, { id: "JOSA-2" }] },
-    { agent: "Codex", count: 1, items: [{ id: "JOSA-5", status: "todo", title: "Work 5" }] },
+    { agent: "Codex", count: 2, items: [
+      { id: "JOSA-1", status: "todo", title: "Fixture for patient John Smith DOB 01/02/1980 MRN [patient number hidden]" },
+      { id: "JOSA-5", status: "todo", title: "Work 5" },
+    ] },
+    { agent: "Owner assigned", count: 1, items: [
+      { id: "JOSA-2", status: "todo" },
+    ] },
   ]);
 });
 

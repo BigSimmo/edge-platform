@@ -82,6 +82,7 @@ import { refreshMoneyIfDue } from "./hubMoney";
 import { refreshJobsIfDue } from "./hubJobs";
 import { runDependencyWatchIfDue } from "./dependencyWatch";
 import { settingOn } from "./hubSettings";
+import { mayHoldPatientDetails } from "./shareCheck";
 import { ShareBlockedError, createShareLink, revokeShareLink, servePublicShare } from "./shares";
 import { handleBackupGatePost } from "./backupGate";
 import { handleRegistryStatusPost } from "./registryStatus";
@@ -89,6 +90,11 @@ import { handleTextKey, incidentsResponse } from "./textKey";
 import { checkEstopHttpGate, checkEstopReminderAndExpiry, readAgentStops, readStopGate, setGlobalEstop } from "./estop";
 import { reportRunToOutsideWatch } from "./outsideWatch";
 import { resendRefusedAlerts } from "./telegramRetry";
+import { useSwitch } from "./vendor/light/cloud-entry.mjs";
+import { env as workerEnv } from "cloudflare:workers";
+
+// Josh's off switch for the patient filter (2 Jan 2027). Only the exact text "off" counts; missing or anything else means on.
+useSwitch(() => (workerEnv as { PATIENT_FILTER?: string }).PATIENT_FILTER === "off");
 
 export { EdgeHubState, EdgeJobWorkflow };
 
@@ -1028,9 +1034,9 @@ export default {
         let detail = rawDetail;
         try {
           if (
-            noticeBlocked(fullMsg)
-            || noticeBlocked(redactedFull)
-            || noticeBlocked(rawDetail)
+            noticeBlocked(fullMsg, mayHoldPatientDetails)
+            || noticeBlocked(redactedFull, mayHoldPatientDetails)
+            || noticeBlocked(rawDetail, mayHoldPatientDetails)
             || checkCorePatientData(fullMsg).reasons.includes("secret")
             || checkCorePatientData(redactedFull).reasons.includes("secret")
             || checkCorePatientData(rawDetail).reasons.includes("secret")

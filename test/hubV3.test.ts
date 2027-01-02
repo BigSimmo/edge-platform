@@ -245,10 +245,12 @@ describe("GitHub source pull", () => {
 });
 
 describe("rule results, drift and report loading", () => {
-  it("validates results and refuses bad input", () => {
+  it("validates results, refuses bad input and hides a patient number in the detail", () => {
     assert.throws(() => validateRuleResults({ agent: "a", check: "present", results: { "x.md": "pass" } }), /invalid_check/);
     assert.throws(() => validateRuleResults({ agent: "a", check: "working", results: { "x.md": "maybe" } }), /invalid_results/);
-    assert.throws(() => validateRuleResults({ agent: "a", check: "working", results: { "x.md": "pass" }, detail: "Jane Citizen UMRN A1234567" }), /patient_data_refused/);
+    const hidden = validateRuleResults({ agent: "a", check: "working", results: { "x.md": "pass" }, detail: "Jane Citizen UMRN A1234567" });
+    assert.equal(hidden.detail, "Jane Citizen UMRN [patient number hidden]");
+    assert.ok(!JSON.stringify(hidden).includes("A1234567"));
   });
   it("records results, tracks drift start across cycles and clears it when aligned", async () => {
     const e = mkEnv({ GITHUB_RULES_READ_TOKEN: "tok" });
@@ -323,13 +325,15 @@ describe("rule results, drift and report loading", () => {
 
 describe("docs shelves", () => {
   const doc = { id: "rules-readme", shelf: "github", title: "ai-rules README", owner: "claude-code", review_by: "2026-12-01", last_verified: "2026-11-01" };
-  it("validates documents", () => {
+  it("validates documents and hides a patient number in a title", () => {
     assert.equal(validateDoc(doc).shelf, "github");
     assert.throws(() => validateDoc({ ...doc, shelf: "dropbox" }), /invalid_shelf/);
     assert.throws(() => validateDoc({ ...doc, review_by: "soon" }), /invalid_review_by/);
     assert.throws(() => validateDoc({ ...doc, link: "http://x.test/a" }), /invalid_link/);
     assert.throws(() => validateDoc({ ...doc, link: "https://x.test/a?token=1" }), /invalid_link/);
-    assert.throws(() => validateDoc({ ...doc, title: "Jane Citizen UMRN A1234567" }), /patient_data_refused/);
+    const hidden = validateDoc({ ...doc, title: "Jane Citizen UMRN A1234567" });
+    assert.equal(hidden.title, "Jane Citizen UMRN [patient number hidden]");
+    assert.ok(!JSON.stringify(hidden).includes("A1234567"));
   });
   it("classifies overdue, due soon and behind-source across six shelves", () => {
     const rep = buildDocsReport(

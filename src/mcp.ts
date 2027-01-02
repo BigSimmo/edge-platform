@@ -16,6 +16,7 @@ import {
   checkStoreSendPatientData,
   jsonResponse,
   readBoundedBytes,
+  redactKeyPatterns,
   redactSecrets,
   requireResolvedBearerAuth,
   validatePcMailCommand,
@@ -985,7 +986,8 @@ export async function handleMcp(request: Request, env: Env): Promise<Response> {
             reason: "blocked_patient_store_send_filter",
             matched: phiCheck.reasons,
           })
-        : redactSecrets(rawText);
+        // The one-time link of a new share must reach the caller whole.
+        : toolName === "edge_share_create" ? redactKeyPatterns(rawText) : redactSecrets(rawText);
       return jsonResponse({
         jsonrpc: "2.0",
         id,

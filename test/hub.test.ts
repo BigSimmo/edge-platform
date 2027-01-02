@@ -91,8 +91,10 @@ describe("hub check-ins", () => {
     }
   });
 
-  it("refuses a patient number next to a name in the note", () => {
-    assert.throws(() => validateCheckin({ agent: "a", note: "Jane Citizen UMRN A1234567" }), /patient_data_refused/);
+  it("hides a patient number next to a name in the note", () => {
+    const c = validateCheckin({ agent: "a", note: "Jane Citizen UMRN A1234567" });
+    assert.equal(c.note, "Jane Citizen UMRN [patient number hidden]");
+    assert.ok(!JSON.stringify(c).includes("A1234567"));
   });
 
   it("upserts one row per agent and keeps first_seen_at", async () => {

@@ -77,16 +77,18 @@ describe("Paperclip cache keeps Needs-you exact", () => {
     }) as typeof fetch;
     try { await fn(); } finally { globalThis.fetch = orig; }
   };
-  it("keeps an id-only stub for an owner task withheld by the patient check", async () => {
+  it("keeps an owner task that mentions a patient, with the number hidden", async () => {
     const { buildPaperclipIssueCache } = await import("../src/paperclipIssueCache.ts");
     await withFetch([[
       { id: "a", identifier: "JOSA-1", title: "Fix for patient John Smith DOB 01/02/1980 MRN 1234567", status: "todo", assigneeUserId: "u" },
       { id: "b", identifier: "JOSA-2", title: "plain", status: "todo", assigneeUserId: "u" },
     ]], async () => {
       const c = await buildPaperclipIssueCache(env, 0);
-      assert.equal(c.withheld, 1);
-      assert.deepEqual(c.owner_withheld!.map((w) => w.identifier), ["JOSA-1"]);
-      assert.ok(!JSON.stringify(c.owner_withheld).includes("Smith"));
+      assert.equal(c.withheld, 0);
+      assert.deepEqual(c.owner_withheld, []);
+      assert.deepEqual(c.issues.filter((i) => i.owner_waiting).map((i) => i.identifier), ["JOSA-1", "JOSA-2"]);
+      assert.equal(c.issues[0]!.title, "Fix for patient John Smith DOB 01/02/1980 MRN [patient number hidden]");
+      assert.ok(!JSON.stringify(c).includes("1234567"));
       assert.equal(c.truncated, false);
     });
   });

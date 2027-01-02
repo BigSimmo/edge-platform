@@ -5,8 +5,9 @@
 // assistant -> /reply or MCP tool  one message, one short-lived token
 //
 // Obeys the hub's overall emergency stop (public /api/estop/state, fail closed), optional per-agent stops (authenticated /api/estop, fail closed when configured), and the shared patient filter.
-import { DurableObject } from "cloudflare:workers";
-import { checkCorePatientData, readBoundedBytes, redactSecrets } from "../../src/security.ts";
+import { DurableObject, env } from "cloudflare:workers";
+import { readBoundedBytes, redactSecrets } from "../../src/security.ts";
+import { lightText, useSwitch } from "../../src/vendor/light/cloud-entry.mjs";
 import {
   allowedCallback,
   allowedRedirect,
@@ -27,6 +28,9 @@ import {
   signedHeaders,
   splitText,
 } from "./core.ts";
+
+// Josh's off switch for the patient filter (2 Jan 2027). Only the exact text "off" counts; missing or anything else means on.
+useSwitch(() => (env as { PATIENT_FILTER?: string }).PATIENT_FILTER === "off");
 
 export interface Env {
   RELAY: DurableObjectNamespace<Relay>;
@@ -595,11 +599,7 @@ export class Relay extends DurableObject<Env> {
       if (!viaButton) await this.say(bot, why, tgId);
       return why;
     }
-    if (checkCorePatientData(text).blocked) {
-      const why = held("patient_filter", "Not sent: this looks like it has a patient's name with their record number. Take one out and send it again.");
-      if (!viaButton) await this.say(bot, why, tgId);
-      return why;
-    }
+    text = lightText(text);
 
     const id = this.rows<{ id: number }>(
       "INSERT INTO messages(update_id,tg_id,role,text,created,state,tapped) VALUES(?,?,'user',?,?,'waiting',?) RETURNING id",
@@ -837,20 +837,17 @@ export class Relay extends DurableObject<Env> {
     final: boolean,
     opts: { format?: unknown; buttons?: unknown } = {},
   ): Promise<{ ok: boolean; error?: string; note?: string }> {
-    const text = redactSecrets(raw).trim();
+    const text = lightText(redactSecrets(raw)).trim();
     if (!text || text.length > 40_000) return { ok: false, error: "The text must be 1 to 40,000 characters." };
     const format: Format = opts.format === "markdown" ? "markdown" : "plain";
     if (opts.format !== undefined && opts.format !== "plain" && opts.format !== "markdown") {
       return { ok: false, error: 'format must be "plain" or "markdown".' };
     }
-    const buttons = cleanButtons(opts.buttons);
+    const buttons = cleanButtons(opts.buttons)?.map((b) => lightText(b));
     if (!buttons) return { ok: false, error: "buttons must be 1 to 6 short labels (40 characters each, one line)." };
     if (buttons.length && !final) return { ok: false, error: "Buttons go on a final answer, not on a progress note." };
     const stop = await stopStatus(this.env, bot);
     if (stop.stopped) return { ok: false, error: stopMessage(bot, stop.reason, "reply") };
-    if (checkCorePatientData(text).blocked || buttons.some((b) => checkCorePatientData(b).blocked)) {
-      return { ok: false, error: "Not sent: it has a patient's name with their record number. Remove one and send again." };
-    }
     const hash = await sha256(JSON.stringify([text, format, buttons]));
     // No await between reading the message and claiming it, so overlapping calls can't both send.
     const msg = this.rows<{ tg_id: number; state: string; replies: number; answers: string | null; progress: number | null; tapped: number | null }>(

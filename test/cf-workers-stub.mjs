@@ -13,3 +13,6 @@ export class WorkflowEntrypoint {
 }
 
 export class WorkerEntrypoint extends WorkflowEntrypoint {}
+
+// The program's own settings. Tests may set one and must take it away again.
+export const env = {};

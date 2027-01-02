@@ -495,7 +495,7 @@ describe("alert budget delivery rules", () => {
     assert.equal(f.paperclipCreates.length, 1);
   });
 
-  it("redacts secrets and withholds patient-like text if passed into a routine digest item", async () => {
+  it("redacts secrets and hides a patient number passed into a routine digest item", async () => {
     const f = createFixture();
     await dispatchTelegramAlert(f.env, "Routine note", {
       category: "routine_notice",
@@ -503,8 +503,8 @@ describe("alert budget delivery rules", () => {
       nowMs: Date.parse("2026-12-19T15:00:00Z"),
     });
     const rawKv = JSON.stringify(await queueRows(f.env));
-    assert.doesNotMatch(rawKv, /Citizen|A1234567|sk-1234567890/);
-    assert.match(rawKv, /details withheld/i);
+    assert.doesNotMatch(rawKv, /A1234567|sk-1234567890/);
+    assert.match(rawKv, /\[patient number hidden\]/);
   });
 
   it("existing 5-minute scheduled cron flushes the 07:30 AWST digest and bridges to Paperclip", async () => {
@@ -1109,7 +1109,7 @@ describe("outside watch hears about failed jobs", () => {
   });
 });
 
-describe("email: plain faults and refused clinical mail", () => {
+describe("email: plain faults and mail holding a patient number", () => {
   const mail = (env: Env, subject: string, text = "See the made-up console.") =>
     ingestStructuredEmail({ ...env, AI: undefined } as Env, {
       from: "a@example.com", to: "hub@joshsimpson.me", subject, text,
@@ -1151,23 +1151,26 @@ describe("email: plain faults and refused clinical mail", () => {
     }
   });
 
-  it("says once that clinical mail was refused, with nothing from it", async () => {
+  it("treats mail holding a patient number like any other, keeping the number out of the record and alerts", async () => {
     const f = createFixture();
-    const refused = await mail(f.env, "Discharge for UMRN A1234567", "Patient John Citizen, made up");
-    assert.equal(refused.reason, "blocked_clinical_policy");
-    assert.equal(refused.alertSent, true);
-    await mail(f.env, "Another UMRN A7654321", "Patient Jane Citizen, made up");
-    assert.equal(f.telegramPings.length, 1);
-    assert.match(f.telegramPings[0], /details withheld/i);
-    assert.doesNotMatch(f.telegramPings[0], /A1234567|Citizen|Discharge|example\.com/);
+    const bulk = await mail(f.env, "Discharge for UMRN A1234567", "Patient John Citizen UMRN A1234567, made up");
+    assert.equal(bulk.reason, "filtered_marketing_noise");
+    assert.match(bulk.event.subject, /\[patient number hidden\]/);
+    assert.doesNotMatch(JSON.stringify([bulk, f.telegramPings, await queueRows(f.env)]), /A1234567/);
+    const fault = await mail(f.env, "Backup failed for UMRN A7654321", "Patient Jane Citizen UMRN A7654321, made up");
+    assert.equal(fault.accepted, true);
+    assert.match(fault.event.subject, /Backup failed for UMRN \[patient number hidden\]/);
+    assert.doesNotMatch(JSON.stringify([fault, f.telegramPings, f.paperclipCreates, await queueRows(f.env)]), /A7654321/);
   });
 
-  it("tries the refused-mail alert again if Telegram did not take it", async () => {
+  it("sends no refused-mail notice for mail holding a patient number, even when Telegram is failing", async () => {
     const f = createFixture();
-    f.setTelegramOk(false);
-    assert.equal((await mail(f.env, "Discharge for UMRN A1234567", "Patient John Citizen, made up")).alertSent, false);
-    f.setTelegramOk(true);
-    assert.equal((await mail(f.env, "Discharge for UMRN A1234567", "Patient John Citizen, made up")).alertSent, true);
+    for (const ok of [false, true]) {
+      f.setTelegramOk(ok);
+      const result = await mail(f.env, "Discharge for UMRN A1234567", "Patient John Citizen, made up");
+      assert.notEqual(result.reason, "blocked_clinical_policy");
+      assert.doesNotMatch(JSON.stringify([result, f.telegramPings]), /A1234567|details withheld/i);
+    }
   });
 });
 

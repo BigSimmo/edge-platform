@@ -6,7 +6,8 @@
  */
 import { verifyOwnerHubAuth } from "./dashboard";
 import { LEDGER_FETCH_TIMEOUT_MS, guardText, readLedgerToken } from "./hubLedger";
-import { checkObjectStoreSendPatientData, jsonResponse } from "./security";
+import { jsonResponse } from "./security";
+import { lightFilter } from "./vendor/light/cloud-entry.mjs";
 import type { Env } from "./types";
 
 export const HUB_MAP_PATH = "/hub-api/system-map";
@@ -115,9 +116,7 @@ export async function refreshHubMap(env: Env, nowMs = Date.now()): Promise<HubMa
     if (body.length > HUB_MAP_MAX_BYTES) throw new Error("too_large");
     const data = validateHubMap(JSON.parse(body));
     if (!data) throw new Error("bad_shape");
-    // Also read as a whole: a name in one field and a birth date in another each look harmless alone. Then none of it is kept.
-    if (checkObjectStoreSendPatientData(data).blocked) throw new Error("patient_check");
-    next = { tried_at: at, read_at: at, error: null, data };
+    next = { tried_at: at, read_at: at, error: null, data: lightFilter(data).value };
   } catch (e) {
     const code = e instanceof Error && /^(no_key|upstream_\d{3}|too_large|bad_shape|patient_check)$/.test(e.message) ? e.message : "read_failed";
     next = { tried_at: at, read_at: kept?.read_at ?? null, error: code, data: kept?.data ?? null };

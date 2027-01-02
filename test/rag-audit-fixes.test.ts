@@ -17,7 +17,7 @@ import {
   showLibraryChunks,
 } from "../src/libraryHides.ts";
 import { buildCloudSearchAdapters, runSearchEverywhere } from "../src/searchEverywhere.ts";
-import { __proximityForTests, checkCorePatientData, checkStoreSendPatientData } from "../src/security.ts";
+import { __proximityForTests, checkCorePatientData, strictStoreSendPatientData } from "../src/security.ts";
 import type { Env } from "../src/types.ts";
 import { isWithheldChart } from "../src/withheldCharts.ts";
 import { GATEWAY_PASSES, MADE_UP_LIST, MADE_UP_READINGS, withLibraryHides } from "./libraryHidesFixture.ts";
@@ -297,10 +297,10 @@ describe("SYNC-DOC-15: spaced UMRN parity in LABELLED_UMRN_MRN_SRC and WEBPAS_UM
     ];
     // Josh, 30 Dec 2026: alone, each is a notice. Beside a name, each blocks.
     for (const sample of mustBlock) {
-      const res = checkStoreSendPatientData(sample);
+      const res = strictStoreSendPatientData(sample);
       assert.equal(res.blocked, false, sample);
       assert.ok((res.notices ?? []).includes("labelled_umrn_mrn"), `${sample}: [${(res.notices ?? []).join(",")}]`);
-      assert.equal(checkStoreSendPatientData(`Patient: Jane Citizen ${sample}`).blocked, true, `named: ${sample}`);
+      assert.equal(strictStoreSendPatientData(`Patient: Jane Citizen ${sample}`).blocked, true, `named: ${sample}`);
     }
   });
 
@@ -308,7 +308,7 @@ describe("SYNC-DOC-15: spaced UMRN parity in LABELLED_UMRN_MRN_SRC and WEBPAS_UM
     for (const id of ["A123 4567", "G12 345 67", "A 1234567", "a123-4567"]) {
       const re = new RegExp(__proximityForTests.anyUmrnRe.source, __proximityForTests.anyUmrnRe.flags);
       assert.equal(re.test(id), true, id);
-      const res = checkStoreSendPatientData(`Patient: jane citizen ${id}`);
+      const res = strictStoreSendPatientData(`Patient: jane citizen ${id}`);
       assert.equal(res.blocked, true, id);
     }
     for (const safe of [
@@ -316,7 +316,7 @@ describe("SYNC-DOC-15: spaced UMRN parity in LABELLED_UMRN_MRN_SRC and WEBPAS_UM
       "S-1-5-21-3623811015-3361044348-30300820-1013",
       "MRN: see the guide",
     ]) {
-      assert.equal(checkStoreSendPatientData(safe).blocked, false, safe);
+      assert.equal(strictStoreSendPatientData(safe).blocked, false, safe);
     }
   });
 });
@@ -329,10 +329,10 @@ describe("a name beside any single patient ID blocks; the ID alone is a notice (
       ["Patient: Jane Citizen MHA order ref: MHA-2026-01", "name_plus_mha_patient_id"],
       ["Patient: Jane Citizen IHI 800360 1234 5678 90", "name_plus_ihi_number"],
     ] as const) {
-      const res = checkStoreSendPatientData(text);
+      const res = strictStoreSendPatientData(text);
       assert.equal(res.blocked, true, text);
       assert.ok(res.reasons.includes(reason), `${text}: [${res.reasons.join(",")}]`);
-      const alone = checkStoreSendPatientData(text.replace(/^(?:Patient|Name): Jane Citizen /, ""));
+      const alone = strictStoreSendPatientData(text.replace(/^(?:Patient|Name): Jane Citizen /, ""));
       assert.equal(alone.blocked, false, `alone: ${text}`);
     }
   });
@@ -347,7 +347,7 @@ describe("a name beside any single patient ID blocks; the ID alone is a notice (
       "SMITH, John Mental Health Unit NDIS participant no: 123456789",
       "WARD, Jessica NDIS participant no: 123456789",
     ]) {
-      assert.equal(checkStoreSendPatientData(text).blocked, true, text);
+      assert.equal(strictStoreSendPatientData(text).blocked, true, text);
     }
   });
 
@@ -364,7 +364,7 @@ describe("a name beside any single patient ID blocks; the ID alone is a notice (
       "NDIS, Medicare and DVA numbers: NDIS participant no: 123456789",
       "RPH, Mental Health Unit NDIS participant no: 123456789",
     ]) {
-      const res = checkStoreSendPatientData(text);
+      const res = strictStoreSendPatientData(text);
       assert.equal(res.blocked, false, `${text}: [${res.reasons.join(",")}]`);
     }
   });

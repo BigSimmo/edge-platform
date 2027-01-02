@@ -156,13 +156,17 @@ test("emergency stop blocks both directions, and an unreadable stop counts as on
   assert.equal(to("hooks.grok.com").length, 1);
 });
 
-test("a name with a record number is held in both directions", async () => {
+test("a record number is hidden in both directions", async () => {
   const risky = "Patient Jane Citizen UMRN A1234567 needs review";
   await send("grok", risky);
-  assert.equal(to("hooks.grok.com").length, 0);
-  assert.match(says()[0], /Not sent/);
+  assert.equal(to("hooks.grok.com").length, 1);
+  assert.match(to("hooks.grok.com")[0].body.message, /Patient Jane Citizen UMRN \[patient number hidden\]/);
   await send("grok", "hi");
-  assert.equal((await reply(to("hooks.grok.com")[0].body.reply_token, { text: risky })).status, 409);
+  assert.equal((await reply(to("hooks.grok.com")[1].body.reply_token, { text: risky })).status, 200);
+  assert.match(says().at(-1)!, /\[patient number hidden\]/);
+  const box = boxes.get("grok");
+  const tables = (box.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as any[]).map((t) => box.db.prepare(`SELECT * FROM "${t.name}"`).all());
+  assert.doesNotMatch(JSON.stringify([calls, tables]), /A1234567/);
 });
 
 test("reply tokens can't be altered, reused elsewhere or used late", async () => {

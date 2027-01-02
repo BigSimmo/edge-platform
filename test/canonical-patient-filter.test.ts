@@ -9,8 +9,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   checkCorePatientData,
-  checkObjectStoreSendPatientData,
-  checkStoreSendPatientData,
+  strictObjectStoreSendPatientData,
+  strictStoreSendPatientData,
 } from "../src/security.ts";
 
 interface SafetyGateCase {
@@ -88,7 +88,7 @@ describe("B3 shared case parity: hub core check and stricter store_send egress",
   it("keeps store_send egress as strict as the B3 cases; a bare labelled UMRN is noticed, not blocked (30 Dec 2026)", () => {
     for (const fixture of CASES.filter((c) => c.kind === "patient")) {
       const input = fixture.payload ?? fixture.text ?? "";
-      const result = checkObjectStoreSendPatientData(input);
+      const result = strictObjectStoreSendPatientData(input);
       if (fixture.expect === "must_block") {
         assert.equal(result.blocked, true, `${fixture.id}: egress must block`);
         assert.ok(
@@ -115,21 +115,21 @@ describe("B3 shared case parity: hub core check and stricter store_send egress",
       "medical  record\tnumber :  1234567",
       "mEdIcAl record NUMBER 1234567",
     ]) {
-      const result = checkStoreSendPatientData(input);
+      const result = strictStoreSendPatientData(input);
       assert.equal(result.blocked, false, input);
       assert.ok(result.notices?.includes("labelled_umrn_mrn"), input);
-      assert.equal(checkStoreSendPatientData(`Zed Quokka ${input}`).blocked, true, `name + ${input}`);
+      assert.equal(strictStoreSendPatientData(`Zed Quokka ${input}`).blocked, true, `name + ${input}`);
     }
   });
 
   it("screens a spelled-out medical record label on a structured string field (noticed alone, blocked beside a name)", () => {
-    assert.equal(checkObjectStoreSendPatientData({ "Medical record number": "1234567" }).blocked, false);
-    const named = checkObjectStoreSendPatientData({ patient: { name: "Avery Example" }, "Medical record number": "1234567" });
+    assert.equal(strictObjectStoreSendPatientData({ "Medical record number": "1234567" }).blocked, false);
+    const named = strictObjectStoreSendPatientData({ patient: { name: "Avery Example" }, "Medical record number": "1234567" });
     assert.equal(named.blocked, true);
   });
 
   it("allows the spelled-out label in prose without a record number", () => {
-    assert.equal(checkStoreSendPatientData("Medical record number: see the guide").blocked, false);
+    assert.equal(strictStoreSendPatientData("Medical record number: see the guide").blocked, false);
   });
 
   it("keeps every hub rule that names a patient; lone identifiers are noticed, not blocked (30 Dec 2026)", () => {
@@ -162,12 +162,12 @@ describe("B3 shared case parity: hub core check and stricter store_send egress",
       ["MHA order ref: MHA-2026-00991", "mha_patient_id"],
     ];
     for (const [text, notice] of noticeOnly) {
-      const res = checkStoreSendPatientData(text);
+      const res = strictStoreSendPatientData(text);
       assert.equal(res.blocked, false, `Expected PASS for: ${text}`);
       assert.ok(res.notices?.includes(notice), `Expected notice ${notice} for "${text}", got [${(res.notices ?? []).join(", ")}]`);
     }
     for (const [text, expectedReason] of mustBlock) {
-      const res = checkStoreSendPatientData(text);
+      const res = strictStoreSendPatientData(text);
       assert.equal(res.blocked, true, `Expected BLOCK for: ${text}`);
       assert.ok(
         res.reasons.includes(expectedReason),
@@ -176,7 +176,7 @@ describe("B3 shared case parity: hub core check and stricter store_send egress",
     }
 
     // Object numeric leaf (canonical filter enhancement): integer MRN alongside a name blocks.
-    const numericMrn = checkObjectStoreSendPatientData({
+    const numericMrn = strictObjectStoreSendPatientData({
       patient: { name: "Avery Example" },
       mrn: 1234567,
     });
@@ -184,7 +184,7 @@ describe("B3 shared case parity: hub core check and stricter store_send egress",
     assert.ok(numericMrn.reasons.includes("read_umrn_and_name"));
 
     // Split object with underscore + glued UUID stays blocked.
-    const splitGlued = checkObjectStoreSendPatientData({
+    const splitGlued = strictObjectStoreSendPatientData({
       patient: "Jane Citizen",
       id: `foo_A1234567${uuid}`,
     });
@@ -197,7 +197,7 @@ describe("B3 shared case parity: hub core check and stricter store_send egress",
       `${"CITIZEN, Jane ".repeat(n)}${"x".repeat(300)}${"A1234567 ".repeat(Math.round(n * 1.35))}`;
     for (const [label, check] of [
       ["checkCorePatientData", (v: unknown) => checkCorePatientData(v)],
-      ["checkObjectStoreSendPatientData", (v: unknown) => checkObjectStoreSendPatientData(v)],
+      ["strictObjectStoreSendPatientData", (v: unknown) => strictObjectStoreSendPatientData(v)],
     ] as const) {
       const small = makeFar(9_000);
       const large = makeFar(36_000);
@@ -215,11 +215,11 @@ describe("B3 shared case parity: hub core check and stricter store_send egress",
     for (const [label, make] of inputs) {
       const small = make(25_000);
       const large = make(100_000);
-      assert.equal(typeof checkStoreSendPatientData(large).blocked, "boolean", label);
+      assert.equal(typeof strictStoreSendPatientData(large).blocked, "boolean", label);
       assertScalesLinearly(
-        `checkStoreSendPatientData(${label})`,
-        () => checkStoreSendPatientData(small),
-        () => checkStoreSendPatientData(large),
+        `strictStoreSendPatientData(${label})`,
+        () => strictStoreSendPatientData(small),
+        () => strictStoreSendPatientData(large),
       );
     }
   });
@@ -375,7 +375,7 @@ describe("B3 shared case parity: hub core check and stricter store_send egress",
 });
 
 describe("SURNAME, Given: organisation and medicine or place pairs are not a person", () => {
-  const blocked = (text: string) => checkStoreSendPatientData(text).blocked;
+  const blocked = (text: string) => strictStoreSendPatientData(text).blocked;
 
   it("passes a listed place, scheme or abbreviation followed by a listed medicine, place or ordinary word", () => {
     for (const text of [
@@ -385,7 +385,7 @@ describe("SURNAME, Given: organisation and medicine or place pairs are not a per
       "NSW, Queensland and WA inpatient rules",
       "RANZCP, Guideline on schizophrenia",
     ]) {
-      assert.deepEqual(checkStoreSendPatientData(text).reasons, [], text);
+      assert.deepEqual(strictStoreSendPatientData(text).reasons, [], text);
     }
   });
 

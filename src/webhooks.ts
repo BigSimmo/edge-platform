@@ -333,7 +333,7 @@ export function screenWebhookNotice(
   const blocked = (n: typeof notice) => noticeBlocked(`${n.eventType}\n${n.title}\n${n.summary}`, isBlocked);
   if (!blocked(notice)) {
     const cut = {
-      eventType: notice.eventType.slice(0, 80),
+      eventType: redactSecrets(notice.eventType).slice(0, 80),
       title: redactSecrets(notice.title).slice(0, 200),
       summary: redactSecrets(notice.summary).slice(0, 2000),
     };
@@ -497,7 +497,7 @@ export async function handleCloudflareWebhook(request: Request, env: Env): Promi
   // One answer for the record, the audit row and the alert. When it matches, none of the sender's text is used, the
   // alert type included. Redaction shortens text, which can bring a name and a number together, so both forms are checked.
   const clinicalBlocked = [`${headerTitle}\n${text}`, rawSummary].some((t) => noticeBlocked(t) || noticeBlocked(redactSecrets(t)));
-  const eventType = ((!clinicalBlocked && alertType) || (isVerification ? "verification_test" : "alert")).slice(0, 80);
+  const eventType = redactSecrets((!clinicalBlocked && alertType) || (isVerification ? "verification_test" : "alert")).slice(0, 80);
   const safeSummary = clinicalBlocked
     ? "[REDACTED_CLINICAL_POLICY]"
     : redactSecrets(rawSummary).slice(0, 2000);
@@ -625,7 +625,7 @@ export async function handleWebhook(request: Request, env: Env, source: string):
   const hideDeliveryId = cleanDeliveryId !== "" &&
     !DELIVERY_UUID_RE.test(rawDeliveryId) &&
     [rawDeliveryId, cleanDeliveryId].some((id) =>
-      noticeBlocked(`${id}\n${classified.eventType}\n${classified.title}\n${classified.summary}`));
+      redactSecrets(id) !== id || noticeBlocked(`${id}\n${classified.eventType}\n${classified.title}\n${classified.summary}`));
   const safeDeliveryId = hideDeliveryId
     ? await sha256Hex(rawDeliveryId)
     : cleanDeliveryId;

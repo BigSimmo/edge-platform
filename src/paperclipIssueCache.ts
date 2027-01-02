@@ -3,7 +3,7 @@
 // The 5-minute cron keeps a compact copy of the issue list in KV (refreshed at most every 10 minutes); search reads it
 // in milliseconds. A missing or stale (> 60 min) copy falls back to the live Paperclip search.
 import type { Env } from "./types";
-import { checkStoreSendPatientData, resolveSecret } from "./security";
+import { checkStoreSendPatientData, redactSecrets, resolveSecret } from "./security";
 import { fetchTarget } from "./monitor";
 import { isPaperclipRejection, observePaperclipAuth, PaperclipKeyRejected } from "./paperclipAuth";
 
@@ -87,8 +87,8 @@ const plainDescription = (o: Record<string, unknown>): string => (str(o.descript
 export function compactIssue(o: Record<string, unknown>): CachedIssue | null {
   const id = str(o.id) ?? (typeof o.id === "number" ? String(o.id) : undefined) ?? str(o.identifier);
   if (!id) return null;
-  const title = str(o.title) ?? "";
-  const description = plainDescription(o);
+  const title = redactSecrets(str(o.title) ?? "");
+  const description = redactSecrets(plainDescription(o).slice(0, SEARCH_TEXT_CHARS + CHECK_MARGIN_CHARS));
   const identifier = str(o.identifier);
   return {
     id,

@@ -371,7 +371,7 @@ function formatRagAnswer(raw: Record<string, unknown>): string {
 }
 
 async function handleRagCommand(env: Env, question: string): Promise<{ blocked?: boolean }> {
-  const trimmed = question.trim();
+  const trimmed = redactSecrets(question.trim());
   if (!trimmed) {
     await sendApprovalTelegramMessage(
       env,

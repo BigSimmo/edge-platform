@@ -143,11 +143,10 @@ describe("hub audit races, validation, and ops hardening", () => {
     assert.equal(((await r2.json()) as { error: string }).error, "invalid_json");
   });
 
-  it("screens check-in host/version for PHI and secrets", () => {
-    assert.throws(
-      () => validateCheckin({ agent: "alpha", host: "Jane Doe UMRN 1234567" }),
-      /patient_data_refused/,
-    );
+  it("hides patient numbers in check-in host and version", () => {
+    const masked = validateCheckin({ agent: "alpha", host: "Jane Doe UMRN 1234567", version: "MRN 7654321" });
+    assert.equal(masked.host, "Jane Doe UMRN [patient number hidden]");
+    assert.doesNotMatch(JSON.stringify(masked), /1234567|7654321/);
     const ok = validateCheckin({ agent: "alpha", host: "pc-main", version: "2026.12.27" });
     assert.equal(ok.host, "pc-main");
     assert.equal(ok.version, "2026.12.27");
