@@ -35,9 +35,9 @@ const NEXT_DOSE_RE = new RegExp(String.raw`^(?:\d{3,}000|\d{3}00)(?!\d)(?:${JOIN
 // A dose, a range or a list of doses: "75 micrograms/h", "50, 100, 150 mg".
 const FIGURES_RE = new RegExp(String.raw`^${AMT}(?:(?:${JOIN}|[ ]{0,3}[,;][ ]{0,3}(?:(?:and|or|then)[ ]{1,3})?)${AMT})*[ ]{0,3}[-(]?${ANY_UNIT}`, 'i');
 // "MRN 738 334 505 100 mg": nobody is given 505,100 mg, so the nine digits are the number and the dose is 100 mg. Never for
-// units or micrograms, where such an amount is real.
+// units or micrograms, where such an amount is real. Joined by hyphens ("147-258-369 400 units") the nine are always one number.
 const SMALL_UNIT = String.raw`(?:mg|milligrams?|grams?|g|mls?|mmol|tabs?|tablets?|caps?|capsules?|puffs?|drops?|sprays?|patch(?:es)?|wafers?|lozenges?|sachets?)(?![A-Za-z]|[ ]?\/)`;
-const NINE = String.raw`\d{3}[ ]\d{3}[ ]\d{3}(?=[ ]{1,3}[1-9]\d\d[ ]?${SMALL_UNIT})`;
+const NINE = String.raw`(?:\d{3}[ ]\d{3}[ ]\d{3}(?=[ ]{1,3}[1-9]\d\d[ ]?${SMALL_UNIT})|\d{3}-\d{3}-\d{3}(?=[ ]{1,3}[1-9]\d\d(?!\d)))`;
 const NUMBER = String.raw`(?!\d{4}-\d\d-\d\d(?!\d))(?!0\d{3}[ -]\d{3}[ -]\d{3}(?!\d))(?!0\d[ -]\d{4}[ -]\d{4}(?!\d))(?:[A-Za-z][ -]?\d(?:[ -]?\d){6}|\d{5,10}|${NINE}|\d{2,4}[ -]\d{2,4}[ -]\d{2,4}(?!(?:[ ,]\d{3})*(?:\.\d+)?(?:[ ]?(?:-|to)[ ]?\d[\d.]*)?[ -]?${UNIT})(?!\.\d|[ ]?\/[ ]?\d)|\d{3,4}[ -]\d{3,4}(?!(?:\.\d+)?[ -]?${UNIT}))(?![A-Za-z0-9]|-[0-9A-Fa-f]{4}-)`;
 // The amount and unit of a dose, tested where a number starts. One-letter units count only after a short number, so
 // "MRN 1234567 L knee" stays hidden while "25000 U heparin" stays readable.
